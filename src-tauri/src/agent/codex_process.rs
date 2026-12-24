@@ -178,7 +178,7 @@ fn read_frames(stdout: impl Read, sender: mpsc::SyncSender<Result<Vec<u8>, Strin
     }
 }
 
-pub fn probe_version(binary: &Path, home: &Path, cwd: &Path) -> Result<&'static str, String> {
+pub fn probe_version(binary: &Path, home: &Path, cwd: &Path) -> Result<String, String> {
     let mut process = CodexProcess::spawn(binary, "--version", home, cwd, None)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut stdout = Vec::new();
@@ -189,7 +189,8 @@ pub fn probe_version(binary: &Path, home: &Path, cwd: &Path) -> Result<&'static 
             Err(error) if error == "CODEX_PROCESS_DISCONNECTED" => {
                 if let Some(success) = process.exited()? {
                     if !success { return Err("CODEX_VERSION_UNSUPPORTED".into()); }
-                    return super::codex_contract::validate_version(std::str::from_utf8(&stdout).map_err(|_| "CODEX_VERSION_UNSUPPORTED")?);
+                    let text = std::str::from_utf8(&stdout).map_err(|_| "CODEX_VERSION_UNSUPPORTED")?;
+                    return super::codex_contract::validate_version(text).map(str::to_owned);
                 }
                 thread::sleep(Duration::from_millis(5));
             }

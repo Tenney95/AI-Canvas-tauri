@@ -927,6 +927,22 @@ describe('detached chat sync controller', () => {
     controller.dispose();
   });
 
+  it('routes detached Codex and ordinary model choices through the same active conversation', () => {
+    const conversationId = 'conv-current';
+    const updateProjectSettings = vi.fn(async () => true);
+    useAppStore.setState((state) => ({
+      conversations: [{ ...state.conversations[0], id: conversationId }],
+      activeConversationId: conversationId, updateProjectSettings,
+    }));
+    const selection = { kind: 'codex' as const, modelId: 'astra', effort: 'low', executionFingerprint: 'a'.repeat(64) };
+    handleDetachedChatAction({ type: 'set_execution_selection', conversationId, scopeId: 'project-1', selection }, vi.fn());
+    expect(useAppStore.getState().conversations[0].executionSelection).toEqual(selection);
+    expect(updateProjectSettings).not.toHaveBeenCalled();
+    handleDetachedChatAction({ type: 'select_model', category: 'text', modelId: 'ordinary' }, vi.fn());
+    expect(useAppStore.getState().conversations[0]).toMatchObject({ id: conversationId, executionSelection: { kind: 'single' } });
+    expect(updateProjectSettings).toHaveBeenCalledWith({ defaultModels: { text: 'ordinary' } });
+  });
+
   it('publishes and updates the current project text model', async () => {
     const updateProjectSettings = vi.fn(async () => true);
     useAppStore.setState((state) => ({

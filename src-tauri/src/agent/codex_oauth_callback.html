@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>正在确认授权 · AI Canvas</title>
+  <script nonce="{{nonce}}">
+    // The query belongs only to the loopback server. Do not copy it into the page.
+    try { history.replaceState(null, "", location.pathname); } catch {}
+    document.addEventListener("DOMContentLoaded", () => {
+      const result = document.getElementById("result")?.dataset.status;
+      const success = result === "success";
+      const messages = {
+        denied: "未获得授权",
+        cancelled: "已取消登录",
+        network: "无法连接 ChatGPT，请检查网络",
+        expired: "授权已过期",
+        scope: "未获得使用 Codex 所需的权限",
+        client: "ChatGPT 未接受登录请求",
+        storage: "无法保存登录信息",
+        changed: "本机 Codex 已更新，请重新登记",
+        invalid: "无法验证授权信息",
+      };
+      const title = success ? "已连接 ChatGPT" : messages[result] || "未能确认登录结果";
+      document.title = title + " · AI Canvas";
+      document.body.dataset.state = success ? "success" : "error";
+      document.getElementById("title").textContent = title;
+      document.getElementById("hint").textContent = success
+        ? "请返回 AI Canvas 继续使用。如果页面没有自动关闭，请手动关闭此标签页。"
+        : "请返回 AI Canvas，在「设置 → 外部 Agent」中查看连接状态并重试。";
+      if (success) window.close();
+    });
+  </script>
+  <style nonce="{{nonce}}">
+    :root {
+      --bg: #f4f6fb; --dot: #d6dbeb; --surface: #fff; --edge: #e2e6f2;
+      --ink: #272d48; --muted: #626b86; --brand: #5866df; --ok: #16836b; --warn: #b85428;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #171923; --dot: #2c3041; --surface: #222634; --edge: #343a4e;
+        --ink: #f1f3ff; --muted: #b8bfd6; --brand: #a0aaff; --ok: #61d8b6; --warn: #ffac83;
+      }
+    }
+    body {
+      margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+      background: radial-gradient(var(--dot) 1px, transparent 1px) center / 22px 22px var(--bg);
+      color: var(--ink); font: 15px/1.7 system-ui, "Microsoft YaHei", sans-serif;
+    }
+    main {
+      box-sizing: border-box; width: min(420px, 92vw); text-align: center;
+      padding: 30px clamp(20px, 6vw, 40px) 38px; border-radius: 24px;
+      background: var(--surface); border: 1px solid var(--edge); box-shadow: 0 18px 60px #18265712;
+    }
+    header { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 650; }
+    header svg { fill: var(--brand); }
+    .status { margin: 30px auto 18px; display: block; color: var(--brand); }
+    .state { display: none; }
+    body[data-state="success"] .status { color: var(--ok); }
+    body[data-state="error"] .status { color: var(--warn); }
+    body[data-state="success"] .tick, body[data-state="error"] .alert { display: block; }
+    body[data-state] .spinner { display: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      .spinner { transform-origin: center; animation: spin 1s linear infinite; }
+      @keyframes spin { to { transform: rotate(1turn); } }
+    }
+    h1 { margin: 0; font-size: 22px; line-height: 1.45; }
+    p { margin: 10px 0 0; color: var(--muted); text-wrap: pretty; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill-rule="evenodd" d="M12 0Q14 10 24 12Q14 14 12 24Q10 14 0 12Q10 10 12 0ZM12 9l3 3-3 3-3-3Z"/>
+      </svg>
+      AI Canvas
+    </header>
+    <svg class="status" width="54" height="54" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="24" cy="24" r="20" opacity=".15"/>
+      <path class="spinner" d="M24 4a20 20 0 0 1 20 20"/>
+      <path class="state tick" d="m14 24 7 7 13-14"/>
+      <path class="state alert" d="M24 14v12m0 7v.2"/>
+    </svg>
+    <section role="status" aria-live="polite">
+      <h1 id="title">正在确认授权</h1>
+      <p id="hint">请稍候，连接成功后将自动返回画布。</p>
+    </section>
+    <noscript>请回到 AI Canvas 查看结果，然后手动关闭此标签页。</noscript>
+  </main>

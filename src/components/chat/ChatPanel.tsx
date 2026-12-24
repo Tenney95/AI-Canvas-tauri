@@ -611,6 +611,7 @@ export default function ChatPanel({
 
   const handleTextModelChange = useCallback((modelId?: string) => {
     if (workbenchTarget) return;
+    if (codexMode && !detached) handleExecutionSelectionChange({ kind: 'single' });
     if (detached) {
       void emitAction({ type: 'select_model', modelId, category: 'text' });
     } else if (currentProject) {
@@ -625,7 +626,7 @@ export default function ChatPanel({
       updateConfig({ assistantModelId: modelId });
       void saveConfig({ silent: true });
     }
-  }, [currentProject, detached, saveConfig, updateConfig, updateProjectSettings, workbenchTarget, emitAction]);
+  }, [codexMode, currentProject, detached, handleExecutionSelectionChange, saveConfig, updateConfig, updateProjectSettings, workbenchTarget, emitAction]);
 
   const handleAgentModeChange = useCallback((mode: AgentMode) => {
     if (!effectiveActiveConversationId || mode === effectiveAgentMode) return;
@@ -1313,11 +1314,12 @@ export default function ChatPanel({
                       assistantModelHint={workbenchTarget ? t('模型沿用目标分集设置；如需修改，请切到该分集的项目设置。') : undefined}
                       assistantModelGroups={effectiveAssistantModelGroups}
                       executionSelection={effectiveExecutionSelection}
+                      codexConversationId={effectiveActiveConversationId ?? undefined}
                       codexProvider={effectiveExternalAgents.find((entry) => entry.id === 'codex-app-server')}
                       codexRefreshing={codexRefreshing}
                       codexRefreshFailed={codexRefreshFailed}
                       onRefreshCodex={refreshCodex}
-                      onCodexChange={handleExecutionSelectionChange}
+                      onCodexChange={workbenchTarget ? undefined : handleExecutionSelectionChange}
                       teamConfiguration={effectiveExecutionSelection.kind === 'team' ? <div className="flex min-w-0 flex-wrap items-center gap-2">
                         {!workbenchTarget && <CreationProfilePicker profiles={effectiveCreationProfiles} selection={effectiveActiveConversation?.creationProfile}
                           projectId={chatScopeId} disabled={!detachedInitialized || hasActiveConversationTask}

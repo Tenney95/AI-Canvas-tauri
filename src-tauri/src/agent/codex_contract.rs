@@ -1,5 +1,4 @@
-//! Fixed upstream contract, not an auto-updating compatibility range.
-//! Source: openai/codex rust-v0.167.0, commit 086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a.
+//! Check the local CLI identity separately from its App Server capabilities.
 //! Discover the registered binary's model/list in a separate credential-free process.
 //! For inference, model_catalog_json is startup-only (core/config.schema.json).
 //! Supply one restricted ModelInfo (codex-rs/protocol/src/openai_models.rs).
@@ -9,9 +8,11 @@ use std::path::Path;
 #[path = "codex_models.rs"]
 pub mod models;
 
-pub const VERSION: &str = "0.167.0";
-pub const DESKTOP_VERSION: &str = "0.180.0-alpha.5";
-pub const BUILDS: [&str; 2] = [VERSION, DESKTOP_VERSION];
+/// Two encodings for the same mandatory restriction on agent delegation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfigProfile { Agents, Legacy }
+
 pub const PROVIDER_ID: &str = "codex-app-server";
 pub const MODEL_PROVIDER: &str = "ai_canvas_openai";
 pub const SECRET_KEY: &str = "external-agent/codex";
@@ -66,7 +67,7 @@ pub fn model_catalog(model: &models::Model) -> Result<Value, String> {
     Ok(json!({"models":[metadata]}))
 }
 
-/// model/list omits two wire-format hints from the pinned builds' models.json.
+/// model/list omits two wire-format hints from the local models.json.
 /// Mirror those hints for chat only. This does not grant access to a model,
 /// enable delegation, or import provider, instruction or tool settings.
 pub fn chat_model_catalog(model: &models::Model) -> Result<Value, String> {
@@ -88,8 +89,7 @@ pub fn chat_model_catalog(model: &models::Model) -> Result<Value, String> {
     Ok(catalog)
 }
 
-pub fn configuration_for(catalog: Option<&Path>, version: &str) -> Result<String, String> {
-    if !BUILDS.contains(&version) { return Err("CODEX_VERSION_UNSUPPORTED".into()); }
+pub fn configuration_for(catalog: Option<&Path>, profile: ConfigProfile) -> Result<String, String> {
     let catalog_line = if let Some(catalog) = catalog {
         // JSON string escaping is valid TOML basic-string escaping; no shell is involved.
         let path = serde_json::to_string(catalog.to_str().ok_or("CODEX_PRIVATE_PATH_INVALID")?)
@@ -119,10 +119,10 @@ enabled = false
 skip_host_skill_discovery = true
 "#);
     for name in DISABLED_FEATURES {
-        if *name == "multi_agent" && version == DESKTOP_VERSION { continue; }
+        if *name == "multi_agent" && profile == ConfigProfile::Agents { continue; }
         config.push_str(&format!("{name} = false\n"));
     }
-    if version == DESKTOP_VERSION { config.push_str("[agents]\nenabled = false\n"); }
+    if profile == ConfigProfile::Agents { config.push_str("[agents]\nenabled = false\n"); }
     config.push_str(r#"[model_providers.ai_canvas_openai]
 name = "AI Canvas OpenAI"
 base_url = "https://api.openai.com/v1"
@@ -136,8 +136,30 @@ stream_max_retries = 0
     Ok(config)
 }
 
-pub fn validate_version(text: &str) -> Result<&'static str, String> {
-    BUILDS.into_iter().find(|version| text.trim() == format!("codex-cli {version}"))
+/// Only retain a bounded SemVer identifier. It is displayed and included in the
+/// execution fingerprint, never used as evidence of protocol compatibility.
+pub fn valid_version(version: &str) -> bool {
+    fn identifiers(text: &str, prerelease: bool) -> bool {
+        text.split('.').all(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !(prerelease && id.len() > 1 && id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()))
+        })
+    }
+    if version.len() > 128 { return false; }
+    let (base, build) = version.split_once('+').map_or((version, None), |(a,b)| (a,Some(b)));
+    let (core, pre) = base.split_once('-').map_or((base, None), |(a,b)| (a,Some(b)));
+    let mut parts = core.split('.');
+    (0..3).all(|_| parts.next().is_some_and(|part| {
+        (part.len() == 1 || !part.starts_with('0')) && part.bytes().all(|b| b.is_ascii_digit())
+            && part.parse::<u64>().is_ok()
+    })) && parts.next().is_none()
+        && pre.is_none_or(|value| identifiers(value, true))
+        && build.is_none_or(|value| identifiers(value, false))
+}
+
+pub fn validate_version(text: &str) -> Result<&str, String> {
+    let line = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(text);
+    line.strip_prefix("codex-cli ").filter(|v| valid_version(v))
         .ok_or_else(|| "CODEX_VERSION_UNSUPPORTED".into())
 }
 
@@ -154,18 +176,36 @@ pub fn test_model() -> models::Model {
 
 #[cfg(test)]
 fn configuration(catalog: &Path) -> Result<String, String> {
-    configuration_for(Some(catalog), VERSION)
+    configuration_for(Some(catalog), ConfigProfile::Legacy)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn accepts_the_confirmed_desktop_build_but_not_other_prereleases() {
+    fn accepts_new_cli_versions_and_rejects_malformed_identity() {
+        for version in ["0.180.0-alpha.5.1", "0.181.0-beta.1+win-x64.01", "1.12.3"] {
+            let output = format!("codex-cli {version}\n");
+            assert_eq!(validate_version(&output).as_deref(), Ok(version));
+        }
+        for invalid in [
+            "other 1.2.3", "1.2.3", "codex-cli ", "codex-cli 1.2", "codex-cli 1.2.3.4",
+            "codex-cli 1.02.3", "codex-cli 1.2.3-alpha.01", "codex-cli 1.2.3-x..2",
+            "codex-cli 1.2.3+", "codex-cli 1.2.3+a+b", "codex-cli 1.2.3\n\n",
+            "codex-cli 1.2.3\u{0}", "codex-cli 1.2.3 extra", "codex-cli 1.2.3-../bin",
+        ] {
+            assert_eq!(validate_version(invalid).unwrap_err(), "CODEX_VERSION_UNSUPPORTED");
+        }
+        assert!(validate_version(&format!("codex-cli 1.2.3-{}", "x".repeat(128))).is_err());
+        println!("verified CLI identity {:?}", std::env::var("AI_CANVAS_VERIFY_NONCE"));
+    }
+
+    #[test]
+    fn desktop_configuration_disables_delegation_across_prereleases() {
         assert!(validate_version("codex-cli 0.180.0-alpha.5\r\n").is_ok());
-        assert!(validate_version("codex-cli 0.180.0-alpha.6").is_err());
+        assert!(validate_version("codex-cli 0.180.0-alpha.6").is_ok());
         assert!(validate_version("codex-cli 0.180.0-alpha.5\nextra").is_err());
-        let conf = configuration_for(Some(Path::new("models.json")), DESKTOP_VERSION).unwrap();
+        let conf = configuration_for(Some(Path::new("models.json")), ConfigProfile::Agents).unwrap();
         assert!(conf.contains("[agents]\nenabled = false"));
         assert!(!conf.contains("\nmulti_agent ="));
         assert!(conf.contains("multi_agent_v2 = false"));
@@ -188,7 +228,7 @@ mod tests {
         }
         // Membership is checked against the discovered catalog before constructing ModelInfo.
         assert_eq!(models::select(&fixtures, "unknown-model").unwrap_err(), "CODEX_MODEL_UNSUPPORTED");
-        assert!(validate_version("codex-cli 0.168.0").is_err());
+        assert!(validate_version("codex-cli 0.168.0").is_ok());
         assert!(validate_version("codex-cli 0.167.0").is_ok());
         let config = configuration(Path::new("private-models.json")).unwrap();
         for feature in DISABLED_FEATURES { assert!(config.contains(&format!("{feature} = false"))); }
@@ -197,16 +237,16 @@ mod tests {
 
     #[test]
     fn discovery_omits_only_the_catalog_override() {
-        for build in BUILDS {
-            let discovery = configuration_for(None, build).unwrap();
-            let inference = configuration_for(Some(Path::new("private-models.json")), build).unwrap();
+        for profile in [ConfigProfile::Agents, ConfigProfile::Legacy] {
+            let discovery = configuration_for(None, profile).unwrap();
+            let inference = configuration_for(Some(Path::new("private-models.json")), profile).unwrap();
             let line = "model_catalog_json = \"private-models.json\"\n";
             assert!(!discovery.contains("model_catalog_json"));
             assert!(inference.contains(line));
             assert_eq!(inference.replace(line, ""), discovery);
             assert!(discovery.contains("api_key_model_discovery = false"));
         }
-        assert!(configuration_for(None, "unknown").is_err());
+        assert!(serde_json::from_str::<ConfigProfile>(r#""unknown""#).is_err());
     }
 
     #[test]

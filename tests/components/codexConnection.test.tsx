@@ -48,6 +48,38 @@ afterEach(async () => {
 });
 
 describe('Codex 个人连接', () => {
+  it('高级设置不限定版本，只有手动点击才自动检测并登记', async () => {
+    const future = '1.230.4-beta.3';
+    await render();
+    expect(text(container)).toContain('打开助手底部的模型菜单，在 Codex 下选择模型');
+    expect(text(container)).not.toMatch(/0\.167\.0|0\.180\.0-alpha\.5/);
+    expect(host.invoke.mock.calls).toEqual([['codex_runtime_status']]);
+    host.invoke.mockResolvedValueOnce({ ...registered, version: future });
+    await click('自动检测 Codex');
+    expect(host.invoke.mock.calls.slice(1)).toEqual([['codex_runtime_register', { autoDetect: true }]]);
+    expect(text(container)).toContain('程序版本');
+    expect(text(container)).toContain(future);
+    expect(host.open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['CODEX_VERSION_UNSUPPORTED', '无法识别 Codex 返回的版本信息'],
+    ['CODEX_PROTOCOL_INCOMPATIBLE', '协议或安全配置与画布不兼容'],
+  ])('登记失败 %s 时给出具体原因，不继续授权', async (code, hint) => {
+    await render();
+    host.invoke.mockRejectedValueOnce(code);
+    await click('Continue with ChatGPT');
+    const alert = nodes(container).find((value) => value.props.role === 'alert');
+    expect(alert && text(alert)).toContain(hint);
+    expect(text(container)).not.toContain(code);
+    expect(host.invoke.mock.calls.slice(1)).toEqual([
+      ['codex_runtime_register', { autoDetect: true }], ['codex_runtime_status'],
+    ]);
+    expect(button('选择并登记 Codex').props.disabled).toBeFalsy();
+    expect(host.open).not.toHaveBeenCalled();
+    expect(host.write).not.toHaveBeenCalled();
+  });
+
   it('先确认本机程序再授权，公开目录不包含账号标签', async () => {
     host.invoke.mockResolvedValueOnce(initial).mockResolvedValueOnce(registered).mockResolvedValueOnce(connected);
     await render();

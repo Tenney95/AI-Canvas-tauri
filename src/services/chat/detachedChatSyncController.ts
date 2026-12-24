@@ -848,8 +848,12 @@ export function handleDetachedChatAction(
       if (category === 'image') config.assistantImageModelId = action.modelId;
       else if (category === 'video') config.assistantVideoModelId = action.modelId;
       else {
-        if (store.conversations.some((conversation) => conversation.id === store.activeConversationId
-          && !conversation.deletedAt && conversation.workbenchTarget)) break;
+        const current = store.conversations.find((conversation) => conversation.id === store.activeConversationId && !conversation.deletedAt);
+        if (current?.workbenchTarget) break;
+        // 一个窗口动作同时切换执行方式和文本模型，避免第二条消息因旧窗口快照而被拒绝。
+        if (current?.executionSelection?.kind === 'codex') {
+          store.updateConversation(current.id, { executionSelection: { kind: 'single' } });
+        }
         const project = store.projects.find((item) => item.id === store.currentProjectId);
         if (project) {
           void store.updateProjectSettings({

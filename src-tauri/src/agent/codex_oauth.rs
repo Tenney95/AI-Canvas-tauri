@@ -27,6 +27,7 @@ use std::{
 };
 use tauri::AppHandle;
 use tauri_plugin_shell::ShellExt;
+use tokio::sync::oneshot;
 use url::{form_urlencoded, Url};
 
 const ISSUER: &str = "https://auth.openai.com";
@@ -249,76 +250,133 @@ fn active(cancel: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-fn wait_for_browser(
+// Only these fixed labels cross the browser boundary. Never echo parameters,
+// account details, provider errors or the login state into the response.
+fn page_status(error: Option<&str>) -> &'static str {
+    match error {
+        None => "success",
+        Some("CODEX_OAUTH_DENIED") => "denied",
+        Some("CODEX_CANCELLED") => "cancelled",
+        Some(NETWORK) => "network",
+        Some(EXPIRED) => "expired",
+        Some(SCOPE) => "scope",
+        Some("CODEX_OAUTH_CLIENT") => "client",
+        Some(STORE | "CODEX_REGISTRATION_SAVE_FAILED") => "storage",
+        Some("CODEX_IDENTITY_CHANGED") => "changed",
+        Some(INVALID) => "invalid",
+        Some(_) => "failed",
+    }
+}
+
+fn callback_page(
+    completion: Option<oneshot::Receiver<&'static str>>,
+) -> axum::response::Response {
+    use axum::{body::Body, response::IntoResponse};
+    use futures_util::{stream, StreamExt};
+    use std::convert::Infallible;
+
+    let Ok(bytes) = random_bytes::<18>() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let nonce = B64.encode(bytes);
+    let policy = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
+         base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+    );
+    let status = if completion.is_some() { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+    let page = include_str!("codex_oauth_callback.html").replace("{{nonce}}", &nonce);
+    // Flush replaceState and the pending view immediately. DOMContentLoaded sees
+    // the final marker only after the native account operation has settled.
+    let body = stream::iter([Ok::<_, Infallible>(page)]).chain(stream::once(async move {
+        let outcome = match completion {
+            Some(rx) => rx.await.unwrap_or("failed"),
+            None => "invalid",
+        };
+        Ok(format!(r#"<template id="result" data-status="{outcome}"></template></body></html>"#))
+    }));
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_SECURITY_POLICY, policy.as_str()),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Body::from_stream(body),
+    ).into_response()
+}
+
+fn wait_for_browser<T>(
     listener: TcpListener,
     attempt: &Attempt,
     saved_id: Option<String>,
     cancel: &AtomicBool,
-) -> Result<Grant, String> {
+    finish: impl FnOnce(Grant) -> Result<T, String>,
+) -> Result<T, String> {
     let host = listener.local_addr().map_err(|_| BROWSER)?.to_string();
     listener.set_nonblocking(true).map_err(|_| BROWSER)?;
     let state = attempt.state.clone();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (tx, mut rx) = oneshot::channel();
+    let pending = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
     let router = Router::new().route(
         "/auth/callback",
-        get(
-            move |method: Method, headers: HeaderMap, RawQuery(query): RawQuery| async move {
-                let response = if method == Method::GET
-                    && headers.get(header::HOST).and_then(|h| h.to_str().ok()) == Some(host.as_str())
-                {
-                    query.and_then(|q| callback(&q, &state, saved_id.as_deref()))
-                } else {
-                    None
-                };
-                let (status, message) = if response.is_some_and(|value| tx.try_send(value).is_ok()) {
-                    (
-                        StatusCode::OK,
-                        "Return to AI Canvas to view the sign-in result. You can close this tab.",
-                    )
-                } else {
-                    (StatusCode::BAD_REQUEST, "Invalid request.")
-                };
-                (
-                    status,
-                    [
-                        (header::CACHE_CONTROL, "no-store"),
-                        (header::REFERRER_POLICY, "no-referrer"),
-                    ],
-                    message,
-                )
-            },
-        ),
+        get(move |method: Method, headers: HeaderMap, RawQuery(query): RawQuery| {
+            let response = if method == Method::GET
+                && headers.get(header::HOST).and_then(|h| h.to_str().ok()) == Some(host.as_str())
+            {
+                query.and_then(|q| callback(&q, &state, saved_id.as_deref()))
+            } else {
+                None
+            };
+            // Only one state-bound request can claim the pending operation.
+            let completion = response.and_then(|grant| {
+                let sender = pending.lock().ok()?.take()?;
+                let (reply, done) = oneshot::channel();
+                sender.send((grant, reply)).ok()?;
+                Some(done)
+            });
+            async move { callback_page(completion) }
+        }),
     );
-    // A dedicated short-lived runtime bounds the listener lifetime even if
-    // a browser opens idle keepalive sockets before issuing the callback.
-    tokio::runtime::Builder::new_current_thread()
+
+    // A single worker keeps the response streaming while the original blocking
+    // thread handles token exchange, storage and the executor registration.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .enable_all()
         .build()
-        .map_err(|_| BROWSER)?
-        .block_on(async {
-            let listener = tokio::net::TcpListener::from_std(listener).map_err(|_| BROWSER)?;
-            let (stop, stopping) = tokio::sync::oneshot::channel();
-            let server = tokio::spawn(async move {
-                axum::serve(listener, router)
-                    .with_graceful_shutdown(async {
-                        let _ = stopping.await;
-                    })
-                    .await
-            });
-            let start = Instant::now();
-            let result = loop {
-                active(cancel)?;
-                if start.elapsed() > Duration::from_secs(180) {
-                    break Err("CODEX_OAUTH_TIMEOUT".into());
-                }
-                if let Ok(grant) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
-                    break grant.ok_or(BROWSER)?;
-                }
-            };
-            let _ = stop.send(());
-            let _ = tokio::time::timeout(Duration::from_millis(250), server).await;
-            result
-        })
+        .map_err(|_| BROWSER)?;
+    let ((grant, reply), server) = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(listener).map_err(|_| BROWSER)?;
+        let (stop, stopping) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async { let _ = stopping.await; })
+                .await
+        });
+        let start = Instant::now();
+        loop {
+            active(cancel)?;
+            if start.elapsed() > Duration::from_secs(180) {
+                return Err("CODEX_OAUTH_TIMEOUT".to_string());
+            }
+            if let Ok(packet) = tokio::time::timeout(Duration::from_millis(100), &mut rx).await {
+                let _ = stop.send(());
+                break Ok((packet.map_err(|_| BROWSER)?, server));
+            }
+        }
+    })?;
+    let result = grant.and_then(|grant| {
+        active(cancel)?;
+        finish(grant)
+    });
+    // Closing a tab early must not change the result returned to the app.
+    let _ = reply.send(page_status(result.as_ref().err().map(String::as_str)));
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_millis(250), server).await;
+    });
+    result
 }
 
 fn http() -> Result<Client, String> {
@@ -505,9 +563,13 @@ fn accept_account(record: &mut Registration, mut account: Account, session: Sess
     Ok(())
 }
 
-pub(crate) fn login(app: &AppHandle, cancel: &AtomicBool) -> Result<(), String> {
+pub(crate) fn login<T>(
+    app: &AppHandle,
+    cancel: &AtomicBool,
+    finish: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     active(cancel)?;
-    let _lease = secret_store::lock_codex_oauth(app).map_err(|_| STORE)?;
+    let lease = secret_store::lock_codex_oauth(app).map_err(|_| STORE)?;
     let mut record = match load(app)? {
         Some(record) => record,
         None => {
@@ -526,36 +588,38 @@ pub(crate) fn login(app: &AppHandle, cancel: &AtomicBool) -> Result<(), String> 
     active(cancel)?;
     #[allow(deprecated)]
     app.shell().open(url.as_str(), None).map_err(|_| BROWSER)?;
-    let grant = wait_for_browser(listener, &attempt, record.client_id.clone(), cancel)?;
-    active(cancel)?;
-    if record.client_id.is_none() {
-        record.client_id = Some(grant.client_id.clone());
+    wait_for_browser(listener, &attempt, record.client_id.clone(), cancel, |grant| {
+        active(cancel)?;
+        if record.client_id.is_none() {
+            record.client_id = Some(grant.client_id.clone());
+            save(app, &record)?;
+        }
+        let client = http()?;
+        let response = exchange(
+            &client,
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", &grant.client_id),
+                ("code", &grant.code),
+                ("code_verifier", &attempt.verifier),
+                ("redirect_uri", &attempt.redirect),
+                ("resource", RESOURCE),
+            ],
+        )?;
+        let session = parse_session(&response, None, now()?)?;
+        active(cancel)?;
+        let keys = fetch(&client, JWKS)?;
+        let account = verify_id_token(&session.id_token, &keys, &grant.client_id, &attempt.nonce, now()?)?;
+        let allowed = session.authorized();
+        accept_account(&mut record, account, session)?;
+        active(cancel)?;
         save(app, &record)?;
-    }
-    let client = http()?;
-    let response = exchange(
-        &client,
-        &[
-            ("grant_type", "authorization_code"),
-            ("client_id", &grant.client_id),
-            ("code", &grant.code),
-            ("code_verifier", &attempt.verifier),
-            ("redirect_uri", &attempt.redirect),
-            ("resource", RESOURCE),
-        ],
-    )?;
-    let session = parse_session(&response, None, now()?)?;
-    active(cancel)?;
-    let keys = fetch(&client, JWKS)?;
-    let account = verify_id_token(&session.id_token, &keys, &grant.client_id, &attempt.nonce, now()?)?;
-    let allowed = session.authorized();
-    accept_account(&mut record, account, session)?;
-    active(cancel)?;
-    save(app, &record)?;
-    if !allowed {
-        return Err(SCOPE.into());
-    }
-    Ok(())
+        if !allowed {
+            return Err(SCOPE.into());
+        }
+        drop(lease);
+        finish()
+    })
 }
 
 // Signal whether the entire record must be persisted before another token
@@ -749,17 +813,98 @@ mod tests {
         let code = Attempt::new(port).unwrap().nonce;
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let waiter = scope.spawn(|| wait_for_browser(listener, &attempt, None, &cancel));
+            let waiter = scope.spawn(|| wait_for_browser(listener, &attempt, None, &cancel, Ok));
             let query = format!("state={}&code={code}&client_id=offline-client", attempt.state);
             assert!(request(port, "localhost", &query).starts_with("HTTP/1.1 400"));
             assert!(request(port, "127.0.0.1", "state=wrong&code=forged").starts_with("HTTP/1.1 400"));
             let reply = request(port, "127.0.0.1", &query);
             assert!(reply.starts_with("HTTP/1.1 200") && !reply.contains(&code));
+            assert!(reply.contains("text/html; charset=utf-8"), "expected an HTML return page");
+            assert!(reply.contains("history.replaceState") && reply.contains("window.close()"));
+            assert!(reply.contains(r#"data-status="success""#));
+            assert!(!reply.contains(&attempt.state) && !reply.contains("offline-client"));
+            assert!(reply.contains("no-store") && reply.contains("no-referrer"));
+            assert!(reply.contains("default-src 'none'") && !reply.contains("{{nonce}}"));
             let result = waiter.join().unwrap().unwrap();
             assert_eq!(result.client_id, "offline-client");
             assert_eq!(result.code, code);
             println!("Offline loopback nonce received: {}", result.code);
         });
+    }
+
+    #[test]
+    fn loopback_page_reports_the_final_result() {
+        // The optional browser fixture uses only a synthetic, per-test grant.
+        // No credential store, OpenAI request or desktop account is involved.
+        let fixture = std::env::var("AI_CANVAS_TEST_CALLBACK").ok();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let attempt = Attempt::new(port).unwrap();
+        let denied = fixture.as_deref() == Some("denied");
+        let query = if denied {
+            format!("state={}&error=access_denied", attempt.state)
+        } else {
+            format!("state={}&client_id=offline-client&code=synthetic", attempt.state)
+        };
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let browser = if fixture.is_some() {
+                println!("START_CALLBACK {}?{query}", attempt.redirect);
+                std::io::stdout().flush().unwrap();
+                None
+            } else {
+                Some(scope.spawn(|| request(port, "127.0.0.1", &query)))
+            };
+            let result = wait_for_browser(listener, &attempt, None, &cancel, |grant| {
+                assert_eq!(grant.code, "synthetic");
+                if fixture.is_some() {
+                    std::thread::sleep(Duration::from_millis(1600));
+                    Ok(())
+                } else {
+                    // Even a valid grant must not close the page on a late save failure.
+                    Err("CODEX_REGISTRATION_SAVE_FAILED".into())
+                }
+            });
+            if let Some(browser) = browser {
+                let reply = browser.join().unwrap();
+                assert_eq!(result.unwrap_err(), "CODEX_REGISTRATION_SAVE_FAILED");
+                assert!(reply.contains(r#"data-status="storage""#));
+                assert!(!reply.contains(r#"data-status="success""#));
+                assert!(!reply.contains("CODEX_REGISTRATION_SAVE_FAILED"));
+                assert!(!reply.contains("synthetic"));
+            } else if denied {
+                assert_eq!(result.unwrap_err(), "CODEX_OAUTH_DENIED");
+            } else {
+                result.unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn callback_denial_and_cancellation_never_report_success() {
+        for (query, expected) in [
+            ("error=access_denied", "denied"),
+            ("error=unknown&error_description=private", "invalid"),
+            ("client_id=offline-client&code=cancel", "cancelled"),
+        ] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let attempt = Attempt::new(port).unwrap();
+            let cancel = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let browser = scope.spawn(|| request(port, "127.0.0.1", &format!("state={}&{query}", attempt.state)));
+                let result = wait_for_browser(listener, &attempt, None, &cancel, |_| {
+                    assert_eq!(expected, "cancelled");
+                    cancel.store(true, Ordering::Release);
+                    active(&cancel)
+                });
+                assert!(result.is_err());
+                let reply = browser.join().unwrap();
+                assert!(reply.contains(&format!(r#"data-status="{expected}""#)));
+                assert!(!reply.contains(r#"data-status="success""#));
+                assert!(!reply.contains("private"));
+            });
+        }
     }
 
     #[test]
@@ -789,7 +934,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let attempt = Attempt::new(listener.local_addr().unwrap().port()).unwrap();
         assert_eq!(
-            wait_for_browser(listener, &attempt, None, &AtomicBool::new(true))
+            wait_for_browser(listener, &attempt, None, &AtomicBool::new(true), Ok)
                 .err()
                 .unwrap(),
             "CODEX_CANCELLED"

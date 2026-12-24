@@ -14,8 +14,9 @@ function explanation(code?: string): string {
     case 'CODEX_KEY_NOT_CONFIGURED': return '请保存用于本次外部执行器的 OpenAI API 凭据';
     case 'CODEX_DISABLED': return '执行器已停用';
     case 'CODEX_IDENTITY_CHANGED': return '程序或凭据身份已变化，请重新登记并确认团队配置';
-    case 'CODEX_VERSION_UNSUPPORTED': return '请选择 Codex 0.167.0 或 0.180.0-alpha.5';
-    case 'CODEX_NOT_DETECTED': return '未检测到兼容的 Codex，请在高级设置中手动选择程序。';
+    case 'CODEX_VERSION_UNSUPPORTED': return '无法识别 Codex 返回的版本信息，请检查所选程序。';
+    case 'CODEX_PROTOCOL_INCOMPATIBLE': return '此 Codex 程序的协议或安全配置与画布不兼容，请选择其他 Codex 程序。';
+    case 'CODEX_NOT_DETECTED': return '未检测到本机 Codex，请在高级设置中手动选择程序。';
     case 'CODEX_REGISTRATION_CANCELLED': return '已取消登记';
     case 'CODEX_EXECUTABLE_REJECTED': return '请选择原生 Codex 可执行文件，不能使用命令脚本或链接';
     case 'CODEX_CANCELLED': return '已取消登录';
@@ -30,7 +31,7 @@ function explanation(code?: string): string {
     case 'CODEX_OAUTH_CLIENT': return 'ChatGPT 未接受此应用的登录请求。';
     case 'CODEX_OAUTH_BUSY': return '已有登录请求，请等待或取消登录。';
     case 'CODEX_ACCOUNT_REQUIRED': return '请连接 ChatGPT 账号。';
-    default: return '外部执行器操作失败，请检查登记、版本与凭据状态';
+    default: return '外部执行器操作失败，请检查程序登记与凭据状态。';
   }
 }
 
@@ -108,7 +109,7 @@ export default function ExternalAgentSettings() {
         {status?.available ? (usesChatgpt && connected ? t('已连接 ChatGPT') : t('可用')) : t('未就绪')}
       </span>
     </div>
-    <p className="ui-hint">{t('在助手中选择 Codex 继续当前画布对话。团队任务仍为单次执行，不接管已有的 Codex 桌面对话。')}</p>
+    <p className="ui-hint">{t('打开助手底部的模型菜单，在 Codex 下选择模型即可续聊。团队任务仍为单次执行，不接管已有的 Codex 桌面对话。')}</p>
     <div className="ui-alert ui-alert--warning text-xs" role="note">
       {t('请只登记信任的本机程序。它以当前用户权限运行，摘要登记不构成系统沙箱。')}
     </div>
@@ -147,10 +148,9 @@ export default function ExternalAgentSettings() {
       <summary className="cursor-pointer text-xs font-medium text-canvas-text-secondary">{t('高级设置 · 本机程序与 API Key')}</summary>
       <dl className="grid grid-cols-2 gap-2 text-xs text-canvas-text-secondary">
         <dt>{t('程序登记')}</dt><dd>{status?.registered ? t('已登记') : t('未登记')}</dd>
-        <dt>{t('协议版本')}</dt><dd>{status?.version ?? '—'}</dd>
+        <dt>{t('程序版本')}</dt><dd>{status?.version ?? '—'}</dd>
         <dt>{t('API 凭据')}</dt><dd>{hasKey ? t('已配置') : t('未配置')}</dd>
       </dl>
-      <p className="ui-hint">{t('请选择 Codex 0.167.0 或 0.180.0-alpha.5')}</p>
       <div className="flex flex-wrap gap-2">
         <button type="button" className="ui-btn ui-btn--sm" disabled={disabled} onClick={() => void perform(() => registerCodexRuntime(true))}>{t('自动检测 Codex')}</button>
         <button type="button" className="ui-btn ui-btn--sm" disabled={disabled} onClick={() => void perform(() => registerCodexRuntime())}>{t('选择并登记 Codex')}</button>

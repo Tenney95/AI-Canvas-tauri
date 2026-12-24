@@ -29,11 +29,12 @@ describe('Codex 助手执行入口', () => {
     expect(api).not.toContain('管理用量');
   });
 
-  it('助手可直接选择 Codex，工作台仍只展示原来的执行方式', () => {
+  it('顶部仅保留智能调度与团队，Codex 由输入区统一切换，工作台不新增执行方式', () => {
     const props = { onChange: vi.fn(), profile: createDefaultTeamProfile(), onProfileChange: vi.fn() };
     const value = normalizeExecutionSelection({ kind: 'codex', modelId: 'model-a', executionFingerprint: 'b'.repeat(64) });
     const html = renderToStaticMarkup(<TeamExecutionPicker {...props} controls="execution" value={value} />);
-    expect(html).toMatch(/aria-pressed="true"[^>]*>Codex<\/button>/);
+    expect(html).not.toContain('Codex');
+    expect(html.match(/aria-pressed=/g)).toHaveLength(2);
     expect(html).toContain('智能调度');
     expect(html).toContain('团队');
     const workbench = renderToStaticMarkup(<TeamExecutionPicker {...props} value={{ kind: 'single' }} />);

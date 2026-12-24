@@ -624,6 +624,26 @@ describe('ChatMessages', () => {
     expect(render(bindConversation(first, 'conversation-a')).inputValue).toBe('只属于 A 页的欢迎建议');
   });
 
+  it('switches between Codex and the project model in the same conversation', () => {
+    preparePanel([createMessage('m1', 'user', '继续')]);
+    hooks.effectsEnabled = false;
+    const updateConversation = vi.fn();
+    const updateProjectSettings = vi.fn();
+    hooks.panelState = { ...hooks.panelState, updateConversation, updateProjectSettings };
+    const selection = { kind: 'codex' as const, modelId: 'astra', effort: 'low', executionFingerprint: 'a'.repeat(64) };
+    const input = () => panelChild<{
+      onCodexChange: (value: typeof selection) => void;
+      onAssistantModelChange: (modelId: string) => void;
+    }>(renderPanel(), 'chat-input');
+    input().onCodexChange(selection);
+    expect(updateConversation).toHaveBeenCalledWith('conversation-1', { executionSelection: selection });
+    expect(updateProjectSettings).not.toHaveBeenCalled();
+    hooks.panelState.conversations = [{ ...hooks.panelState.conversations[0], executionSelection: selection }];
+    input().onAssistantModelChange('ordinary');
+    expect(updateConversation).toHaveBeenLastCalledWith('conversation-1', { executionSelection: { kind: 'single' } });
+    expect(updateProjectSettings).toHaveBeenCalledWith({ defaultModels: { text: 'ordinary' } });
+  });
+
   it.each([false, true])('uses the bound episode model and locks model and bundle controls (detached: %s)', (detached) => {
     preparePanel([createMessage('m1', 'user', '检查目标分集')]);
     hooks.effectsEnabled = false;

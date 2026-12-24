@@ -55,6 +55,12 @@ interface ModelSelectorProps {
   groups?: ModelGroup[];
   /** 已由可信宿主按配置筛选的模型分组；用于没有完整配置的独立窗口。 */
   configuredGroupsOverride?: ModelGroup[];
+  /** 由宿主独立处理的分组，选择时不写节点模型偏好。 */
+  extraGroup?: ModelPickerGroup & {
+    activeLabel?: string;
+    onMenuOpen?: () => void;
+    onSelect: (value: string) => void;
+  };
   workflows?: WorkflowDefinition[];
   generalModelsOverride?: GeneralModelConfig[];
   groupAvailability?: Record<string, boolean>;
@@ -86,6 +92,7 @@ export default function ModelSelector({
   onWorkflowSelect,
   groups = defaultModelGroups,
   configuredGroupsOverride,
+  extraGroup,
   workflows = EMPTY_WORKFLOWS,
   generalModelsOverride,
   groupAvailability,
@@ -98,6 +105,7 @@ export default function ModelSelector({
   const [editorOpening, setEditorOpening] = useState(false);
   const editorOpeningRef = useRef(false);
   const [workflowsCollapsed, setWorkflowsCollapsed] = useState(true);
+  const [extraExpanded, setExtraExpanded] = useState(false);
   const [availableComfyUrls, setAvailableComfyUrls] = useState<Record<string, boolean>>({});
   const generationNodeType = getGenerationNodeType(nodeType);
   const modelNodeType = getModelPreferenceType(nodeType);
@@ -311,9 +319,9 @@ export default function ModelSelector({
     }
   };
 
-  const displayLabel = currentWorkflow
+  const displayLabel = extraGroup?.activeLabel ?? (currentWorkflow
     ? currentWorkflow.name
-    : currentModel?.label ?? t('选择模型');
+    : currentModel?.label ?? t('选择模型'));
   const { motion, handlers, labelRef } = useModelTriggerMotion(disabled, displayLabel);
   const canClearSelection = appearance === 'pill' && !!onClear && !!(effectiveModel || selectedWorkflowId);
 
@@ -341,6 +349,7 @@ export default function ModelSelector({
       : t('请先在设置中配置 {name} API Key', { name: group.name }),
     items: group.models.map((model) => ({ value: model.value, label: model.label, description: model.description })),
   })) : [];
+  if (menuOpen && extraGroup) menuGroups.push(extraGroup);
   if (visibleWorkflows.length > 0) {
     menuGroups.push({
       id: workflowGroupId,
@@ -384,6 +393,14 @@ export default function ModelSelector({
   }
   const selectMenuItem = (value: string) => {
     if (disabled) return;
+    const extraItem = extraGroup?.items.find((item) => item.value === value);
+    if (extraGroup && extraItem) {
+      if (extraGroup.disabled || extraItem.disabled) return;
+      extraGroup.onSelect(value);
+      setMenuHost(null);
+      ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
+      return;
+    }
     const group = filteredGroups.find((candidate) => candidate.models.some((model) => model.value === value));
     const model = group?.models.find((candidate) => candidate.value === value);
     if (group && model && isGroupAvailable(group.id)) {
@@ -430,7 +447,7 @@ export default function ModelSelector({
         ref={triggerRef}
         {...handlers}
         type="button"
-        className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
+        className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel || extraGroup?.activeLabel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
         data-liquid-select={menuId} data-glass-fill=""
         aria-haspopup="menu" aria-controls={menuOpen ? menuId : undefined}
         aria-expanded={open && !disabled}
@@ -439,12 +456,13 @@ export default function ModelSelector({
         onClick={(e) => {
           e.stopPropagation();
           if (open) { setMenuHost(null); return; }
+          extraGroup?.onMenuOpen?.();
           setAvailableComfyUrls({});
           setMenuHost(getMenuHost(e.currentTarget));
         }}
       >
         <span className={appearance === 'pill' ? 'ui-model-pill__avatar' : 'model-selector-icon'}>
-          {selectedWorkflowId ? (
+          {extraGroup?.activeLabel ? extraGroup.icon ?? extraGroup.badgeText : selectedWorkflowId ? (
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
@@ -506,9 +524,11 @@ export default function ModelSelector({
           expandedGroupIds={[
             ...filteredGroups.filter((group) => !collapsedGroups.has(group.id)).map((group) => group.id),
             ...(!workflowsCollapsed ? [workflowGroupId] : []),
+            ...(extraGroup && extraExpanded ? [extraGroup.id] : []),
           ]}
           onGroupToggle={(groupId) => {
             if (groupId === workflowGroupId) setWorkflowsCollapsed((collapsed) => !collapsed);
+            else if (groupId === extraGroup?.id) setExtraExpanded((expanded) => !expanded);
             else toggleGroup(groupId);
           }}
         />}

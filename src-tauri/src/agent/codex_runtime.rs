@@ -1,6 +1,6 @@
 //! Main-window-only registration, leases and receipts for the fixed Codex adviser.
 use super::{codex_contract as contract, codex_process, codex_protocol, codex_oauth, codex_chat::ChatSession};
-use contract::models::{self, Model};
+use contract::{models::{self, Model}, ConfigProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,6 +27,21 @@ struct Registration {
     version: String, executable: PathBuf, digest: String, enabled: bool,
     #[serde(default)]
     auth_mode: AuthMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    config_profile: Option<ConfigProfile>,
+}
+
+impl Registration {
+    fn profile(&self) -> Result<ConfigProfile, String> {
+        // Only the two pre-probe registration formats need migration. A new
+        // registration always records the profile verified on its own snapshot.
+        match self.config_profile {
+            Some(profile) => Ok(profile),
+            None if self.version == "0.167.0" => Ok(ConfigProfile::Legacy),
+            None if self.version == "0.180.0-alpha.5" => Ok(ConfigProfile::Agents),
+            None => Err("CODEX_REGISTRATION_CORRUPT".into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -190,7 +205,8 @@ fn registration(app: &AppHandle) -> Result<Option<Registration>, String> {
     let source = if path.exists() { path } else if backup.exists() { backup } else { return Ok(None); };
     let mut text = String::new(); checked_file(&source, 32 * 1024)?.read_to_string(&mut text).map_err(|_| "CODEX_REGISTRATION_CORRUPT")?;
     let mut value: Registration = serde_json::from_str(&text).map_err(|_| "CODEX_REGISTRATION_CORRUPT")?;
-    if !contract::BUILDS.contains(&value.version.as_str()) || value.digest.len() != 64 || !value.digest.bytes().all(|c| c.is_ascii_hexdigit()) || !value.executable.is_absolute() {
+    value.profile()?;
+    if !contract::valid_version(&value.version) || value.digest.len() != 64 || !value.digest.bytes().all(|c| c.is_ascii_hexdigit()) || !value.executable.is_absolute() {
         return Err("CODEX_REGISTRATION_CORRUPT".into());
     }
     if recovering { value.enabled=false; }
@@ -329,7 +345,7 @@ fn discover_models(app: &AppHandle, registration: &Registration) -> Result<Vec<M
     let mut source = checked_binary_file(&registration.executable)?;
     let snapshot = workspace.snapshot_executable(&mut source, &registration.digest, &AtomicBool::new(false))?;
     drop(source);
-    workspace.discover(&snapshot, &registration.version)
+    workspace.discover(&snapshot, registration.profile()?)
 }
 
 fn status(app: &AppHandle) -> RuntimeStatus {
@@ -426,6 +442,24 @@ pub fn shutdown(app: &AppHandle) {
 
 struct ExecutableSnapshot { executable: PathBuf, _identity: File }
 
+/// Both formats enforce the same restrictions. Only a failed configuration or
+/// startup can trigger a second, credential-free attempt. Do not retry a rejected
+/// host request, invalid catalog, timeout or untrusted configuration source.
+fn detect_profile(mut discover: impl FnMut(ConfigProfile) -> Result<Vec<Model>, String>) -> Result<ConfigProfile, String> {
+    use ConfigProfile::{Agents, Legacy};
+    let incompatible = "CODEX_PROTOCOL_INCOMPATIBLE";
+    match discover(Agents) {
+        Ok(models) if !models.is_empty() => Ok(Agents),
+        Err(error) if matches!(error.as_str(), "CODEX_CONFIGURATION_REJECTED" | "CODEX_PROCESS_DISCONNECTED") => {
+            match discover(Legacy) {
+                Ok(models) if !models.is_empty() => Ok(Legacy),
+                _ => Err(incompatible.into()),
+            }
+        }
+        _ => Err(incompatible.into()),
+    }
+}
+
 struct Workspace { root: PathBuf, parent: PathBuf, home: PathBuf, cwd: PathBuf }
 impl Workspace {
     fn reopen(chat: &ChatSession) -> Result<Self, String> {
@@ -498,17 +532,27 @@ impl Workspace {
         file.write_all(bytes).map_err(|_| "CODEX_PRIVATE_PATH_INVALID".into())
     }
 
-    fn discover(&self, snapshot: &ExecutableSnapshot, version: &str) -> Result<Vec<Model>, String> {
-        self.write_private("config.toml", contract::configuration_for(None, version)?.as_bytes())?;
-        codex_protocol::list_models(&snapshot.executable, &self.home, &self.cwd, version)
+    fn probe_profile(&self, snapshot: &ExecutableSnapshot) -> Result<ConfigProfile, String> {
+        detect_profile(|profile| {
+            if profile == ConfigProfile::Legacy {
+                // The first process has exited. Replace only its generated config.
+                crate::codex_chat::remove_generated(&self.home.join("config.toml"))?;
+            }
+            self.discover(snapshot, profile)
+        })
     }
 
-    fn prepare(&self, model: &Model, version: &str, direct: bool) -> Result<(),String> {
+    fn discover(&self, snapshot: &ExecutableSnapshot, profile: ConfigProfile) -> Result<Vec<Model>, String> {
+        self.write_private("config.toml", contract::configuration_for(None, profile)?.as_bytes())?;
+        codex_protocol::list_models(&snapshot.executable, &self.home, &self.cwd, profile)
+    }
+
+    fn prepare(&self, model: &Model, profile: ConfigProfile, direct: bool) -> Result<(),String> {
         let catalog = self.home.join("models.json");
         let spec = if direct { contract::chat_model_catalog(model)? } else { contract::model_catalog(model)? };
         let bytes = serde_json::to_vec(&spec).map_err(|_| "CODEX_CONFIGURATION_REJECTED")?;
         self.write_private("models.json", &bytes)?;
-        self.write_private("config.toml", contract::configuration_for(Some(&catalog), version)?.as_bytes())
+        self.write_private("config.toml", contract::configuration_for(Some(&catalog), profile)?.as_bytes())
     }
 }
 impl Drop for Workspace {
@@ -624,20 +668,21 @@ pub async fn codex_runtime_register(app:AppHandle,webview:Webview, auto_detect:O
         };
         let digest=binary_digest(&selected)?;
         let executable=selected.canonicalize().map_err(|_|"CODEX_EXECUTABLE_UNAVAILABLE")?;
-        let prompt=format!("程序：{}\nSHA-256：{}\n\n仅登记你信任的 Codex 原生程序。它拥有当前用户的进程权限，摘要登记不构成系统沙箱。\n\n确认后将查询版本。启用后程序会接收所选凭据并将任务材料发送至 OpenAI，按你选择的 ChatGPT 套餐或 API Key 计量。不会读取桌面端的登录信息。",executable.display(),digest);
+        let prompt=format!("程序：{}\nSHA-256：{}\n\n仅登记你信任的 Codex 原生程序。它拥有当前用户的进程权限，摘要登记不构成系统沙箱。\n\n确认后会在独立目录检查版本和协议兼容性，检查时不提供账号凭据。启用后程序会接收所选凭据并将任务材料发送至 OpenAI，按你选择的 ChatGPT 套餐或 API Key 计量。不会读取桌面端的登录信息。",executable.display(),digest);
         let approved=app.dialog().message(prompt)
             .title("信任并登记此本机程序？").kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom("信任并查询版本".into(),"取消".into())).blocking_show();
+            .buttons(MessageDialogButtons::OkCancelCustom("信任并检查兼容性".into(),"取消".into())).blocking_show();
         if !approved{return Err("CODEX_REGISTRATION_CANCELLED".into());}
         let workspace=Workspace::create(&app)?;
         let mut source=checked_binary_file(&executable)?;
         let snapshot=workspace.snapshot_executable(&mut source,&digest,&AtomicBool::new(false))?;
         drop(source);
         let version=codex_process::probe_version(&snapshot.executable,&workspace.home,&workspace.cwd)?;
+        let profile=workspace.probe_profile(&snapshot)?;
         if binary_digest(&executable)?!=digest{return Err("CODEX_IDENTITY_CHANGED".into());}
-        cancel_all(&app);
         let auth_mode=registration(&app)?.map(|r|r.auth_mode).unwrap_or_default();
-        persist_registration(&app,&Registration {version:version.into(),executable,digest,enabled:false,auth_mode})?;
+        persist_registration(&app,&Registration {version,executable,digest,enabled:false,auth_mode,config_profile:Some(profile)})?;
+        cancel_all(&app);
         Ok(status(&app))
     }).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".to_string())?
 }
@@ -660,6 +705,22 @@ fn cancel_login(state:&CodexRuntimeState) {
     if let Ok(slot)=state.login.lock() {
         if let Some(active)=slot.as_ref() { active.store(true,Ordering::Release); }
     }
+}
+
+fn save_account_mode(app: &AppHandle, value: &Registration) -> Result<RuntimeStatus, String> {
+    if binary_digest(&value.executable)? != value.digest { return Err("CODEX_IDENTITY_CHANGED".into()); }
+    credential_identity(app, value.auth_mode)?;
+    cancel_all(app);
+    persist_registration(app, value)?;
+    Ok(status(app))
+}
+
+fn confirm_connection(updated: RuntimeStatus, focus: impl FnOnce()) -> Result<RuntimeStatus, String> {
+    if !updated.available || updated.auth_mode != AuthMode::Chatgpt || !updated.chatgpt_connected {
+        return Err(updated.error_code.unwrap_or_else(|| "CODEX_ACCOUNT_REQUIRED".into()));
+    }
+    focus();
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -692,23 +753,31 @@ pub async fn codex_runtime_account(app:AppHandle,webview:Webview,action:AccountA
                 *state.login.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?=Some(cancel.clone());
                 let result=binary_digest(&value.executable).and_then(|digest| {
                     if digest!=value.digest {return Err("CODEX_IDENTITY_CHANGED".into());}
-                    codex_oauth::login(&app,&cancel)
+                    codex_oauth::login(&app, &cancel, || {
+                        // End the cancellable phase before committing the mode, as for an ordinary login.
+                        *state.login.lock().map_err(|_| "CODEX_STATE_UNAVAILABLE")? = None;
+                        if cancel.load(Ordering::Acquire) { return Err("CODEX_CANCELLED".into()); }
+                        value.auth_mode = AuthMode::Chatgpt;
+                        value.enabled = true;
+                        let updated = save_account_mode(&app, &value)?;
+                        confirm_connection(updated, || {
+                            // A window manager may deny foreground activation. Login is still valid.
+                            if let Some(main) = app.get_webview_window("main") {
+                                let _ = main.unminimize();
+                                let _ = main.show();
+                                let _ = main.set_focus();
+                            }
+                        })
+                    })
                 });
                 *state.login.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?=None;
-                result?;
-                if cancel.load(Ordering::Acquire) { return Err("CODEX_CANCELLED".into()); }
-                value.auth_mode=AuthMode::Chatgpt;
-                value.enabled=true;
+                return result;
             }
             AccountAction::UseApiKey => { value.auth_mode=AuthMode::ApiKey; value.enabled=false; }
             AccountAction::UseChatgpt => { value.auth_mode=AuthMode::Chatgpt; value.enabled=false; }
             _ => return Err("CODEX_INPUT_REJECTED".into()),
         }
-        if binary_digest(&value.executable)?!=value.digest { return Err("CODEX_IDENTITY_CHANGED".into()); }
-        credential_identity(&app,value.auth_mode)?;
-        cancel_all(&app);
-        persist_registration(&app,&value)?;
-        Ok(status(&app))
+        save_account_mode(&app, &value)
     }).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".to_owned())?
 }
 
@@ -769,8 +838,9 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
             };
             let snapshot=workspace.snapshot_executable(&mut source,&registration.digest,&cancellation)?;
             drop(source);
-            workspace.prepare(&model,&registration.version,request.direct_chat)?;
-            let outcome=codex_protocol::execute(&snapshot.executable,&workspace.home,&workspace.cwd,&request,&key,Arc::clone(&cancellation),Arc::clone(&turn_submitted),&on_progress,session.as_ref(),&registration.version);
+            let profile=registration.profile()?;
+            workspace.prepare(&model,profile,request.direct_chat)?;
+            let outcome=codex_protocol::execute(&snapshot.executable,&workspace.home,&workspace.cwd,&request,&key,Arc::clone(&cancellation),Arc::clone(&turn_submitted),&on_progress,session.as_ref(),profile);
             // Keep the checked snapshot handle through execution. CodexProcess
             // keeps its own lease if child reaping has to finish asynchronously.
             // Workspace owns cleanup of the per-invocation snapshot.
@@ -838,6 +908,28 @@ pub fn codex_runtime_collect(app:AppHandle,webview:Webview,invocation_id:String)
 mod tests {
     use super::*;
     #[test]
+    fn focus_only_after_the_enabled_chatgpt_registration_is_available() {
+        let ready = || RuntimeStatus {
+            provider_id: contract::PROVIDER_ID, registered: true, enabled: true, configured: true,
+            compatible: true, available: true, version: None, execution_fingerprint: None,
+            active_runs: 0, capabilities: contract::capabilities(), models: Vec::new(),
+            model_catalog_error: None, auth_mode: AuthMode::Chatgpt, api_key_configured: false,
+            chatgpt_connected: true, account_label: None, revocation_unconfirmed: false, error_code: None,
+        };
+        let mut focused = 0;
+        for pending in [
+            RuntimeStatus { available: false, error_code: Some("CODEX_IDENTITY_CHANGED".into()), ..ready() },
+            RuntimeStatus { auth_mode: AuthMode::ApiKey, ..ready() },
+            RuntimeStatus { chatgpt_connected: false, ..ready() },
+        ] {
+            assert!(confirm_connection(pending, || focused += 1).is_err());
+        }
+        assert_eq!(focused, 0);
+        assert!(confirm_connection(ready(), || focused += 1).is_ok());
+        assert_eq!(focused, 1);
+    }
+
+    #[test]
     fn expired_chat_does_not_block_new_turns_or_enable_replay() {
         let mut data=RuntimeData::default();
         for index in 0..MAX_RUNS {
@@ -864,12 +956,58 @@ mod tests {
         })).unwrap();
         assert!(registration.auth_mode==AuthMode::ApiKey);
         let key=fingerprint(&registration,"identity");
-        let old=format!("{}\0{}\0identity",contract::VERSION,registration.digest);
+        let old=format!("{}\0{}\0identity",registration.version,registration.digest);
         assert_eq!(key,format!("{:x}",Sha256::digest(old.as_bytes())));
         registration.auth_mode=AuthMode::Chatgpt;
         assert_ne!(key,fingerprint(&registration,"identity"));
         assert_ne!(fingerprint(&registration,"identity"),fingerprint(&registration,"different"));
         assert_eq!(serde_json::to_value(&registration).unwrap()["authMode"],"chatgpt");
+    }
+
+    #[test]
+    fn old_registrations_resolve_their_profile_and_new_ones_store_the_verified_choice() {
+        let mut registration: Registration = serde_json::from_value(serde_json::json!({
+            "version":"0.167.0","executable":"codex.exe","digest":"a".repeat(64),"enabled":true
+        })).unwrap();
+        assert_eq!(registration.profile().unwrap(), ConfigProfile::Legacy);
+        registration.version = "0.180.0-alpha.5".into();
+        assert_eq!(registration.profile().unwrap(), ConfigProfile::Agents);
+        registration.version = "1.23.45".into();
+        assert_eq!(registration.profile().unwrap_err(), "CODEX_REGISTRATION_CORRUPT");
+        for profile in [ConfigProfile::Agents, ConfigProfile::Legacy] {
+            registration.config_profile = Some(profile);
+            let encoded = serde_json::to_vec(&registration).unwrap();
+            let restored: Registration = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(restored.profile().unwrap(), profile);
+            assert_eq!(restored.version, registration.version);
+        }
+    }
+
+    #[test]
+    fn profile_probe_only_retries_a_configuration_mismatch_and_hides_diagnostics() {
+        use ConfigProfile::{Agents, Legacy};
+        assert_eq!(detect_profile(|profile| {
+            assert_eq!(profile, Agents);
+            Ok(vec![contract::test_model()])
+        }).unwrap(), Agents);
+        for reason in ["CODEX_CONFIGURATION_REJECTED", "CODEX_PROCESS_DISCONNECTED"] {
+            let mut attempts = Vec::new();
+            let result = detect_profile(|profile| {
+                attempts.push(profile);
+                if profile == Agents { Err(reason.into()) } else { Ok(vec![contract::test_model()]) }
+            });
+            assert_eq!(attempts, [Agents, Legacy]);
+            assert_eq!(result.unwrap(), Legacy);
+        }
+        for reason in ["CODEX_HOST_REQUEST_REJECTED", "CODEX_CONFIGURATION_SOURCE_REJECTED",
+            "CODEX_TIMEOUT", "CODEX_MODEL_CATALOG_INVALID", "private diagnostic"] {
+            assert_eq!(detect_profile(|profile| {
+                assert_eq!(profile, Agents);
+                Err(reason.into())
+            }).unwrap_err(), "CODEX_PROTOCOL_INCOMPATIBLE");
+        }
+        assert_eq!(detect_profile(|_| Ok(vec![])).unwrap_err(), "CODEX_PROTOCOL_INCOMPATIBLE");
+        assert_eq!(detect_profile(|_| Err("CODEX_CONFIGURATION_REJECTED".into())).unwrap_err(), "CODEX_PROTOCOL_INCOMPATIBLE");
     }
 
     #[test]
@@ -930,7 +1068,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let session=ChatSession::open(&root,"id","project","conv","first").unwrap();
         let ws=Workspace::reopen(&session).unwrap();
-        ws.prepare(&contract::test_model(),contract::DESKTOP_VERSION,true).unwrap();
+        ws.prepare(&contract::test_model(),ConfigProfile::Agents,true).unwrap();
         fs::write(ws.home.join("config.toml"),"untrusted").unwrap();
         session.bind("test-id").unwrap();
         drop(ws);
@@ -938,7 +1076,7 @@ mod tests {
         let session=ChatSession::open(&root,"id","project","conv","first").unwrap();
         assert_eq!(session.thread.as_deref(),Some("test-id"));
         let ws=Workspace::reopen(&session).unwrap();
-        ws.prepare(&contract::test_model(),contract::DESKTOP_VERSION,true).unwrap();
+        ws.prepare(&contract::test_model(),ConfigProfile::Agents,true).unwrap();
         assert!(!fs::read_to_string(ws.home.join("config.toml")).unwrap().contains("untrusted"));
         // Explicit offline validation only. A normal test run never executes an installed program.
         if let Some(expected)=std::env::var_os("AI_CANVAS_TEST_CODEX_EXE") {
@@ -953,7 +1091,10 @@ mod tests {
             for name in ["models.json", "config.toml"] {
                 crate::codex_chat::remove_generated(&ws.home.join(name)).unwrap();
             }
-            let models = ws.discover(&snapshot, version).unwrap();
+            let profile = ws.probe_profile(&snapshot).unwrap();
+            crate::codex_chat::remove_generated(&ws.home.join("config.toml")).unwrap();
+            let models = ws.discover(&snapshot, profile).unwrap();
+            println!("verified registration and rediscovery {version} {profile:?} models={} {:?}", models.len(), std::env::var("AI_CANVAS_VERIFY_NONCE"));
             assert!(!models.is_empty());
             for model in &models {
                 assert!(contract::model_catalog(model).is_ok());

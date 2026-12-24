@@ -10,7 +10,7 @@ import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import SendShortcutMenu from '../shared/SendShortcutMenu';
 import ModelSelector from '../nodes/shared/ModelSelector';
 import Select from '../shared/Select';
-import { isCodexEffort, supportsCodexModel, type ExternalAgentDescriptor } from '../../types/externalAgent';
+import { CODEX_EXTERNAL_PROVIDER_ID, isCodexEffort, supportsCodexModel, type ExternalAgentDescriptor } from '../../types/externalAgent';
 import ContextUsageIndicator from './ContextUsageIndicator';
 import ChatComposerEditor, { getChatComposerNodeIds, type ChatComposerEditorHandle, type ChatComposerReference } from './ChatComposerEditor';
 import ChatImageAttachments from './ChatImageAttachments';
@@ -58,6 +58,7 @@ const MEDIA_KIND_ICONS: Record<string, string> = {
   audio: 'mdi:music-note-outline',
 };
 
+const codexMenuValue = (id: string) => `${CODEX_EXTERNAL_PROVIDER_ID}/${id}`;
 const REFERENCE_SUGGESTION_LIST_ID = 'chat-reference-suggestions';
 const SKILL_SUGGESTION_LIST_ID = 'chat-skill-suggestions';
 /** `@` / `/` 补全由键入触发：只做极短淡入淡出，不做位移和缩放，避免打断输入节奏。 */
@@ -192,6 +193,7 @@ interface ChatInputProps {
   /** 独立窗口由主窗口下发的脱敏文本模型分组。 */
   assistantModelGroups?: ModelGroup[];
   executionSelection?: AssistantExecutionSelection;
+  codexConversationId?: string;
   codexProvider?: ExternalAgentDescriptor;
   codexRefreshing?: boolean;
   codexRefreshFailed?: boolean;
@@ -235,6 +237,7 @@ export default function ChatInput({
   assistantModelHint,
   assistantModelGroups,
   executionSelection,
+  codexConversationId,
   codexProvider,
   codexRefreshing = false,
   codexRefreshFailed = false,
@@ -702,8 +705,43 @@ export default function ChatInput({
   const catalogEmpty = !codexProvider?.models.length;
   const showApiBilling = codexConnected && codexProvider.authMode !== 'chatgpt';
   const staleModel = codexConnected && !catalogEmpty && !!codex?.modelId && !codexModel;
-  const showCodexStatus = codex && (showApiBilling || codexRefreshing || catalogFailed
-    || !codexConnected || catalogEmpty || invalidEffort || staleModel);
+  const catalogHint = codexRefreshing ? t('正在刷新 Codex 模型…')
+    : catalogFailed ? (catalogEmpty ? t('模型列表刷新失败，请重试。') : t('刷新失败，正在使用上次的模型列表。'))
+      : !codexConnected ? t('请在设置里的「外部 Agent」连接 Codex')
+        : catalogEmpty ? t('没有可用的 Codex 模型，请刷新。') : undefined;
+  const showCodexStatus = codex && (showApiBilling || catalogHint || invalidEffort || staleModel);
+  // 临时切回普通模型时，仅在同一对话、同一执行身份下沿用推理档位。
+  const lastCodex = useRef<{ conversationId: string; fingerprint: string; effort: string } | null>(null);
+  const selectCodexModel = (value: string) => {
+    if (codexLocked || !codexProvider?.available || !codexProvider.executionFingerprint) return;
+    const target = codexProvider.models.find((model) => codexMenuValue(model.id) === value);
+    if (!target) return;
+    const cached = lastCodex.current;
+    const previous = codexModel ? codexEffort
+      : !codex && cached && cached.conversationId === codexConversationId && cached.fingerprint === codexProvider.executionFingerprint
+        ? cached.effort : undefined;
+    const effort = previous && target.reasoningEfforts?.includes(previous) ? previous : target.defaultReasoningEffort;
+    if (!supportsCodexModel(codexProvider.models, target.id, effort)) return;
+    onCodexChange?.({ kind: 'codex', modelId: target.id, executionFingerprint: codexProvider.executionFingerprint,
+      ...(effort ? { effort } : {}) });
+    if (previous && effort && previous !== effort) showToast(t('已切换到该模型的默认思考强度「{effort}」', { effort: codexEffortLabel(effort, t) }));
+  };
+  const codexGroup = !assistantModelDisabled && executionSelection?.kind !== 'team' && (codex || onCodexChange) ? {
+    id: CODEX_EXTERNAL_PROVIDER_ID,
+    label: 'Codex',
+    badgeText: 'CX',
+    activeLabel: codex ? codexModel?.name ?? t('选择 Codex 模型') : undefined,
+    description: catalogHint ?? t('与 Codex 文字对话，不调用画布工具'),
+    disabled: codexLocked || !codexConnected || catalogEmpty,
+    disabledReason: catalogHint,
+    items: codexConnected && !catalogEmpty
+      ? codexProvider.models.map(({ id, name, isDefault }) => ({
+        value: codexMenuValue(id), label: isDefault ? `${name} · ${t('默认')}` : name,
+      }))
+      : [{ value: codexMenuValue(''), label: catalogHint ?? t('选择 Codex 模型'), disabled: true }],
+    onMenuOpen: !codex && !hasActiveTask ? onRefreshCodex : undefined,
+    onSelect: selectCodexModel,
+  } : undefined;
   const codexLabel = (label: string, isDefault?: boolean) => isDefault
     ? <>{label}<span className="text-canvas-text-muted [.ui-select__trigger-text_&]:hidden"> · {t('默认')}</span></>
     : label;
@@ -802,10 +840,7 @@ export default function ChatInput({
         {assistantModelHint && <p className="ui-hint px-2 pb-1">{assistantModelHint}</p>}
         {showCodexStatus && <div className="ui-hint flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1" role="status">
           {showApiBilling && t('使用 OpenAI API Key，按 API 用量计费')}
-          {codexRefreshing ? t('正在刷新 Codex 模型…')
-            : catalogFailed ? (catalogEmpty ? t('模型列表刷新失败，请重试。') : t('刷新失败，正在使用上次的模型列表。'))
-              : !codexConnected ? t('请在设置里的「外部 Agent」连接 Codex')
-                : catalogEmpty ? t('没有可用的 Codex 模型，请刷新。') : null}
+          {catalogHint}
           {!codexRefreshing && invalidEffort && t('请重新选择思考强度。')}
           {!codexRefreshing && staleModel && t('请刷新 Codex 连接并重新选择模型')}
         </div>}
@@ -932,22 +967,28 @@ export default function ChatInput({
 
           {teamConfiguration}
 
-          {codex && <div className="flex min-w-0 flex-1 items-center gap-1">
-            <Select size="sm" className="min-w-0 flex-[1_1_12rem]" value={codexModel?.id ?? ''} aria-label={t('选择 Codex 模型')}
-              placeholder={t('选择 Codex 模型')} title={codexModel?.name ?? t('选择 Codex 模型')}
-              disabled={codexLocked || !codexConnected || catalogEmpty}
-              options={codexProvider?.models.map(({ id, name, isDefault }) => ({ value: id, label: codexLabel(name, isDefault) })) ?? []}
-              onChange={(modelId) => {
-                if (codexLocked || !codexProvider?.available || !codexProvider.executionFingerprint) return;
-                const target = codexProvider.models.find((model) => model.id === modelId);
-                if (!target) return;
-                const previous = codexModel ? codexEffort : undefined;
-                const effort = previous && target.reasoningEfforts?.includes(previous) ? previous : target.defaultReasoningEffort;
-                if (!supportsCodexModel(codexProvider.models, modelId, effort)) return;
-                onCodexChange?.({ kind: 'codex', modelId, executionFingerprint: codexProvider.executionFingerprint,
-                  ...(effort ? { effort } : {}) });
-                if (previous && effort && previous !== effort) showToast(t('已切换到该模型的默认思考强度「{effort}」', { effort: codexEffortLabel(effort, t) }));
-              }} />
+          {/* 外部执行器只在对话内选择，不进入普通模型目录或节点偏好。 */}
+          {executionSelection?.kind !== 'team' && <ModelSelector
+            appearance="pill"
+            theme={appearanceMode}
+            nodeType="ai-text"
+            selectedModel={codex ? codexModel && codexMenuValue(codexModel.id) : selectedTextModel ?? ''}
+            disabled={disabled || assistantModelDisabled || (!!codex && codexLocked)}
+            onSelect={(model) => {
+              if (codex) {
+                lastCodex.current = codexConversationId && codexModel && codexEffort && !invalidEffort
+                  ? { conversationId: codexConversationId, fingerprint: codex.executionFingerprint, effort: codexEffort }
+                  : null;
+              }
+              handleTextModelSelect(model);
+            }}
+            extraGroup={codexGroup}
+            configuredGroupsOverride={assistantModelGroups}
+            generalModelsOverride={assistantModelGroups ? [] : mediaModels}
+            groupAvailability={modelGroupAvailability}
+          />}
+
+          {codex && <div className="flex min-w-0 items-center gap-1">
             {codexModel && codexEfforts.length > 0 && <Select size="sm" className="min-w-0 flex-[0_1_8rem]"
               aria-label={t('思考强度')} placeholder={t('思考强度')} disabled={codexLocked}
               title={codexEffort && !invalidEffort ? t('思考强度 · {effort}', { effort: codexEffortLabel(codexEffort, t) }) : t('思考强度')}
@@ -964,19 +1005,6 @@ export default function ChatInput({
                 className={codexRefreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
             </button>
           </div>}
-
-          {/* 助手只显示实际绑定；不能借用节点历史偏好冒充已选择的对话模型。 */}
-          {!codex && executionSelection?.kind !== 'team' && <ModelSelector
-            appearance="pill"
-            theme={appearanceMode}
-            nodeType="ai-text"
-            selectedModel={selectedTextModel ?? ''}
-            disabled={disabled || assistantModelDisabled}
-            onSelect={handleTextModelSelect}
-            configuredGroupsOverride={assistantModelGroups}
-            generalModelsOverride={assistantModelGroups ? [] : mediaModels}
-            groupAvailability={modelGroupAvailability}
-          />}
 
           <div className="ui-ai-input__tools">
             {!codex && <div className="ui-ai-input__actions">

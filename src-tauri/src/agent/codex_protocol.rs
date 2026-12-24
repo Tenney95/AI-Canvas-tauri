@@ -1,4 +1,4 @@
-//! Bounded v2 JSONL client for the pinned App Server; no dynamic tools or approvals.
+//! Bounded v2 JSONL client for the Codex App Server; no dynamic tools or approvals.
 use super::{codex_contract as contract, codex_process::CodexProcess, codex_runtime::{CodexProgress, CodexRequest, CodexResult}};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, path::Path, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
@@ -31,7 +31,7 @@ impl Protocol {
             pending: VecDeque::new(), thread_id: None, turn_id: None }
     }
 
-    fn initialize(&mut self, home: &Path, cwd: &Path, version: &str, checking: impl FnOnce()) -> Result<(), String> {
+    fn initialize(&mut self, home: &Path, cwd: &Path, profile: contract::ConfigProfile, checking: impl FnOnce()) -> Result<(), String> {
         let initialized = self.rpc("initialize", json!({
             "clientInfo":{"name":"ai_canvas","title":"AI Canvas","version":"1"},
             "capabilities":{"experimentalApi":false}
@@ -42,7 +42,7 @@ impl Protocol {
         checking();
         let configuration = self.rpc("config/read", json!({"includeLayers":true,"cwd":cwd}))?;
         let catalog = (!self.discovery).then(|| home.join("models.json"));
-        validate_configuration(&configuration, home, catalog.as_deref(), version)?;
+        validate_configuration(&configuration, home, catalog.as_deref(), profile)?;
         let requirements = self.rpc("configRequirements/read", Value::Null)?;
         if !requirements.is_object() || !requirements.get("requirements").is_some_and(Value::is_null) {
             return Err("CODEX_MANAGED_REQUIREMENTS_REJECTED".into());
@@ -116,13 +116,13 @@ impl Protocol {
 
 // The provider's picker is a versioned, local catalog, not a statement of
 // user entitlement. This process never receives a token or starts a thread.
-pub(crate) fn list_models(binary: &Path, home: &Path, cwd: &Path, version: &str)
+pub(crate) fn list_models(binary: &Path, home: &Path, cwd: &Path, profile: contract::ConfigProfile)
     -> Result<Vec<contract::models::Model>, String>
 {
     let started = Instant::now();
     let process = CodexProcess::spawn(binary, "app-server", home, cwd, None)?;
     let mut protocol = Protocol::open(process, Arc::default(), Arc::default(), started, true);
-    protocol.initialize(home, cwd, version, || {})?;
+    protocol.initialize(home, cwd, profile, || {})?;
     read_pages(|params| protocol.rpc("model/list", params))
 }
 
@@ -166,7 +166,25 @@ fn same_path(value: &Value, path: &Path) -> bool {
         (Some(actual),Some(expected)) if actual==expected)
 }
 
-pub(crate) fn validate_configuration(value: &Value, home: &Path, catalog: Option<&Path>, version: &str) -> Result<(), String> {
+fn validate_features(config: &Value, profile: contract::ConfigProfile) -> Result<(), String> {
+    let agents = config["agents"].get("enabled");
+    let legacy = config["features"].get("multi_agent");
+    let (required, alternate) = match profile {
+        contract::ConfigProfile::Agents => (agents, legacy),
+        contract::ConfigProfile::Legacy => (legacy, agents),
+    };
+    if required != Some(&Value::Bool(false)) || alternate.is_some_and(|value| value.as_bool() != Some(false)) {
+        return Err("CODEX_CONFIGURATION_REJECTED".into());
+    }
+    for feature in contract::DISABLED_FEATURES {
+        if *feature != "multi_agent" && config["features"][*feature] != false {
+            return Err("CODEX_CONFIGURATION_REJECTED".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_configuration(value: &Value, home: &Path, catalog: Option<&Path>, profile: contract::ConfigProfile) -> Result<(), String> {
     let config = &value["config"];
     let catalog_matches = match catalog {
         Some(path) => same_path(&config["model_catalog_json"], path),
@@ -180,13 +198,7 @@ pub(crate) fn validate_configuration(value: &Value, home: &Path, catalog: Option
         || config["skills"]["bundled"]["enabled"] != false
         || config["features"]["skip_host_skill_discovery"] != true
     { return Err("CODEX_CONFIGURATION_REJECTED".into()); }
-    for feature in contract::DISABLED_FEATURES {
-        if version==contract::DESKTOP_VERSION && *feature=="multi_agent" {
-            if config["agents"]["enabled"]!=false {return Err("CODEX_CONFIGURATION_REJECTED".into());}
-            continue;
-        }
-        if config["features"][*feature] != false { return Err("CODEX_CONFIGURATION_REJECTED".into()); }
-    }
+    validate_features(config, profile)?;
     let provider = &config["model_providers"][contract::MODEL_PROVIDER];
     if provider["base_url"] != "https://api.openai.com/v1" || provider["wire_api"] != "responses"
         || provider["env_key"] != "AI_CANVAS_CODEX_API_KEY" || provider.get("auth").is_some_and(|v| !v.is_null())
@@ -274,13 +286,13 @@ fn final_message(item: &Value, max_chars: usize) -> Result<Option<String>, Strin
 
 pub fn execute(binary: &Path, home: &Path, cwd: &Path, request: &CodexRequest, key: &str,
     cancellation: Arc<AtomicBool>, turn_submitted: Arc<AtomicBool>, channel: &Channel<CodexProgress>,
-    session: Option<&crate::codex_chat::ChatSession>, version: &str) -> Result<CodexResult, String> {
+    session: Option<&crate::codex_chat::ChatSession>, profile: contract::ConfigProfile) -> Result<CodexResult, String> {
     let started = Instant::now();
     emit_progress(channel, request, started, "initializing", 0);
     check_active_state(cancellation.load(Ordering::Acquire), started.elapsed())?;
     let process = CodexProcess::spawn(binary, "app-server", home, cwd, Some(key))?;
     let mut protocol = Protocol::open(process, cancellation, turn_submitted, started, false);
-    protocol.initialize(home, cwd, version, || emit_progress(channel, request, started, "checking", 0))?;
+    protocol.initialize(home, cwd, profile, || emit_progress(channel, request, started, "checking", 0))?;
     let mut params = json!({"model":request.model_id,"modelProvider":contract::MODEL_PROVIDER,
         "cwd":cwd,"sandbox":"read-only","approvalPolicy":"never",
         "baseInstructions":"Return only bounded advice for the supplied task. Do not use tools or access host files.",
@@ -425,6 +437,30 @@ mod tests {
         assert_eq!(check_active_state(false, deadline + Duration::from_secs(1)).unwrap_err(), "CODEX_TIMEOUT");
         assert!(check_active_state(false, Duration::ZERO).is_ok());
         assert!(check_active_state(false, deadline).is_ok());
+    }
+
+    #[test]
+    fn both_profiles_require_explicitly_disabled_tools_and_reject_conflicting_settings() {
+        use contract::ConfigProfile::{Agents, Legacy};
+        let mut config = json!({"features":{}});
+        for name in contract::DISABLED_FEATURES {
+            config["features"][*name] = json!(false);
+        }
+        assert!(validate_features(&config, Legacy).is_ok());
+        assert!(validate_features(&config, Agents).is_err());
+        config["agents"] = json!({"enabled":true});
+        assert!(validate_features(&config, Legacy).is_err());
+        config["agents"]["enabled"] = json!(false);
+        config["features"]["multi_agent"] = json!(true);
+        assert!(validate_features(&config, Agents).is_err());
+        config["features"].as_object_mut().unwrap().remove("multi_agent");
+        assert!(validate_features(&config, Agents).is_ok());
+        assert!(validate_features(&config, Legacy).is_err());
+        for feature in ["multi_agent_v2", "shell_tool", "browser_use"] {
+            let mut changed = config.clone();
+            changed["features"].as_object_mut().unwrap().remove(feature);
+            assert!(validate_features(&changed, Agents).is_err());
+        }
     }
 
     #[test]
