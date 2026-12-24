@@ -2229,10 +2229,10 @@
           "markdownDescription": "Check the pinned Sculta CLI and manage temporary, constrained white-model previews."
         },
         {
-          "description": "Allows the fixed user-trusted Codex adviser through the local main window only.",
+          "description": "Allows the fixed user-trusted external agent runtimes (Codex and Antigravity ACP) through the local main window only.",
           "type": "string",
           "const": "allow-external-agent-commands",
-          "markdownDescription": "Allows the fixed user-trusted Codex adviser through the local main window only."
+          "markdownDescription": "Allows the fixed user-trusted external agent runtimes (Codex and Antigravity ACP) through the local main window only."
         },
         {
           "description": "Control a file job by opaque ID and review local completion markers.",
@@ -2337,10 +2337,10 @@
           "markdownDescription": "Allows the main window to manage WSAGENT pairing and shared projects, and resolve the paired project for plugin placement."
         },
         {
-          "description": "Denies the fixed Codex runtime commands.",
+          "description": "Denies the fixed external agent runtime commands.",
           "type": "string",
           "const": "deny-external-agent-commands",
-          "markdownDescription": "Denies the fixed Codex runtime commands."
+          "markdownDescription": "Denies the fixed external agent runtime commands."
         },
         {
           "description": "Deny file job controls.",

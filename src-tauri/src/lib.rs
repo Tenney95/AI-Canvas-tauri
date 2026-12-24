@@ -28,6 +28,14 @@ mod codex_process;
 mod codex_protocol;
 #[path = "agent/codex_runtime.rs"]
 mod codex_runtime;
+#[path = "agent/antigravity_contract.rs"]
+mod antigravity_contract;
+#[path = "agent/antigravity_process.rs"]
+mod antigravity_process;
+#[path = "agent/antigravity_protocol.rs"]
+mod antigravity_protocol;
+#[path = "agent/antigravity_runtime.rs"]
+mod antigravity_runtime;
 #[path = "agent/web.rs"]
 mod assistant_web;
 #[cfg_attr(not(windows), allow(dead_code, unused_imports))]
@@ -920,6 +928,7 @@ pub fn run() {
         .manage(plugin_delivery::DeliveryState::default())
         .manage(mcp_client::McpClientState::default())
         .manage(codex_runtime::CodexRuntimeState::default())
+        .manage(antigravity_runtime::AntigravityRuntimeState::default())
         .manage(project_asset_storage::ObjectStorageState::default())
         .manage(path_policy::UserStorageRoot::default())
         .manage(native_project_media::AssetSearchNativeRoots::default())
@@ -1193,6 +1202,14 @@ pub fn run() {
             codex_runtime::codex_runtime_start,
             codex_runtime::codex_runtime_cancel,
             codex_runtime::codex_runtime_collect,
+            antigravity_runtime::antigravity_runtime_status,
+            antigravity_runtime::antigravity_runtime_account,
+            antigravity_runtime::antigravity_runtime_register,
+            antigravity_runtime::antigravity_runtime_configure,
+            antigravity_runtime::antigravity_runtime_remove,
+            antigravity_runtime::antigravity_runtime_start,
+            antigravity_runtime::antigravity_runtime_cancel,
+            antigravity_runtime::antigravity_runtime_collect,
             local_fonts::list_local_fonts,
             plugin_delivery::plugin_delivery_take,
             plugin_delivery::plugin_delivery_check,
@@ -1274,6 +1291,7 @@ pub fn run() {
             // 拒绝失败只影响 Agent 子系统的诊断，不得阻断普通功能启动。
             agent_package::deny_agent_private_dir_access(_app.handle());
             codex_runtime::protect_private_dir(_app.handle()).map_err(std::io::Error::other)?;
+            antigravity_runtime::protect_private_dir(_app.handle()).map_err(std::io::Error::other)?;
             // 插件入口源码与活动/回滚版本只保存在 Rust 私有注册表中。
             plugin_registry::deny_plugin_private_dir_access(_app.handle());
             project_model_safety::deny_private_access(_app.handle()).map_err(std::io::Error::other)?;
@@ -1311,6 +1329,7 @@ pub fn run() {
                 #[cfg(windows)]
                 plugin_delivery::stop_windows_wake(app_handle);
                 codex_runtime::shutdown(app_handle);
+                antigravity_runtime::shutdown(app_handle);
                 comfyui::progress::shutdown_progress(app_handle);
                 comfyui::installer::shutdown_installation(app_handle);
                 comfyui::runtime_console::shutdown_runtime(app_handle);
