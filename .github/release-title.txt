@@ -1,1 +1,1 @@
-AI Canvas v0.12.0 - 文件夹项目、Codex 助手与电影动画
+AI Canvas v0.12.1 - 全局 Codex 文本模型、3D 资产库与高分屏界面缩放
