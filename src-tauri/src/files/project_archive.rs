@@ -23,6 +23,9 @@ use sha2::{Digest, Sha256};
 
 use crate::path_policy::{authorize_path, canonicalize_simplified, ensure_trusted_caller, is_link_or_reparse, reauthorize_existing_plain_directory, simplify_verbatim, PathAccess};
 
+#[path = "project_archive/output.rs"]
+mod output;
+
 /// 归档内素材统一前缀；解包时只有该前缀下的条目会写入项目数据目录。
 const ASSETS_PREFIX: &str = "assets";
 /// 本机新发布固定使用独立目录；历史 imports 只由归档扫描读取。
@@ -60,6 +63,13 @@ pub struct ProjectArchivePackResult {
     archive_sha256: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ProjectArchivePackResponse {
+    Packed(ProjectArchivePackResult),
+    Inspection(Option<output::Conflict>),
+}
+
 static ARCHIVE_PUBLICATION_LOCK: Mutex<()> = Mutex::new(());
 const PUBLICATION_ERROR: &str = "归档发布结果尚未确认，请核对原导出操作；未重复打包或覆盖文件";
 const ARCHIVE_OUTPUT_OCCUPIED: &str = "project-archive-output-occupied";
@@ -81,7 +91,7 @@ pub struct ArchivePublicationStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_bytes: Option<u64>,
 }
-struct ArchivePublicationPlan { directory: PathBuf, receipt: ArchivePublicationReceipt,
+struct ArchivePublicationPlan { directory: PathBuf, receipt: ArchivePublicationReceipt, overwrite: Option<output::Overwrite>,
     recheck: Option<Box<dyn Fn() -> Result<(), String> + Send>> }
 
 fn publication_id(id: &str) -> bool {
@@ -175,17 +185,17 @@ fn read_publication_receipt(path: &Path) -> Result<ArchivePublicationReceipt, St
     let bytes = fs::read(path).map_err(|_| PUBLICATION_ERROR)?;
     serde_json::from_slice(&bytes).map_err(|_| PUBLICATION_ERROR.into())
 }
-fn begin_publication<R: Runtime>(app: &AppHandle<R>, operation_id: &str, output: &Path) -> Result<ArchivePublicationPlan, String> {
+fn begin_publication<R: Runtime>(app: &AppHandle<R>, operation_id: &str, output: &Path,
+    overwrite: Option<output::Overwrite>) -> Result<ArchivePublicationPlan, String> {
     if !publication_id(operation_id) { return Err(PUBLICATION_ERROR.into()); }
-    if output.exists() { return Err(ARCHIVE_OUTPUT_OCCUPIED.into()); }
+    if overwrite.is_none() && output.exists() { return Err(ARCHIVE_OUTPUT_OCCUPIED.into()); }
     let directory = publication_directory(app, true)?;
     let path = publication_path(&directory, operation_id, "prepared");
     let output_path = output.to_str().ok_or(PUBLICATION_ERROR)?.to_owned();
     let publication_ref = format!("{:x}", Sha256::digest(format!("{operation_id}\0{output_path}\0{}", SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| PUBLICATION_ERROR)?.as_nanos()).as_bytes()));
     let receipt = ArchivePublicationReceipt { operation_id: operation_id.into(), publication_ref, output_path, result: None };
     write_publication_receipt(&path, &receipt)?;
-    let handle = app.clone(); let output = output.to_path_buf();
-    Ok(ArchivePublicationPlan { directory, receipt, recheck: Some(Box::new(move || reauthorize_archive_path(&handle, &output, PathAccess::Write))) })
+    Ok(ArchivePublicationPlan { directory, receipt, overwrite, recheck: None })
 }
 
 // 核对 prepared、ready 与实际输出的共同实现。调用方负责确定私有回执目录、持锁并提供路径授权。
@@ -999,11 +1009,27 @@ pub async fn pack_project_archive<R: Runtime>(
     operation_id: Option<String>,
     source_roots: Option<Vec<ProjectArchiveSourceRoot>>,
     alias_checks: Option<Vec<ProjectArchiveAliasCheck>>,
-) -> Result<ProjectArchivePackResult, String> {
+    inspect_output: Option<bool>,
+    overwrite_token: Option<String>,
+) -> Result<ProjectArchivePackResponse, String> {
     ensure_trusted_caller(&webview)?;
-    if (operation_id.is_some() || source_roots.is_some()) && webview.label() != "main" { return Err(PUBLICATION_ERROR.into()); }
+    let inspect = inspect_output.unwrap_or(false);
+    if (inspect || operation_id.is_some() || source_roots.is_some()) && webview.label() != "main" { return Err(PUBLICATION_ERROR.into()); }
+    if overwrite_token.is_some() && operation_id.is_none() { return Err(PUBLICATION_ERROR.into()); }
+    if inspect {
+        if operation_id.is_some() || !entries.is_empty() || assets_dir.is_some() || expected_assets.is_some()
+            || source_roots.is_some() || alias_checks.is_some() { return Err(PUBLICATION_ERROR.into()); }
+        // 只读检查不创建打包任务、暂存文件或发布回执。
+        return crate::io_queue::ARCHIVE.run(output::INVALID_OUTPUT, move || {
+            let _guard = ARCHIVE_PUBLICATION_LOCK.lock().map_err(|_| PUBLICATION_ERROR)?;
+            let path = authorize_path(&app, &output_path, PathAccess::Write).map_err(|_| output::INVALID_OUTPUT)?;
+            output::inspect(Path::new(&output_path), &path).map(ProjectArchivePackResponse::Inspection)
+        }).await;
+    }
     crate::io_queue::ARCHIVE.tracked(app.clone(), "pack", None, "项目归档打包任务失败", move || {
-        let output = authorize_path(&app, &output_path, PathAccess::Write)?;
+        let replacing = overwrite_token.is_some();
+        let check_output = move |error| if replacing { ARCHIVE_OUTPUT_OCCUPIED.to_owned() } else { error };
+        let output = authorize_path(&app, &output_path, PathAccess::Write).map_err(check_output)?;
         let assets_root = match assets_dir
             .as_deref()
             .map(str::trim)
@@ -1015,18 +1041,19 @@ pub async fn pack_project_archive<R: Runtime>(
         let sources = authorize_source_roots(&app, source_roots.unwrap_or_default())?;
         let checks = alias_checks.unwrap_or_default();
         if !checks.is_empty() && operation_id.is_none() { return Err(PUBLICATION_ERROR.into()); }
+        let _guard = ARCHIVE_PUBLICATION_LOCK.lock().map_err(|_| PUBLICATION_ERROR)?;
+        reauthorize_archive_path(&app, &output, PathAccess::Write).map_err(check_output)?;
+        let overwrite = overwrite_token.map(|token| output::Overwrite::confirm(Path::new(&output_path), &output, token)).transpose()?;
         if assets_root.as_ref().is_some_and(|root| output.starts_with(root)) { return Err("项目包不能导出到被打包的素材目录内".into()); }
         if sources.values().any(|root| output.starts_with(root)) { return Err("项目包不能导出到被打包的素材目录内".into()); }
-        let _guard = ARCHIVE_PUBLICATION_LOCK.lock().map_err(|_| PUBLICATION_ERROR)?;
-        reauthorize_archive_path(&app, &output, PathAccess::Write)?;
         if let Some(root) = &assets_root { reauthorize_archive_path(&app, root, PathAccess::Read)?; }
         for root in sources.values() { reauthorize_archive_path(&app, root, PathAccess::Read)?; }
         verify_export_aliases(&checks, &sources)?;
-        let mut publication = operation_id.as_deref().map(|id| begin_publication(&app, id, &output)).transpose()?;
+        let mut publication = operation_id.as_deref().map(|id| begin_publication(&app, id, &output, overwrite)).transpose()?;
         if let Some(plan) = publication.as_mut() {
             let handle = app.clone(); let output = output.clone(); let source_roots = sources.clone(); let assets = assets_root.clone(); let checks = checks.clone();
             plan.recheck = Some(Box::new(move || {
-                reauthorize_archive_path(&handle, &output, PathAccess::Write)?;
+                reauthorize_archive_path(&handle, &output, PathAccess::Write).map_err(check_output)?;
                 if let Some(root) = &assets { reauthorize_archive_path(&handle, root, PathAccess::Read)?; }
                 for root in source_roots.values() { reauthorize_archive_path(&handle, root, PathAccess::Read)?; }
                 verify_export_aliases(&checks, &source_roots)?;
@@ -1034,6 +1061,7 @@ pub async fn pack_project_archive<R: Runtime>(
             }));
         }
         pack_archive_with_publication(entries, assets_root, output, expected_assets, MAX_ARCHIVE_ENTRIES, publication, &sources)
+            .map(ProjectArchivePackResponse::Packed)
     }).await
 }
 
@@ -1065,6 +1093,19 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
     } }
     let temporary = output.with_extension(format!("{}.part", SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "系统时间无效")?.as_nanos()));
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|error| format!("创建导出文件失败: {error}"))?;
+    // 覆盖时只允许发布或清理本次创建的临时文件，避免误用其他进程换入的同名文件。
+    let temporary_id = if publication.as_ref().is_some_and(|p| p.overwrite.is_some()) {
+        Some(file_id::get_file_id(&temporary).map_err(|_| PUBLICATION_ERROR)?)
+    } else { None };
+    let check_temporary = || -> Result<(), String> {
+        if let Some(id) = temporary_id {
+            if !plain_asset_metadata(&temporary)?.is_some_and(|m| m.is_file())
+                || file_id::get_file_id(&temporary).ok() != Some(id) {
+                return Err(PUBLICATION_ERROR.into());
+            }
+        }
+        Ok(())
+    };
     let result = (|| {
     let encoder = GzEncoder::new(BufWriter::new(file), Compression::default());
     let mut builder = Builder::new(crate::file_job::Meter(encoder));
@@ -1138,6 +1179,7 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
         }
     }
     let (archive_bytes, archive_sha256) = if publication.is_some() {
+        check_temporary()?;
         hash_file_with_limit(&temporary, &mut Vec::new(), MAX_EXPANDED_BYTES + MAX_TEXT_BYTES)?
     } else { (fs::metadata(&temporary).map_err(|_| "无法读取归档大小")?.len(), String::new()) };
     let mut result = ProjectArchivePackResult {
@@ -1153,11 +1195,19 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
         let mut receipt = plan.receipt.clone(); receipt.result = Some(result.clone());
         // 发布之前先耐久保留最终字节摘要；发布后响应丢失时只核同一文件。
         write_publication_receipt(&publication_path(&plan.directory, &receipt.operation_id, "ready"), &receipt)?;
-        crate::file_job::commit_after(|| plan.recheck.as_ref().map_or(Ok(()), |check| check()))?;
-        publish_archive_exclusive(&temporary, &output).map_err(|error| match error {
-            ExclusiveArchivePublishError::DestinationOccupied => ARCHIVE_OUTPUT_OCCUPIED,
-            ExclusiveArchivePublishError::Unconfirmed => PUBLICATION_ERROR,
-        })?;
+        let recheck = || {
+            if let Some(check) = &plan.recheck { check()?; }
+            check_temporary()
+        };
+        if let Some(overwrite) = &plan.overwrite {
+            overwrite.publish(&temporary, &output, recheck)?;
+        } else {
+            crate::file_job::commit_after(recheck)?;
+            publish_archive_exclusive(&temporary, &output).map_err(|error| match error {
+                ExclusiveArchivePublishError::DestinationOccupied => ARCHIVE_OUTPUT_OCCUPIED,
+                ExclusiveArchivePublishError::Unconfirmed => PUBLICATION_ERROR,
+            })?;
+        }
         write_publication_receipt(&publication_path(&plan.directory, &receipt.operation_id, "published"), &receipt)?;
     } else {
         crate::file_job::commit()?;
@@ -1165,7 +1215,7 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
     }
     Ok(result)
     })();
-    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    if result.is_err() && check_temporary().is_ok() { let _ = fs::remove_file(&temporary); }
     result
 }
 
@@ -1382,7 +1432,7 @@ pub(crate) fn run_fixture_archive_container_probe(root: &Path) -> Result<(), Str
             output_path: output.to_str().ok_or(PUBLICATION_ERROR)?.to_owned(), result: None };
         write_publication_receipt(&publication_path(&run, &operation_id, "prepared"), &receipt)?;
         let result = pack_archive_with_publication(entries, None, output.clone(), Some(assets.clone()), MAX_ARCHIVE_ENTRIES,
-            Some(ArchivePublicationPlan { directory: run.clone(), receipt, recheck: None }), &roots)?;
+            Some(ArchivePublicationPlan { directory: run.clone(), receipt, overwrite: None, recheck: None }), &roots)?;
         // 模拟发布完成但回执未确认；保留原回执，再用正式恢复核心核同一文件，不重复打包。
         let ready = read_publication_receipt(&publication_path(&run, &operation_id, "ready"))?;
         let published_path = publication_path(&run, &operation_id, "published");

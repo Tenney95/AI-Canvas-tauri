@@ -1,7 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { save } from '@tauri-apps/plugin-dialog';
+import { message, save } from '@tauri-apps/plugin-dialog';
 import type { ProjectModelTransferCapture } from '../../../src/types/projectModelTransfer';
 import type { NativeMediaTaskRecord } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
 
@@ -10,7 +10,7 @@ vi.mock('@tauri-apps/api/core', async (original) => ({
   ...await original<typeof import('@tauri-apps/api/core')>(), invoke: io.invoke,
 }));
 vi.mock('@tauri-apps/plugin-fs', async (original) => ({ ...await original<typeof import('@tauri-apps/plugin-fs')>(), exists: io.exists }));
-vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn(), message: vi.fn() }));
 vi.mock('../../../src/services/indexedDbService', async (original) => ({
   ...await original<typeof import('../../../src/services/indexedDbService')>(), getAssetIndexById: io.index,
 }));
@@ -38,7 +38,7 @@ beforeEach(() => {
   io.published = []; io.exists.mockImplementation(async () => io.published.length > 0);
   vi.stubGlobal('crypto', webcrypto);
   io.index.mockResolvedValue({ assetId: 'global-1', source: 'global', status: 'online', path: 'C:/global/scene.png' });
-  io.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+  io.invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (command === 'project_store_list') return [];
     if (command === 'resolve_native_project_media_root') return 'C:/project';
     if (command === 'publish_project_import_assets') { io.published = (args.assets as Array<{ destinationPath: string; bytes: number; sha256: string }>).map((asset) => ({ path: asset.destinationPath, bytes: asset.bytes, sha256: asset.sha256 })); return undefined; }
@@ -49,17 +49,21 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it('导出目标已有同名文件时在捕获素材和登记前提示换名', async () => {
+it('同名时取消只检查输出目标，在捕获素材和登记前返回', async () => {
   vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
   type Capture = NonNullable<Awaited<ReturnType<typeof readNativeProjectCapture>>>;
   vi.mocked(readNativeProjectCapture).mockResolvedValueOnce({ aggregate: { project: { name: '已有作品' } } } as Capture);
   vi.mocked(save).mockResolvedValueOnce('C:/output/已有作品.aicanvas');
   io.exists.mockResolvedValueOnce(true);
+  io.invoke.mockResolvedValueOnce({ suggestedName: '已有作品 (1).aicanvas', overwriteToken: hash });
+  vi.mocked(message).mockResolvedValueOnce('取消');
 
-  await expect(exportNativeProjectArchive('p2-11111111-1111-4111-8111-111111111111')).rejects.toThrow('请换一个文件名');
+  await expect(exportNativeProjectArchive('p2-11111111-1111-4111-8111-111111111111')).resolves.toBeNull();
   expect(readNativeProjectCapture).toHaveBeenCalledTimes(1);
   expect(prepareNativeProjectExport).not.toHaveBeenCalled();
-  expect(io.invoke).not.toHaveBeenCalled();
+  expect(io.invoke.mock.calls).toEqual([['pack_project_archive', {
+    entries: [], outputPath: 'C:/output/已有作品.aicanvas', inspectOutput: true,
+  }]]);
 });
 
 it('项目、分集或画布有脏稿时拒绝登记和发布', async () => {

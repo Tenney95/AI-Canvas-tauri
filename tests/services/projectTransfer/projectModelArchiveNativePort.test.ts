@@ -148,6 +148,7 @@ describe('原生项目归档文件端口', () => {
     const exportOperation = { operationId: 'export-op', exchange: capture.exchange } as ProjectModelTransferExportJournal;
     await port.pack(exportOperation, [{ path: 'manifest.json', content: '{"formatVersion":4}' }], capture, files, result);
     const packed = native.invoke.mock.calls.find(([command]) => command === 'pack_project_archive')![1];
+    expect(packed).not.toHaveProperty('overwriteToken');
     expect(packed.sourceRoots).toEqual([{ rootRef: 'root-0', directory: physicalRoot }, { rootRef: 'root-1', directory: physicalChild }]);
     expect(JSON.stringify(packed.entries)).not.toContain(physicalRoot);
     expect(native.invoke).toHaveBeenCalledWith('resolve_native_project_media_subroot', { projectId, rootRef: rootB, create: false });

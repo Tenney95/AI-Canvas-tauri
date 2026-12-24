@@ -11,7 +11,7 @@ import type { BaseNodeData } from '../../types';
 import { hasControlCharacters } from '../../utils/controlCharacters';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 /** 新项目归档入口；旧项目继续使用 projectTransferService 的原路径。 */
-import { save } from '@tauri-apps/plugin-dialog';
+import { chooseProjectArchiveDestination, type ProjectArchiveDestination } from './projectArchiveDestination';
 import { invoke } from '@tauri-apps/api/core';
 import { mkdir, remove, exists, readDir } from '@tauri-apps/plugin-fs';
 import { configValuesEqual } from '../configPatch';
@@ -541,9 +541,7 @@ async function prepareNativeArchiveMaterial(capture: ProjectModelTransferCapture
 const activeNativeExports: Set<string> = import.meta.hot?.data.activeNativeExports ?? new Set();
 if (import.meta.hot) import.meta.hot.data.activeNativeExports = activeNativeExports;
 const ARCHIVE_OUTPUT_OCCUPIED = 'project-archive-output-occupied';
-class ArchiveOutputOccupiedError extends Error {
-  constructor() { super('导出位置已有同名文件，请换一个文件名'); }
-}
+class ArchiveOutputOccupiedError extends Error {}
 
 /** 保存对话框选定后捕获完整材料，登记 journal，再使用原生回执发布。 */
 export async function exportNativeProjectArchive(projectId: string): Promise<ProjectExportResult | null> {
@@ -551,14 +549,24 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
   if (await usesFolderExports(projectId)) await assertFolderExportAvailable(projectId);
   const initial = await readNativeProjectCapture(projectId);
   if (!initial) throw new Error('项目不存在');
-  const outputPath = await save({ title: '导出项目', defaultPath: `${sanitizeFileName(initial.aggregate.project.name || '项目')}.aicanvas`,
-    filters: [{ name: 'AI Canvas 项目包', extensions: ['aicanvas'] }] });
-  if (!outputPath) return null;
-  if (await exists(outputPath).catch(() => false)) throw new ArchiveOutputOccupiedError();
+  const defaultPath = `${sanitizeFileName(initial.aggregate.project.name || '项目')}.aicanvas`;
+  let destination = await chooseProjectArchiveDestination(defaultPath);
+  while (destination) {
+    try { return await exportToDestination(projectId, destination); }
+    catch (error) {
+      if (!(error instanceof ArchiveOutputOccupiedError)) throw error;
+      // 此时旧操作已撤销，编辑锁已释放。重新确认后用新操作捕获当前项目。
+      destination = await chooseProjectArchiveDestination(defaultPath, destination.outputPath);
+    }
+  }
+  return null;
+}
+
+async function exportToDestination(projectId: string, destination: ProjectArchiveDestination): Promise<ProjectExportResult> {
   const source = await captureNativeProjectArchive(projectId, { followRootImageRenames: true });
   const owners = [...new Set([projectId, ...source.value.aggregate.episodes.map((item) => item.id),
     ...source.value.aggregate.canvases.map((item) => item.id)])].sort();
-  const operationId = crypto.randomUUID(), port = createBoundProjectModelArchiveExportPort(projectId, outputPath);
+  const operationId = crypto.randomUUID(), port = createBoundProjectModelArchiveExportPort(projectId, destination);
   const lock = async (index: number): Promise<ProjectExportResult> => {
     if (index < owners.length) return withEpisodeEditorWrite(owners[index], () => lock(index + 1));
     const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port, source.renames);
@@ -573,7 +581,7 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
     operation = await advanceNativeProjectExport(operationId, operation.sequence, 'packing', undefined, { projectId });
     const receipt = await port.pack(operation, entries, portable, prepared.files, assets).catch(async (error: unknown) => {
       if (error !== ARCHIVE_OUTPUT_OCCUPIED && !(error instanceof Error && error.message === ARCHIVE_OUTPUT_OCCUPIED)) throw error;
-      // 原生独占发布已确认未写入目标，使用同一操作与序号解除待处理状态。
+      // 只有原生确认未写入目标时，才使用同一操作与序号解除待处理状态。
       await abandonNativeProjectExport(projectId, operationId, operation.sequence);
       throw new ArchiveOutputOccupiedError();
     });
@@ -581,7 +589,7 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
     operation = await advanceNativeProjectExport(operationId, operation.sequence, 'published', receipt, { projectId });
     await assertCurrent(source.value);
     await advanceNativeProjectExport(operationId, operation.sequence, 'registered', receipt, { projectId });
-    return { filePath: outputPath, assetCount: assets.length, archiveBytes: receipt.archiveBytes ?? 0,
+    return { filePath: destination.outputPath, assetCount: assets.length, archiveBytes: receipt.archiveBytes ?? 0,
       episodeCount: source.value.aggregate.episodes.length, operationId };
   };
   activeNativeExports.add(operationId);

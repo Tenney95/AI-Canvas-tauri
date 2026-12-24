@@ -2,7 +2,7 @@
 import { webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { save } from '@tauri-apps/plugin-dialog';
+import { message, save } from '@tauri-apps/plugin-dialog';
 import { exists } from '@tauri-apps/plugin-fs';
 import {
   abandonNativeProjectExport, advanceNativeProjectExport, createNativeProject, listNativeProjectPendingTransfers,
@@ -16,7 +16,7 @@ import type { ProjectCommitBatch, ProjectReadQuery } from '../../src/services/pr
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
 
 vi.mock('@tauri-apps/plugin-dialog', async (original) => ({
-  ...await original<typeof import('@tauri-apps/plugin-dialog')>(), save: vi.fn(),
+  ...await original<typeof import('@tauri-apps/plugin-dialog')>(), save: vi.fn(), message: vi.fn(),
 }));
 vi.mock('@tauri-apps/plugin-fs', async (original) => ({
   ...await original<typeof import('@tauri-apps/plugin-fs')>(), exists: vi.fn(),
@@ -40,7 +40,7 @@ beforeEach(() => {
 });
 afterEach(() => { setActiveFolderProjectId(null); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-async function fixture(migrated = false) {
+async function fixture(migrated = false, conflict?: { overwriteToken: string; attempts: Array<Record<string, unknown>> }) {
   const root = await createNativeProject({ name: '原作品', kind: 'series', projectId }, { factory: migrated ? factory : new IDBFactory() });
   const meta = { projectId, epoch: root.project.epoch, changeRevision: 17, ...(migrated ? { migratedFromIdbAt: 1 } : {}) };
   const rows = new Map<string, { key: string; category: string; payload: NativeProjectExportJournal }>();
@@ -93,8 +93,13 @@ async function fixture(migrated = false) {
     } else {
       if (command === 'resolve_native_project_media_root') return '/data/原作品';
       if (command === 'inspect_project_archive_assets') return [];
+      if (command === 'pack_project_archive' && input.inspectOutput && conflict) {
+        return { suggestedName: nonce + ' (1).aicanvas', overwriteToken: conflict.overwriteToken };
+      }
       if (command === 'pack_project_archive' && typeof input.operationId === 'string') {
+        if (conflict && conflict.attempts.push(input) === 1) throw new Error('project-archive-output-occupied');
         publishedOperation = input.operationId;
+        if (conflict) return { operationId: publishedOperation, publicationRef: receipt.outputRef, archiveSha256: receipt.packageDigest };
         throw new Error('发布回执丢失');
       }
       if (command === 'verify_project_archive_publication' && publishedOperation && input.operationId === publishedOperation) {
@@ -114,6 +119,25 @@ async function fixture(migrated = false) {
 }
 
 describe('AC-8 目录项目导出', () => {
+  it('打包时被抢占后释放旧操作，重新选择覆盖只向新操作传递目标凭据', async () => {
+    const outputPath = '/output/' + nonce + '.aicanvas';
+    const overwriteToken = 'd'.repeat(64);
+    const attempts: Array<Record<string, unknown>> = [];
+    const db = await fixture(false, { attempts, overwriteToken });
+    vi.mocked(save).mockResolvedValueOnce(outputPath);
+    vi.mocked(exists).mockImplementation(async (path) => path === '/data/原作品');
+    vi.mocked(message).mockResolvedValueOnce('覆盖');
+
+    await expect(exportNativeProjectArchive(projectId)).resolves.toMatchObject({ filePath: outputPath });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).not.toHaveProperty('overwriteToken');
+    expect(attempts[1]).toMatchObject({ outputPath, overwriteToken });
+    expect(attempts[1].operationId).not.toBe(attempts[0].operationId);
+    expect(db.exchange?.published).toEqual([expect.objectContaining({ operationId: attempts[1].operationId })]);
+    expect(JSON.stringify([...db.rows.values()])).not.toContain(overwriteToken);
+    expect(await listNativeProjectPendingTransfers(projectId)).toEqual([]);
+  });
+
   it('非活动项目发布回执丢失后，仅按原操作继续核验并登记一次', async () => {
     const db = await fixture();
     setActiveFolderProjectId(other);

@@ -24,7 +24,7 @@ fn publication_recovery_binds_original_operation_receipt_and_file() {
     let original = pack_archive_with_publication(
         vec![ProjectArchiveTextEntry { path: "manifest.json".into(), content: "{}".into() }],
         None, output.clone(), Some(vec![]), MAX_ARCHIVE_ENTRIES,
-        Some(ArchivePublicationPlan { directory: fixture.0.clone(), receipt, recheck: None }), &HashMap::new(),
+        Some(ArchivePublicationPlan { directory: fixture.0.clone(), receipt, overwrite: None, recheck: None }), &HashMap::new(),
     ).unwrap();
     let published = publication_path(&fixture.0, operation_id, "published");
     fs::rename(&published, fixture.0.join("published-preserved.json")).unwrap();
@@ -153,7 +153,7 @@ fn alias_change_at_publication_keeps_output_unpublished() {
     let output = root.join("result.aicanvas");
     let receipt = ArchivePublicationReceipt { operation_id: "alias-change".into(), publication_ref: "a".repeat(64),
         output_path: output.to_str().unwrap().into(), result: None };
-    let plan = ArchivePublicationPlan { directory: root, receipt, recheck: Some(Box::new(move || {
+    let plan = ArchivePublicationPlan { directory: root, receipt, overwrite: None, recheck: Some(Box::new(move || {
         fs::write(&source, b"changed").map_err(|_| "fixture write failed")?;
         verify_export_aliases(&checks, &roots)
     })) };
@@ -188,7 +188,7 @@ fn publication_is_exclusive_and_keeps_a_durable_ready_receipt_before_output() {
     write_publication_receipt(&prepared, &receipt).unwrap();
     assert!(write_publication_receipt(&prepared, &receipt).is_err());
     let result = pack_archive_with_publication(vec![ProjectArchiveTextEntry { path: "manifest.json".into(), content: "{}".into() }],
-        None, output.clone(), None, MAX_ARCHIVE_ENTRIES, Some(ArchivePublicationPlan { directory: fixture.0.clone(), receipt, recheck: None }), &HashMap::new()).unwrap();
+        None, output.clone(), None, MAX_ARCHIVE_ENTRIES, Some(ArchivePublicationPlan { directory: fixture.0.clone(), receipt, overwrite: None, recheck: None }), &HashMap::new()).unwrap();
     let ready = read_publication_receipt(&publication_path(&fixture.0, operation_id, "ready")).unwrap();
     assert_eq!(ready.result.as_ref().unwrap().archive_sha256, result.archive_sha256);
     assert!(publication_path(&fixture.0, operation_id, "published").exists());
@@ -212,7 +212,7 @@ fn late_output_collision_is_confirmed_without_replacing_the_occupied_file() {
     write_publication_receipt(&publication_path(&fixture.0, operation_id, "prepared"), &receipt).unwrap();
     let occupied_path = output.clone();
     let plan = ArchivePublicationPlan {
-        directory: fixture.0.clone(), receipt,
+        directory: fixture.0.clone(), receipt, overwrite: None,
         recheck: Some(Box::new(move || fs::write(&occupied_path, "另一个操作".as_bytes()).map_err(|error| error.to_string()))),
     };
     let result = pack_archive_with_publication(vec![], None, output.clone(), None, MAX_ARCHIVE_ENTRIES, Some(plan), &HashMap::new());
@@ -220,6 +220,134 @@ fn late_output_collision_is_confirmed_without_replacing_the_occupied_file() {
     assert!(matches!(result, Err(ref error) if error.as_str() == ARCHIVE_OUTPUT_OCCUPIED));
     assert_eq!(fs::read(output).unwrap(), "另一个操作".as_bytes());
     assert!(!publication_path(&fixture.0, operation_id, "published").exists());
+}
+
+#[test]
+fn archive_output_inspection_suggests_a_free_name_and_rejects_non_archives() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("作品.aicanvas");
+    assert!(output::inspect(&path, &path).unwrap().is_none());
+    fixture.write("作品.aicanvas", b"original");
+    fixture.write("作品 (1).aicanvas", b"occupied");
+    fs::create_dir(fixture.0.join("作品 (2).aicanvas")).unwrap();
+    let conflict = output::inspect(&path, &path).unwrap().unwrap();
+    assert_eq!(conflict.suggested_name, "作品 (3).aicanvas");
+    assert_eq!(conflict.overwrite_token.len(), 64);
+    let reply = serde_json::to_value(ProjectArchivePackResponse::Inspection(Some(conflict))).unwrap();
+    assert_eq!(reply["suggestedName"], "作品 (3).aicanvas");
+    assert!(reply["overwriteToken"].is_string());
+    assert_eq!(reply.as_object().unwrap().len(), 2);
+    assert!(!fixture.0.join("作品 (3).aicanvas").exists());
+    fixture.write("other.txt", b"unrelated");
+    for name in ["other.txt", "作品 (2).aicanvas"] {
+        let other = fixture.0.join(name);
+        assert!(output::inspect(&other, &other).is_err());
+    }
+    #[cfg(windows)]
+    {
+        let stream = fixture.0.join("other.txt:stream.aicanvas");
+        assert!(output::inspect(&stream, &stream).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_output_rejects_symlink_even_when_the_destination_is_authorized() {
+    let fixture = Fixture::new();
+    fixture.write("target.aicanvas", b"original");
+    let real = fixture.0.join("target.aicanvas");
+    let link = fixture.0.join("alias.aicanvas");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(output::inspect(&link, &real).is_err());
+    let token = output::inspect(&real, &real).unwrap().unwrap().overwrite_token;
+    assert!(output::Overwrite::confirm(&link, &real, token).is_err());
+    assert_eq!(fs::read(real).unwrap(), b"original");
+}
+
+#[test]
+fn archive_overwrite_is_bound_to_the_selected_file_and_revision() {
+    let fixture = Fixture::new();
+    fixture.write("chosen.aicanvas", b"old");
+    let path = fixture.0.join("chosen.aicanvas");
+    let alias = fixture.0.join("alias.aicanvas");
+    fs::hard_link(&path, &alias).unwrap();
+    let token = output::inspect(&path, &path).unwrap().unwrap().overwrite_token;
+    assert!(output::Overwrite::confirm(&alias, &alias, token.clone()).is_err());
+    fs::write(&path, b"changed before packing").unwrap();
+    let result = output::Overwrite::confirm(&path, &path, token);
+    assert!(matches!(result, Err(ref error) if error == ARCHIVE_OUTPUT_OCCUPIED));
+    assert_eq!(fs::read(&path).unwrap(), b"changed before packing");
+}
+
+fn confirmed_archive_plan(fixture: &Fixture, path: &Path) -> ArchivePublicationPlan {
+    let token = output::inspect(path, path).unwrap().unwrap().overwrite_token;
+    let overwrite = output::Overwrite::confirm(path, path, token).unwrap();
+    let receipt = ArchivePublicationReceipt { operation_id: "overwrite".into(), publication_ref: "a".repeat(64),
+        output_path: path.to_str().unwrap().into(), result: None };
+    write_publication_receipt(&publication_path(&fixture.0, "overwrite", "prepared"), &receipt).unwrap();
+    ArchivePublicationPlan { directory: fixture.0.clone(), receipt, overwrite: Some(overwrite), recheck: None }
+}
+
+#[test]
+fn archive_overwrite_publishes_verified_bytes_and_recovers_the_same_receipt() {
+    let fixture = Fixture::new();
+    fixture.write("作品.aicanvas", b"old");
+    let path = fixture.0.join("作品.aicanvas");
+    let plan = confirmed_archive_plan(&fixture, &path);
+    let result = pack_archive_with_publication(vec![], None, path.clone(), None, MAX_ARCHIVE_ENTRIES,
+        Some(plan), &HashMap::new()).unwrap();
+    let published = publication_path(&fixture.0, "overwrite", "published");
+    let bytes = fs::read(&path).unwrap();
+    assert_ne!(bytes, b"old");
+    assert_eq!(result.archive_sha256, Some(format!("{:x}", Sha256::digest(&bytes))));
+    fs::rename(&published, fixture.0.join("preserved.json")).unwrap();
+    let recovered = reconcile_publication(&fixture.0, "overwrite", result.publication_ref.as_deref(), |raw| Ok(raw.into())).unwrap();
+    assert_eq!(recovered.status, "published");
+    assert_eq!(recovered.archive_sha256, result.archive_sha256);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert!(published.exists());
+}
+
+#[test]
+fn archive_overwrite_refuses_replacement_during_packing_even_for_equal_bytes() {
+    let fixture = Fixture::new();
+    fixture.write("chosen.aicanvas", b"old");
+    fixture.write("replacement.aicanvas", b"old");
+    let path = fixture.0.join("chosen.aicanvas");
+    let mut plan = confirmed_archive_plan(&fixture, &path);
+    let target = path.clone();
+    plan.recheck = Some(Box::new(move || {
+        fs::rename(target.with_file_name("replacement.aicanvas"), &target).unwrap();
+        Ok(())
+    }));
+    let result = pack_archive_with_publication(vec![], None, path.clone(), None, MAX_ARCHIVE_ENTRIES,
+        Some(plan), &HashMap::new());
+    assert!(matches!(result, Err(ref error) if error == ARCHIVE_OUTPUT_OCCUPIED));
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert!(!publication_path(&fixture.0, "overwrite", "published").exists());
+}
+
+#[test]
+fn archive_overwrite_does_not_publish_or_remove_a_swapped_temporary_file() {
+    let fixture = Fixture::new();
+    fixture.write("作品.aicanvas", b"old");
+    let path = fixture.0.join("作品.aicanvas");
+    let mut plan = confirmed_archive_plan(&fixture, &path);
+    let directory = fixture.0.clone();
+    let part = |root: &Path| fs::read_dir(root).unwrap().map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "part")).unwrap();
+    plan.recheck = Some(Box::new(move || {
+        let temporary = part(&directory);
+        fs::rename(&temporary, directory.join("displaced")).unwrap();
+        fs::write(temporary, b"foreign").unwrap();
+        Ok(())
+    }));
+    let result = pack_archive_with_publication(vec![], None, path.clone(), None, MAX_ARCHIVE_ENTRIES,
+        Some(plan), &HashMap::new());
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert!(result.is_err());
+    assert_eq!(fs::read(part(&fixture.0)).unwrap(), b"foreign");
+    assert!(!publication_path(&fixture.0, "overwrite", "published").exists());
 }
 
 #[test]
@@ -751,10 +879,17 @@ fn rejects_windows_import_junctions_without_touching_targets() {
     let fixture = Fixture::new();
     let other = Fixture::new();
     other.write("keep.txt", b"outside");
+    other.write("keep.aicanvas", b"original");
+    let real = other.0.join("keep.aicanvas");
+    let token = output::inspect(&real, &real).unwrap().unwrap().overwrite_token;
     for directory in ["imports", PROJECT_ARCHIVE_ASSETS_DIRECTORY] {
         let parent = fixture.0.join(directory);
         {
             let _link = Junction::new(parent.clone(), &other.0);
+            let alias = parent.join("keep.aicanvas");
+            assert!(output::inspect(&alias, &real).is_err());
+            assert!(output::Overwrite::confirm(&alias, &real, token.clone()).is_err());
+            assert_eq!(fs::read(&real).unwrap(), b"original");
             if directory == PROJECT_ARCHIVE_ASSETS_DIRECTORY {
                 assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
             }
@@ -1074,10 +1209,23 @@ fn omits_root_thumbnail_cache_but_preserves_nested_user_directory() {
 
 #[test]
 fn cancelled_after_archive_verification_does_not_replace_previous_export() {
+    check_cancelled_archive_publication(false);
+}
+
+#[test]
+fn archive_overwrite_cancelled_after_verification_keeps_the_original_file() {
+    check_cancelled_archive_publication(true);
+}
+
+fn check_cancelled_archive_publication(confirm_overwrite: bool) {
     let fixture = Fixture::new();
     let root = fixture.0.clone();
     let output = root.join("existing.aicanvas");
     fs::write(&output, b"previous").unwrap();
+    let overwrite = confirm_overwrite.then(|| {
+        let token = output::inspect(&output, &output).unwrap().unwrap().overwrite_token;
+        output::Overwrite::confirm(&output, &output, token).unwrap()
+    });
     // 模拟最后一次授权核验完成后，准备落盘前收到取消。
     let job = crate::file_job::Job::new("pack", Box::new(move || {
         crate::file_job::checkpoint(0, 0)?;
@@ -1093,7 +1241,7 @@ fn cancelled_after_archive_verification_does_not_replace_previous_export() {
         vec![ProjectArchiveTextEntry { path: "manifest.json".into(), content: "{}".into() }],
         None, output.clone(), Some(vec![]), MAX_ARCHIVE_ENTRIES,
         Some(ArchivePublicationPlan {
-            directory: fixture.0.clone(), receipt,
+            directory: fixture.0.clone(), receipt, overwrite,
             recheck: Some(Box::new(move || pending.change("cancel"))),
         }), &HashMap::new(),
     ));

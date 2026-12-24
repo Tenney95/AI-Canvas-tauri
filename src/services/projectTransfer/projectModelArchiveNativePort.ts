@@ -1,5 +1,6 @@
 /** 新项目归档的文件端口，素材根按原生项目绑定定位。 */
 import { archiveSourceIndex, byArchivePath } from './archiveSourceIndex';
+import type { ProjectArchiveDestination } from './projectArchiveDestination';
 import { invoke } from '@tauri-apps/api/core';
 import { exists } from '@tauri-apps/plugin-fs';
 import * as files from '../fileService';
@@ -193,7 +194,7 @@ export function currentStoragePaths(capture: ProjectModelTransferCapture, direct
  * 新库的只读导出文件端口。所有项目根均由原生已绑定身份解析，不能把 Renderer 拼出的路径作为授权。
  * 这里只提供文件步骤；调用者仍需事务捕获、变更版本 CAS、journal 和原生发布回执。
  */
-export function createBoundProjectModelArchiveExportPort(projectId: string, outputPath: string, missingFiles?: readonly NativeMissingAssetProof[], currentFilesOnly = false,
+export function createBoundProjectModelArchiveExportPort(projectId: string, destination: string | ProjectArchiveDestination, missingFiles?: readonly NativeMissingAssetProof[], currentFilesOnly = false,
   frozenPaths?: FrozenArchivePaths):
   Pick<ProjectModelArchivePort, 'inspectAssets' | 'pack' | 'verifyExportPublication' | 'recoverExportPublication'> {
   if (!/^p2-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(projectId)) {
@@ -209,7 +210,8 @@ export function createBoundProjectModelArchiveExportPort(projectId: string, outp
     }
     return invoke<string>('resolve_native_project_media_subroot', { projectId, rootRef, create: false });
   };
-  const port = createArchiveFilePort(directory, { outputPath, nativeRootFolder: rootFolder, nativeProjectId: projectId,
+  const { outputPath, overwriteToken } = typeof destination === 'string' ? { outputPath: destination } : destination;
+  const port = createArchiveFilePort(directory, { outputPath, overwriteToken, nativeRootFolder: rootFolder, nativeProjectId: projectId,
     ...(missingFiles?.length ? { missingFiles: structuredClone(missingFiles) as NativeMissingAssetProof[] } : {}),
     ...(frozenPaths?.length ? { frozenPaths: structuredClone(frozenPaths) } : {}), currentFilesOnly });
   return { inspectAssets: port.inspectAssets, pack: port.pack, verifyExportPublication: port.verifyExportPublication,
@@ -254,7 +256,7 @@ export function createBoundProjectModelArchiveImportPort(projectId: string, inco
 }
 
 function createArchiveFilePort(directory: (relative: string, create?: boolean) => Promise<string>,
-  options: { incomingFolder?: string; outputPath?: string; nativeRootFolder: string; nativeProjectId: string;
+  options: { incomingFolder?: string; outputPath?: string; overwriteToken?: string; nativeRootFolder: string; nativeProjectId: string;
     missingFiles?: readonly NativeMissingAssetProof[]; currentFilesOnly?: boolean; frozenPaths?: FrozenArchivePaths; importTransfer?: NativeProjectImportTransfer }): ProjectModelArchivePort {
   function assertBoundCapture(capture: ProjectModelTransferCapture): void {
     const project = capture.aggregate.project;
@@ -617,6 +619,7 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
       });
       const result = await invoke<{ operationId?: string; publicationRef?: string; archiveSha256?: string; archiveBytes?: number }>('pack_project_archive', {
         operationId: operation.operationId, entries, assetsDir, sourceRoots, outputPath: options.outputPath, expectedAssets, aliasChecks,
+        ...(options.overwriteToken ? { overwriteToken: options.overwriteToken } : {}),
       });
       if (result.operationId !== operation.operationId || !result.publicationRef || !result.archiveSha256) throw new Error('原归档发布回执未知，未登记交接，禁止自动重发');
       return { outputRef: result.publicationRef, packageDigest: result.archiveSha256, archiveBytes: result.archiveBytes };

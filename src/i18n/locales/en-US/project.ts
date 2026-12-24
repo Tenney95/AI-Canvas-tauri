@@ -26,6 +26,12 @@ const project = {
   '当前': 'Current',
   '创建副本': 'Duplicate',
   '导出项目包': 'Export project package',
+  'AI Canvas 项目包': 'AI Canvas project package',
+  '覆盖': 'Overwrite',
+  '“{name}”已存在。覆盖会替换原文件，重命名只改变本次导出的文件名。':
+    '“{name}” already exists. Overwrite replaces the existing file. Rename changes the file name for this export only.',
+  '请使用 .aicanvas 扩展名保存项目包。': 'Save the project package with the .aicanvas extension.',
+  '无法核实导出位置，请重新选择。': 'Could not verify the export destination. Please choose it again.',
   '重命名': 'Rename',
   '删除项目': 'Delete project',
   '新项目名称': 'New project name',
