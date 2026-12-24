@@ -1,11 +1,12 @@
 /**
  * MarkdownEditor — 提供Markdown 编辑与预览界面与交互。
  */
-import { useDeferredValue, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon } from '@iconify/react';
 import { renderMarkdown } from '../../utils/renderMarkdown';
 import { useT } from '../../i18n';
 import { useComfyDomImageSources } from '../../hooks/useComfyDomImageSources';
+import { addNativeEditCommandListener, resolveUndoRedoShortcut } from '../../utils/editHistoryShortcut';
 
 export type MarkdownTextInput = Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd' | 'focus' | 'setSelectionRange'>;
 export interface MarkdownSourceEditor {
@@ -78,6 +79,39 @@ export default function MarkdownEditor({ value, onChange, markdown = true, initi
     if (index < 0 || index >= history.values.length) return;
     setHistory({ ...history, index }); onChange(history.values[index]);
   };
+  useEffect(() => {
+    const capture = Boolean(sourceEditor);
+    const applyStep = (direction: number) => {
+      const index = history.index + direction;
+      if (index < 0 || index >= history.values.length) return;
+      setHistory({ ...history, index });
+      onChange(history.values[index]);
+    };
+    const removeNativeEdit = addNativeEditCommandListener((command) => {
+      if (readOnly) return false;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const inSource = active === textarea.current || !!(active && sourceRoot.current?.contains(active));
+      if (!inSource) return false;
+      applyStep(command === 'redo' ? 1 : -1);
+      return true;
+    }, { capture });
+
+    const sourceEl = sourceEditor ? sourceRoot.current : textarea.current;
+    if (!sourceEl || typeof sourceEl.addEventListener !== 'function') return removeNativeEdit;
+    const onBeforeInput = (event: Event) => {
+      const input = event as InputEvent;
+      if (input.inputType !== 'historyUndo' && input.inputType !== 'historyRedo') return;
+      if (input.isComposing || readOnly) return;
+      input.preventDefault();
+      input.stopPropagation();
+      applyStep(input.inputType === 'historyRedo' ? 1 : -1);
+    };
+    sourceEl.addEventListener('beforeinput', onBeforeInput, capture);
+    return () => {
+      sourceEl.removeEventListener('beforeinput', onBeforeInput, capture);
+      removeNativeEdit();
+    };
+  }, [history, mode, onChange, readOnly, sourceEditor]);
   const select = (start: number, end: number) => {
     setMode((current) => current === 'preview' ? 'source' : current);
     requestAnimationFrame(() => { input()?.focus(); input()?.setSelectionRange(start, end); });
@@ -121,13 +155,16 @@ export default function MarkdownEditor({ value, onChange, markdown = true, initi
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const inSource = event.target === textarea.current || !!sourceRoot.current?.contains(event.target as Node);
+    const editCommand = inSource ? resolveUndoRedoShortcut(event) : null;
+    if (editCommand) {
+      event.preventDefault(); event.stopPropagation(); undo(editCommand === 'redo' ? 1 : -1);
+      return;
+    }
     const key = event.key.toLowerCase();
     if (event.ctrlKey || event.metaKey) {
       if (key === 's' && onSave) { event.preventDefault(); event.stopPropagation(); onSave(); }
       else if (key === 'f') { event.preventDefault(); event.stopPropagation(); openFind(); }
-      else if (inSource && (key === 'z' || key === 'y')) {
-        event.preventDefault(); event.stopPropagation(); undo(key === 'y' || event.shiftKey ? 1 : -1);
-      } else if (markdown && !readOnly && inSource && ['b', 'i', 'k'].includes(key)) {
+      else if (markdown && !readOnly && inSource && ['b', 'i', 'k'].includes(key)) {
         event.preventDefault(); event.stopPropagation();
         if (key === 'b') insert('**', '**', t('粗体'));
         if (key === 'i') insert('*', '*', t('斜体'));

@@ -8,6 +8,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTooltipAutoPlacement } from '../../hooks/useTooltipAutoPlacement';
+import { addNativeEditCommandListener, resolveUndoRedoShortcut } from '../../utils/editHistoryShortcut';
+import { isEditableTarget } from '../../utils/textSelection';
 import { FailureReport, VideoEditorExportControls } from './VideoEditorExportControls';
 import {
   assertWindowProjectCurrent, deliverExportedFrame, deliverExportedVideo, describeFailure, encodeLosslessSegments,
@@ -755,19 +757,17 @@ export default function VideoEditorWindow() {
     if (phase !== 'ready') return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      const editCommand = resolveUndoRedoShortcut(event);
+      if (editCommand) {
+        if (isEditableTarget(target) || target?.closest('select')) return;
+        event.preventDefault();
+        if (editCommand === 'redo') handleRedo();
+        else handleUndo();
+        return;
+      }
       if (target?.closest('input, textarea, select, button, [contenteditable="true"]')) return;
       const modifier = event.metaKey || event.ctrlKey;
 
-      if (modifier && (event.key === 'z' || event.key === 'Z')) {
-        event.preventDefault();
-        if (event.shiftKey) handleRedo(); else handleUndo();
-        return;
-      }
-      if (modifier && (event.key === 'y' || event.key === 'Y')) {
-        event.preventDefault();
-        handleRedo();
-        return;
-      }
       if (modifier && (event.key === 'd' || event.key === 'D')) {
         event.preventDefault();
         if (selectedClipIds[0]) handleDuplicateClip(selectedClipIds[0]);
@@ -803,7 +803,17 @@ export default function VideoEditorWindow() {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const removeNativeEdit = addNativeEditCommandListener((command) => {
+      const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      if (isEditableTarget(active) || active?.closest?.('select')) return false;
+      if (command === 'redo') handleRedo();
+      else handleUndo();
+      return true;
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      removeNativeEdit();
+    };
   }, [
     handleDeleteSelected, handleDuplicateClip, handleRedo, handleSplit,
     handleUndo, phase, selectedClipIds, timelineDuration,

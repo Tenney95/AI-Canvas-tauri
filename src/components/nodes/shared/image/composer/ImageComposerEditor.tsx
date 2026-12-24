@@ -13,6 +13,8 @@ import Konva from 'konva';
 import { Stage, Layer as KLayer, Rect, Line, Transformer } from 'react-konva';
 import FullscreenOverlay from '../../../../shared/FullscreenOverlay';
 import { isExternalDropCaptured, setExternalDropCaptured } from '../../../../../utils/dropCapture';
+import { addNativeEditCommandListener, resolveUndoRedoShortcut } from '../../../../../utils/editHistoryShortcut';
+import { isEditableTarget } from '../../../../../utils/textSelection';
 import { useAppStore } from '../../../../../store/useAppStore';
 import {
   generateComposerLayers, getComposerLayerConnections, saveComposerSourceToProject, type ComposerLayerOptions,
@@ -510,12 +512,12 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
         stop();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'z') {
+      const editCommand = resolveUndoRedoShortcut(e);
+      if (editCommand) {
         stop();
-        if (e.shiftKey) redo(); else undo();
+        if (editCommand === 'redo') redo(); else undo();
         return;
       }
-      if (mod && e.key.toLowerCase() === 'y') { stop(); redo(); return; }
       if (mod && e.key.toLowerCase() === 'd' && selectedId) { stop(); duplicateLayer(selectedId); return; }
       if (mod && (e.key === ']' || e.key === '[') && selectedId) {
         stop();
@@ -553,7 +555,18 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    const removeNativeEdit = addNativeEditCommandListener((command) => {
+      if (editingText) return false;
+      const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      if (active?.closest?.('.ui-select, [data-ui-select-portal]') || isEditableTarget(active)) return false;
+      if (comparing) return true;
+      if (command === 'redo') redo(); else undo();
+      return true;
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      removeNativeEdit();
+    };
   }, [isOpen, selectedId, editingText, comparing, tool, cmp.layersRef, removeLayer, setSelectedId,
     setTool, undo, redo, duplicateLayer, reorderLayer, updateLayer, handleFit]);
 

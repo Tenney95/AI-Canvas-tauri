@@ -6,6 +6,11 @@ import { useEffect } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { openAssetSearchWindow } from '../utils/assetSearchWindow';
 import { hasActiveTextSelection, isEditableTarget } from '../utils/textSelection';
+import {
+  addNativeEditCommandListener,
+  matchesShortcutLetter,
+  resolveUndoRedoShortcut,
+} from '../utils/editHistoryShortcut';
 import { getCanvasPointerPosition } from '../services/canvasPointerService';
 import type { Node as RFNode } from '@xyflow/react';
 import type { BaseNodeData, NodeType } from '../types';
@@ -98,7 +103,7 @@ export function useKeyboardShortcuts() {
       if (state.projectLoadStatus === 'readonly' && e.key !== 'F12') return;
       // 剧本整页保留编辑器原生按键，保存交由工作台当前页签；不操作未显示的画布。
       if (state.projectWorkspaceView === 'script') {
-        if ((e.ctrlKey || e.metaKey || e.altKey) && e.key.toLowerCase() === 's') {
+        if ((e.ctrlKey || e.metaKey || e.altKey) && matchesShortcutLetter(e, 's', 'KeyS')) {
           e.preventDefault();
           e.stopPropagation();
           saveActiveWorkspace();
@@ -135,7 +140,7 @@ export function useKeyboardShortcuts() {
       }
 
       // Ctrl+S / Alt+S — always allow save even in inputs
-      if ((e.ctrlKey || e.metaKey || e.altKey) && e.key === 's') {
+      if ((e.ctrlKey || e.metaKey || e.altKey) && matchesShortcutLetter(e, 's', 'KeyS')) {
         e.preventDefault();
         e.stopPropagation();
         await saveActiveWorkspace();
@@ -228,7 +233,7 @@ export function useKeyboardShortcuts() {
       }
 
       // Ctrl+C: 仅当「文本节点选中模式」内有有效选区时走原生文本复制，否则复制选中节点
-      if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && matchesShortcutLetter(e, 'c', 'KeyC')) {
         if (hasActiveTextSelection()) {
           // 交给浏览器原生复制选中文本；清空节点剪贴板，避免之后 Ctrl+V 误粘节点
           useAppStore.setState({ clipboard: { nodes: [], groups: [], projectId: null } });
@@ -243,7 +248,7 @@ export function useKeyboardShortcuts() {
       }
 
       // Ctrl+V: Paste nodes from clipboard
-      if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && matchesShortcutLetter(e, 'v', 'KeyV')) {
         const { clipboard } = useAppStore.getState();
         if (clipboard.nodes.length > 0) {
           e.preventDefault();
@@ -257,7 +262,7 @@ export function useKeyboardShortcuts() {
       }
 
       // Ctrl/Command+D: 创建当前选区的节点副本。
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !e.altKey && !e.shiftKey
+      if ((e.ctrlKey || e.metaKey) && matchesShortcutLetter(e, 'd', 'KeyD') && !e.altKey && !e.shiftKey
         && !e.defaultPrevented && !e.isComposing && state.selectedNodeIds.length > 0) {
         e.preventDefault();
         e.stopPropagation();
@@ -265,27 +270,13 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // Ctrl+Z: Undo
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+      // Ctrl/⌘+Z: Undo; Ctrl/⌘+Shift+Z or Ctrl/⌘+Y: Redo
+      const editCommand = resolveUndoRedoShortcut(e);
+      if (editCommand) {
         e.preventDefault();
         e.stopPropagation();
-        useAppStore.getState().undo();
-        return;
-      }
-
-      // Ctrl+Shift+Z: Redo
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        useAppStore.getState().redo();
-        return;
-      }
-
-      // Ctrl+Y: Redo
-      if ((e.ctrlKey || e.metaKey) && e.key === 'y' && !e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        useAppStore.getState().redo();
+        if (editCommand === 'undo') useAppStore.getState().undo();
+        else useAppStore.getState().redo();
         return;
       }
 
@@ -364,6 +355,19 @@ export function useKeyboardShortcuts() {
     }
 
     document.addEventListener('keydown', handleKeyDown, true);
+    const removeNativeEditListener = addNativeEditCommandListener((command) => {
+      const state = useAppStore.getState();
+      const activeTarget = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      if (isNavigating(state) || state.projectLoadStatus === 'readonly' || state.projectWorkspaceView === 'script') {
+        return false;
+      }
+      if (isKeyBlockedByEditor(activeTarget) || state.currentProjectId === null || isEditableTarget(activeTarget)) {
+        return false;
+      }
+      if (command === 'undo') void state.undo();
+      else void state.redo();
+      return true;
+    });
 
     // ── Tauri native: global-shortcut plugin ──
     let unlistenFocus: (() => void) | undefined;
@@ -465,6 +469,7 @@ export function useKeyboardShortcuts() {
       active = false;
       mainWindowFocused = false;
       document.removeEventListener('keydown', handleKeyDown, true);
+      removeNativeEditListener();
       unlistenFocus?.();
 
       // Let an in-flight focus registration finish before removing all shortcuts.

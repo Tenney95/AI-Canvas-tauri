@@ -1,6 +1,177 @@
-//! Mac 普通滚轮接入画布；触控板手势、惯性和其他窗口保留 AppKit/WebKit 原事件。
+//! Mac 普通滚轮与编辑菜单撤销/重做接入画布；触控板手势、惯性与外部页面保留 AppKit/WebKit 原行为。
 
 use tauri::{plugin::TauriPlugin, Runtime};
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) mod edit_menu {
+    pub const UNDO_MENU_ID: &str = "ai-canvas:edit-undo";
+    pub const REDO_MENU_ID: &str = "ai-canvas:edit-redo";
+    const DISPATCH_WINDOW_LABELS: [&str; 4] = [
+        "main",
+        "video-editor",
+        "script-workbench",
+        "style-guide",
+    ];
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EditCommand {
+        Undo,
+        Redo,
+    }
+
+    impl EditCommand {
+        pub fn from_menu_id(id: &str) -> Option<Self> {
+            match id {
+                UNDO_MENU_ID => Some(Self::Undo),
+                REDO_MENU_ID => Some(Self::Redo),
+                _ => None,
+            }
+        }
+
+        pub fn dispatch_script(self) -> &'static str {
+            match self {
+                Self::Undo => "!window.dispatchEvent(new CustomEvent('ai-canvas:native-edit-command',{cancelable:true,detail:{command:'undo'}}))",
+                Self::Redo => "!window.dispatchEvent(new CustomEvent('ai-canvas:native-edit-command',{cancelable:true,detail:{command:'redo'}}))",
+            }
+        }
+    }
+
+    pub fn should_dispatch_to_frontend(label: &str, is_local_frontend: bool) -> bool {
+        is_local_frontend && DISPATCH_WINDOW_LABELS.contains(&label)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn build_macos_menu(
+    app_handle: &tauri::AppHandle,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{
+        AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID,
+        WINDOW_SUBMENU_ID,
+    };
+
+    let pkg_info = app_handle.package_info();
+    let config = app_handle.config();
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+
+    let window_menu = Submenu::with_id_and_items(
+        app_handle,
+        WINDOW_SUBMENU_ID,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app_handle, None)?,
+            &PredefinedMenuItem::maximize(app_handle, None)?,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::close_window(app_handle, None)?,
+        ],
+    )?;
+
+    let help_menu = Submenu::with_id_and_items(app_handle, HELP_SUBMENU_ID, "Help", true, &[])?;
+
+    // 将 Undo / Redo 替换为受控菜单项：优先派发给当前焦点自有窗口处理画布/编辑器历史，
+    // 未被消费（如普通输入框）或焦点在外部页面时，再回落到 AppKit 原生 undo:/redo:。
+    let undo_item = MenuItem::with_id(
+        app_handle,
+        edit_menu::UNDO_MENU_ID,
+        "Undo",
+        true,
+        Some("Cmd+Z"),
+    )?;
+    let redo_item = MenuItem::with_id(
+        app_handle,
+        edit_menu::REDO_MENU_ID,
+        "Redo",
+        true,
+        Some("Shift+Cmd+Z"),
+    )?;
+
+    Menu::with_items(
+        app_handle,
+        &[
+            &Submenu::with_items(
+                app_handle,
+                pkg_info.name.clone(),
+                true,
+                &[
+                    &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::services(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::hide(app_handle, None)?,
+                    &PredefinedMenuItem::hide_others(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::quit(app_handle, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "File",
+                true,
+                &[&PredefinedMenuItem::close_window(app_handle, None)?],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "Edit",
+                true,
+                &[
+                    &undo_item,
+                    &redo_item,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::cut(app_handle, None)?,
+                    &PredefinedMenuItem::copy(app_handle, None)?,
+                    &PredefinedMenuItem::paste(app_handle, None)?,
+                    &PredefinedMenuItem::select_all(app_handle, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "View",
+                true,
+                &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
+            )?,
+            &window_menu,
+            &help_menu,
+        ],
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub fn handle_macos_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
+    use tauri::Manager;
+
+    let Some(command) = edit_menu::EditCommand::from_menu_id(event.id().as_ref()) else {
+        return;
+    };
+    let focused = app
+        .webview_windows()
+        .into_values()
+        .find(|window| window.is_focused().unwrap_or(false));
+    let Some(window) = focused else {
+        macos::send_native_edit_action_on_main(app, command);
+        return;
+    };
+    let is_local = crate::path_policy::ensure_local_frontend_caller(window.as_ref()).is_ok();
+    if !edit_menu::should_dispatch_to_frontend(window.label(), is_local) {
+        macos::send_native_edit_action_on_main(app, command);
+        return;
+    }
+    let fallback_app = app.clone();
+    if window
+        .with_webview(move |platform| unsafe {
+            macos::dispatch_edit_command(platform.inner().cast(), command);
+        })
+        .is_err()
+    {
+        macos::send_native_edit_action_on_main(&fallback_app, command);
+    }
+}
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     let builder = tauri::plugin::Builder::new("canvas-input");
@@ -133,10 +304,13 @@ mod routing {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use super::edit_menu::EditCommand;
     use super::routing::{PendingWheels, WheelFacts};
     use block2::RcBlock;
-    use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+    use objc2::{rc::Retained, runtime::AnyObject, sel, MainThreadMarker};
+    use objc2_app_kit::{
+        NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView,
+    };
     use objc2_foundation::{NSError, NSNumber, NSString};
     use objc2_web_kit::WKWebView;
     use serde::Serialize;
@@ -385,10 +559,85 @@ mod macos {
             }
         }
     }
+
+    fn send_native_edit_action(command: EditCommand, mtm: MainThreadMarker) {
+        let selector = match command {
+            EditCommand::Undo => sel!(undo:),
+            EditCommand::Redo => sel!(redo:),
+        };
+        unsafe {
+            NSApplication::sharedApplication(mtm).sendAction_to_from(selector, None, None);
+        }
+    }
+
+    pub fn send_native_edit_action_on_main(app: &tauri::AppHandle, command: EditCommand) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            send_native_edit_action(command, mtm);
+            return;
+        }
+        let _ = app.run_on_main_thread(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                send_native_edit_action(command, mtm);
+            }
+        });
+    }
+
+    pub unsafe fn dispatch_edit_command(webview: *mut WKWebView, command: EditCommand) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(webview) = (unsafe { Retained::retain(webview) }) else {
+            send_native_edit_action(command, mtm);
+            return;
+        };
+        let Some(window) = webview.window() else {
+            send_native_edit_action(command, mtm);
+            return;
+        };
+        if !window.isKeyWindow() || !window.isVisible() || webview.isHiddenOrHasHiddenAncestor() {
+            return;
+        }
+        // 若第一响应者是同一窗口内的其他原生视图（例如停靠的开发者工具），保留原生 undo:/redo:。
+        let focused_other_native_view = window
+            .firstResponder()
+            .and_then(|responder| responder.downcast::<NSView>().ok())
+            .is_some_and(|view| !view.isDescendantOf(&webview));
+        if focused_other_native_view {
+            send_native_edit_action(command, mtm);
+            return;
+        }
+        let webview_for_reply = webview.clone();
+        let completion = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+            let consumed = error.is_null()
+                && unsafe { result.as_ref() }
+                    .and_then(|value| value.downcast_ref::<NSNumber>())
+                    .is_some_and(|value| value.boolValue());
+            if !consumed {
+                let Some(window) = webview_for_reply.window() else {
+                    return;
+                };
+                if !window.isKeyWindow() || !window.isVisible() {
+                    return;
+                }
+                if let Some(mtm) = MainThreadMarker::new() {
+                    send_native_edit_action(command, mtm);
+                }
+            }
+        });
+        unsafe {
+            webview.evaluateJavaScript_completionHandler(
+                &NSString::from_str(command.dispatch_script()),
+                Some(&completion),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::edit_menu::{
+        should_dispatch_to_frontend, EditCommand, REDO_MENU_ID, UNDO_MENU_ID,
+    };
     use super::routing::{PendingWheels, WheelFacts, MAX_PENDING};
 
     #[test]
@@ -507,5 +756,32 @@ mod tests {
         assert!(pending.push(MAX_PENDING).is_none());
         pending.clear();
         assert!(pending.push(MAX_PENDING + 1).is_some());
+    }
+
+    #[test]
+    fn macos_edit_menu_ids_and_trusted_windows_are_strictly_scoped() {
+        assert_eq!(EditCommand::from_menu_id(UNDO_MENU_ID), Some(EditCommand::Undo));
+        assert_eq!(EditCommand::from_menu_id(REDO_MENU_ID), Some(EditCommand::Redo));
+        assert_eq!(EditCommand::from_menu_id("other"), None);
+        assert!(EditCommand::Undo
+            .dispatch_script()
+            .contains("ai-canvas:native-edit-command"));
+        assert!(EditCommand::Undo.dispatch_script().contains("'undo'"));
+        assert!(EditCommand::Redo.dispatch_script().contains("'redo'"));
+
+        for label in ["main", "video-editor", "script-workbench", "style-guide"] {
+            assert!(should_dispatch_to_frontend(label, true));
+            assert!(!should_dispatch_to_frontend(label, false));
+        }
+        for external in [
+            "comfyui",
+            "chat-assistant",
+            "asset-search",
+            "plugin-window-1",
+            "xiaohongshu-reference",
+        ] {
+            assert!(!should_dispatch_to_frontend(external, true));
+            assert!(!should_dispatch_to_frontend(external, false));
+        }
     }
 }

@@ -6,6 +6,8 @@ import { cinemaExample } from '../../services/director/cinema/blueprints';
 import { CINEMA_FPS } from '../../services/director/cinema/schema';
 import { resolveAppearanceMode } from '../../services/appearance/appearanceRuntime';
 import { useAppStore } from '../../store/useAppStore';
+import { addNativeEditCommandListener, resolveUndoRedoShortcut } from '../../utils/editHistoryShortcut';
+import { isEditableTarget } from '../../utils/textSelection';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import type { CinemaScene } from '../../types/directorCinema';
 import ModalOverlay from '../shared/ModalOverlay';
@@ -223,20 +225,36 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (locked || event.defaultPrevented || event.isComposing || !(event.target instanceof HTMLElement)) return;
+      const editCommand = resolveUndoRedoShortcut(event);
+      if (editCommand) {
+        if (isEditableTarget(event.target) || event.target.closest('select,[role=combobox],[role=menu]')) return;
+        if (editCommand === 'redo' ? canRedo : canUndo) apply(editCommand);
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const stepping = event.code === 'ArrowLeft' || event.code === 'ArrowRight';
       const playerButton = stepping && event.target.closest('.cinema-transport .ui-video-player__control');
       if (!playerButton && event.target.closest('button,input,textarea,select,[contenteditable=true],[role=combobox],[role=menu]')) return;
       if (event.code === 'Space' && !event.repeat) play();
       else if (event.code === 'ArrowLeft') seek(frame - 1);
       else if (event.code === 'ArrowRight') seek(frame + 1);
-      else if ((event.metaKey || event.ctrlKey) && event.code === 'KeyZ') {
-        if (event.shiftKey ? canRedo : canUndo) apply(event.shiftKey ? 'redo' : 'undo');
-      } else return;
+      else return;
       event.preventDefault();
       event.stopPropagation();
     }
     document.addEventListener('keydown', shortcut, true);
-    return () => document.removeEventListener('keydown', shortcut, true);
+    const removeNativeEdit = addNativeEditCommandListener((command) => {
+      if (locked) return false;
+      const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      if (isEditableTarget(active) || active?.closest?.('select,[role=combobox],[role=menu]')) return false;
+      if (command === 'redo' ? canRedo : canUndo) apply(command);
+      return true;
+    });
+    return () => {
+      document.removeEventListener('keydown', shortcut, true);
+      removeNativeEdit();
+    };
   }, [play, seek, frame, canUndo, canRedo, apply, locked]);
 
   return (

@@ -46,6 +46,7 @@ vi.mock('../../src/components/nodes/shared/image/imageUtils', () => ({ loadSafeI
 
 import MattingEditor from '../../src/components/nodes/shared/image/MattingEditor';
 import MattingToolbar from '../../src/components/nodes/shared/image/MattingToolbar';
+import { NATIVE_EDIT_COMMAND_EVENT } from '../../src/utils/editHistoryShortcut';
 
 interface Element { type: unknown; props: Record<string, unknown> & { children?: unknown } }
 function elements(tree: unknown): Element[] {
@@ -270,5 +271,47 @@ describe('saved mask editing lifecycle', () => {
     expect(canvas.context.drawImage).not.toHaveBeenCalled();
     expect(input.onSave).not.toHaveBeenCalled();
     expect(input.initialMask).toBe('asset://localhost/media/saved-mask.png');
+  });
+
+  it('supports Caps Lock Cmd+Z undo, Cmd+Shift+Z redo, and macOS native menu edit commands', async () => {
+    const input = { ...props(), initialMask: undefined };
+    render(input); flushEffects(); await settle();
+    paint(render(input));
+    expect(toolbar(render(input)).canUndo).toBe(true);
+    expect(toolbar(render(input)).canRedo).toBe(false);
+
+    const capsUndo = Object.assign(new Event('keydown', { cancelable: true }), {
+      key: 'Z', code: 'KeyZ', metaKey: true, shiftKey: false, altKey: false,
+    });
+    window.dispatchEvent(capsUndo);
+    expect(capsUndo.defaultPrevented).toBe(true);
+    expect(toolbar(render(input)).canUndo).toBe(false);
+    expect(toolbar(render(input)).canRedo).toBe(true);
+
+    const shiftCmdRedo = Object.assign(new Event('keydown', { cancelable: true }), {
+      key: 'Z', code: 'KeyZ', metaKey: true, shiftKey: true, altKey: false,
+    });
+    window.dispatchEvent(shiftCmdRedo);
+    expect(shiftCmdRedo.defaultPrevented).toBe(true);
+    expect(toolbar(render(input)).canUndo).toBe(true);
+    expect(toolbar(render(input)).canRedo).toBe(false);
+
+    const nativeUndo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'undo' } });
+    window.dispatchEvent(nativeUndo);
+    expect(nativeUndo.defaultPrevented).toBe(true);
+    expect(toolbar(render(input)).canUndo).toBe(false);
+    expect(toolbar(render(input)).canRedo).toBe(true);
+
+    const nativeRedo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'redo' } });
+    window.dispatchEvent(nativeRedo);
+    expect(nativeRedo.defaultPrevented).toBe(true);
+    expect(toolbar(render(input)).canUndo).toBe(true);
+    expect(toolbar(render(input)).canRedo).toBe(false);
+
+    (document as unknown as { activeElement?: unknown }).activeElement = { tagName: 'INPUT' };
+    const inputUndo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'undo' } });
+    window.dispatchEvent(inputUndo);
+    expect(inputUndo.defaultPrevented).toBe(false);
+    expect(toolbar(render(input)).canUndo).toBe(true);
   });
 });

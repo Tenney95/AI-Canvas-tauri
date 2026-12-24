@@ -10,6 +10,8 @@ import { MAX_MATTING_CANVAS_EDGE, MAX_MATTING_HISTORY_BYTES } from './imageResou
 import { floodFillImageData, trimImageDataHistory } from './mattingUtils';
 import { loadSafeImage } from './imageUtils';
 import { createFrameCoalescer } from '../../../../utils/frameCoalescer';
+import { addNativeEditCommandListener, resolveUndoRedoShortcut } from '../../../../utils/editHistoryShortcut';
+import { isEditableTarget } from '../../../../utils/textSelection';
 import { useDialogFocus } from '../../../../hooks/useDialogFocus';
 import { useT } from '../../../../i18n';
 
@@ -385,8 +387,19 @@ export default function MattingEditor({
     if (!isOpen) return;
 
     const handleKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
+      const target = e.target as HTMLElement | null;
+      if (isEditableTarget(target)) return;
+
+      const editCommand = resolveUndoRedoShortcut(e);
+      if (editCommand) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (editCommand === 'undo') handleUndo();
+        else handleRedo();
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       switch (e.key.toLowerCase()) {
         case 'b':
@@ -402,23 +415,21 @@ export default function MattingEditor({
         case 'r':
           handleClear();
           break;
-        case 'z':
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            handleUndo();
-          }
-          break;
-        case 'y':
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            handleRedo();
-          }
-          break;
       }
     };
 
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    const removeNativeEdit = addNativeEditCommandListener((command) => {
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (isEditableTarget(active)) return false;
+      if (command === 'undo') handleUndo();
+      else handleRedo();
+      return true;
+    });
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      removeNativeEdit();
+    };
   }, [isOpen, handleClear, handleUndo, handleRedo]);
 
   // ── 滚轮缩放（非 passive，允许 preventDefault）──

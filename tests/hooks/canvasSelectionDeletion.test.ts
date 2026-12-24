@@ -14,19 +14,26 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => { throw new E
 
 import { useAppStore } from '../../src/store/useAppStore';
 import { useKeyboardShortcuts } from '../../src/hooks/useKeyboardShortcuts';
+import { NATIVE_EDIT_COMMAND_EVENT } from '../../src/utils/editHistoryShortcut';
 
 let cleanup: ReturnType<EffectCallback>;
 let blockedByDialog = false;
+let win: EventTarget;
+let activeElement: { tagName?: string; isContentEditable?: boolean; closest?: () => null } | null = null;
 beforeEach(() => {
   driver.effects = [];
   driver.keydown = undefined;
   blockedByDialog = false;
+  activeElement = null;
+  win = new EventTarget();
   useAppStore.setState(useAppStore.getInitialState(), true);
   useAppStore.setState({
     currentProjectId: 'project', projectLoadStatus: 'ready',
     selectedNodeIds: ['selected'], deleteSelectedCanvasElements: vi.fn(() => true),
   });
+  vi.stubGlobal('window', win);
   vi.stubGlobal('document', {
+    get activeElement() { return activeElement; },
     addEventListener: (type: string, listener: (event: KeyboardEvent) => unknown) => {
       if (type === 'keydown') driver.keydown = listener;
     },
@@ -120,5 +127,97 @@ describe('键盘创建节点副本', () => {
 
     expect(duplicateSelectedNodes).not.toHaveBeenCalled();
     expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+});
+
+describe('画布撤销与重做快捷键及 macOS 原生菜单桥接', () => {
+  it.each([
+    { label: 'Cmd+Z', key: 'z', code: 'KeyZ', metaKey: true, shiftKey: false },
+    { label: 'CapsLock Cmd+Z', key: 'Z', code: 'KeyZ', metaKey: true, shiftKey: false },
+    { label: '非拉丁布局 Cmd+KeyZ', key: 'я', code: 'KeyZ', metaKey: true, shiftKey: false },
+    { label: 'Ctrl+Z', key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: false },
+  ])('$label 触发画布撤销', async ({ key, code, metaKey = false, ctrlKey = false, shiftKey }) => {
+    const undo = vi.fn(async () => true);
+    const redo = vi.fn(async () => true);
+    useAppStore.setState({ undo, redo });
+    const event = { ...keyEvent(key), code, metaKey, ctrlKey, shiftKey };
+
+    await driver.keydown!(event);
+
+    expect(undo).toHaveBeenCalledOnce();
+    expect(redo).not.toHaveBeenCalled();
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(event.stopPropagation).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { label: 'Cmd+Shift+Z', key: 'Z', code: 'KeyZ', metaKey: true, shiftKey: true },
+    { label: 'Cmd+Y', key: 'y', code: 'KeyY', metaKey: true, shiftKey: false },
+    { label: 'CapsLock Cmd+Y', key: 'Y', code: 'KeyY', metaKey: true, shiftKey: false },
+  ])('$label 触发画布重做', async ({ key, code, metaKey, shiftKey }) => {
+    const undo = vi.fn(async () => true);
+    const redo = vi.fn(async () => true);
+    useAppStore.setState({ undo, redo });
+    const event = { ...keyEvent(key), code, metaKey, shiftKey };
+
+    await driver.keydown!(event);
+
+    expect(redo).toHaveBeenCalledOnce();
+    expect(undo).not.toHaveBeenCalled();
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(event.stopPropagation).toHaveBeenCalledOnce();
+  });
+
+  it.each(['alt', 'composing', 'input'])('%s 场景不触发画布撤销', async (condition) => {
+    const undo = vi.fn(async () => true);
+    useAppStore.setState({ undo });
+    const event = {
+      ...keyEvent('z', condition === 'input' ? 'INPUT' : 'DIV'),
+      code: 'KeyZ',
+      metaKey: true,
+      altKey: condition === 'alt',
+      isComposing: condition === 'composing',
+    };
+
+    await driver.keydown!(event);
+
+    expect(undo).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('macOS 原生菜单撤销/重做事件在画布态消费，在输入态/弹窗/剧本视图下放行回落原生', () => {
+    const undo = vi.fn(async () => true);
+    const redo = vi.fn(async () => true);
+    useAppStore.setState({ undo, redo });
+
+    const canvasUndo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'undo' } });
+    win.dispatchEvent(canvasUndo);
+    expect(canvasUndo.defaultPrevented).toBe(true);
+    expect(undo).toHaveBeenCalledTimes(1);
+
+    const canvasRedo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'redo' } });
+    win.dispatchEvent(canvasRedo);
+    expect(canvasRedo.defaultPrevented).toBe(true);
+    expect(redo).toHaveBeenCalledTimes(1);
+
+    activeElement = { tagName: 'INPUT' };
+    const inputUndo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'undo' } });
+    win.dispatchEvent(inputUndo);
+    expect(inputUndo.defaultPrevented).toBe(false);
+    expect(undo).toHaveBeenCalledTimes(1);
+
+    activeElement = null;
+    blockedByDialog = true;
+    const modalUndo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'undo' } });
+    win.dispatchEvent(modalUndo);
+    expect(modalUndo.defaultPrevented).toBe(false);
+    expect(undo).toHaveBeenCalledTimes(1);
+
+    blockedByDialog = false;
+    useAppStore.setState({ projectWorkspaceView: 'script' });
+    const scriptUndo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'undo' } });
+    win.dispatchEvent(scriptUndo);
+    expect(scriptUndo.defaultPrevented).toBe(false);
+    expect(undo).toHaveBeenCalledTimes(1);
   });
 });

@@ -898,6 +898,8 @@ pub fn run() {
     });
     #[cfg(target_os = "macos")]
     let builder = builder
+        .menu(canvas_input::build_macos_menu)
+        .on_menu_event(canvas_input::handle_macos_menu_event)
         .on_web_content_process_terminate(native_rendering::recover_web_content);
 
     builder

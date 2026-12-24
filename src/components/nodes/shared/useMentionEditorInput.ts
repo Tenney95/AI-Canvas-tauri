@@ -2,6 +2,7 @@ import { t as translate } from '../../../i18n';
 import { useState, useCallback, useRef, useEffect } from 'react';
 import type { PromptSubmitShortcut, WorkflowIONodeType } from '../../../types';
 import { resolvePromptEnterAction } from '../../../utils/promptSubmitShortcut';
+import { addNativeEditCommandListener, resolveUndoRedoShortcut } from '../../../utils/editHistoryShortcut';
 import { useAppStore, type AppState } from '../../../store/useAppStore';
 import { getNativeProjectOwner, type AssetFileEntry } from '../../../services/fileService';
 import { formatProjectAssetMentionValue, splitNativeSubrootRelativePath } from '../../../utils/projectAssetMention';
@@ -287,7 +288,17 @@ export function useMentionInputHistory(
       historyRef.current.updateSelection(captureMentionEditorSelection(el));
     };
     el.addEventListener('beforeinput', beforeInput);
-    return () => el.removeEventListener('beforeinput', beforeInput);
+    const removeNativeEdit = addNativeEditCommandListener((command) => {
+      if (disabledRef.current || composingRef.current) return false;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (!active || !el.contains(active)) return false;
+      applyHistory(command);
+      return true;
+    });
+    return () => {
+      el.removeEventListener('beforeinput', beforeInput);
+      removeNativeEdit();
+    };
   }, [applyHistory, composingRef, disabledRef, editorRef, historyRef]);
 
   return { emitDOM, applyHistory };
@@ -694,11 +705,11 @@ export function useMentionInputActions({
         e.preventDefault(); refmodChip.remove(); emitDOM(); return;
       }
       if (editorRef.current) historyRef.current.updateSelection(captureMentionEditorSelection(editorRef.current));
-      const key = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || (key === 'y' && !e.shiftKey))) {
+      const editCommand = resolveUndoRedoShortcut(e);
+      if (editCommand) {
         e.preventDefault();
         e.stopPropagation();
-        applyHistory(key === 'y' || e.shiftKey ? 'redo' : 'undo');
+        applyHistory(editCommand);
         return;
       }
       const enterAction = resolvePromptEnterAction(e, submitShortcut ?? (submitOnShiftEnter ? 'shift-enter' : 'enter'), showMention);

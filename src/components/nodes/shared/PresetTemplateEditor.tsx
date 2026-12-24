@@ -2,6 +2,7 @@
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -11,6 +12,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { useT } from '../../../i18n';
+import { addNativeEditCommandListener, resolveUndoRedoShortcut } from '../../../utils/editHistoryShortcut';
 import {
   MentionEditorHistory,
   captureMentionEditorSelection,
@@ -134,6 +136,31 @@ const PresetTemplateEditor = forwardRef<PresetTemplateEditorHandle, PresetTempla
     onChange(snapshot.prompt);
   }, [disabled, variables, unknownLabel, rememberSelection, onChange]);
 
+  useEffect(() => {
+    const root = rootRef.current;
+    const removeNativeEdit = addNativeEditCommandListener((command) => {
+      if (!root || disabled || composingRef.current) return false;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (!active || !root.contains(active)) return false;
+      restoreHistory(command === 'redo');
+      return true;
+    });
+    if (!root || typeof root.addEventListener !== 'function') return removeNativeEdit;
+    const onBeforeInput = (event: Event) => {
+      const input = event as InputEvent;
+      if (input.inputType !== 'historyUndo' && input.inputType !== 'historyRedo') return;
+      if (disabled || composingRef.current || input.isComposing) return;
+      input.preventDefault();
+      input.stopPropagation();
+      restoreHistory(input.inputType === 'historyRedo');
+    };
+    root.addEventListener('beforeinput', onBeforeInput);
+    return () => {
+      root.removeEventListener('beforeinput', onBeforeInput);
+      removeNativeEdit();
+    };
+  }, [disabled, restoreHistory]);
+
   const handleInput = (event: FormEvent<HTMLDivElement>) => {
     const input = event.nativeEvent as InputEvent;
     if (composingRef.current || input.isComposing) return;
@@ -158,13 +185,14 @@ const PresetTemplateEditor = forwardRef<PresetTemplateEditorHandle, PresetTempla
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled || composingRef.current || event.nativeEvent.isComposing) return;
-    const command = event.ctrlKey || event.metaKey;
-    if (command && !event.altKey && (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y')) {
+    const editCommand = resolveUndoRedoShortcut(event);
+    if (editCommand) {
       event.preventDefault();
       event.stopPropagation();
-      restoreHistory(event.key.toLowerCase() === 'y' || event.shiftKey);
+      restoreHistory(editCommand === 'redo');
       return;
     }
+    const command = event.ctrlKey || event.metaKey;
     if (event.key === 'Enter' && !command && !event.altKey) {
       event.preventDefault();
       insertText('\n');
@@ -200,12 +228,6 @@ const PresetTemplateEditor = forwardRef<PresetTemplateEditorHandle, PresetTempla
         aria-disabled={disabled || undefined}
         spellCheck={false}
         onInput={handleInput}
-        onBeforeInput={(event) => {
-          const input = event.nativeEvent as InputEvent;
-          if (input.inputType !== 'historyUndo' && input.inputType !== 'historyRedo') return;
-          event.preventDefault();
-          restoreHistory(input.inputType === 'historyRedo');
-        }}
         onKeyDown={handleKeyDown}
         onKeyUp={rememberSelection}
         onMouseUp={rememberSelection}

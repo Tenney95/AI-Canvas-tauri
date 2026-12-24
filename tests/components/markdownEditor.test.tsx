@@ -4,10 +4,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import type { MarkdownSourceEditor } from '../../src/components/shared/MarkdownEditor';
+import { NATIVE_EDIT_COMMAND_EVENT } from '../../src/utils/editHistoryShortcut';
 
 const hooks = vi.hoisted(() => ({
   states: [] as unknown[], stateIndex: 0,
   refs: [] as Array<{ current: unknown }>, refIndex: 0,
+  effects: [] as Array<() => void | (() => void)>,
+  cleanups: [] as Array<() => void>,
 }));
 vi.mock('../../src/i18n', async (original) => {
   const actual = await original<typeof import('../../src/i18n')>();
@@ -23,7 +26,7 @@ vi.mock('react', async () => ({
     }];
   },
   useRef: <T,>(initial: T) => hooks.refs[hooks.refIndex++] ??= { current: initial },
-  useEffect: () => {},
+  useEffect: (setup: () => void | (() => void)) => { hooks.effects.push(setup); },
   useDeferredValue: <T,>(value: T) => value,
   useMemo: <T,>(factory: () => T) => factory(),
 }));
@@ -52,7 +55,7 @@ function enter(isComposing = false, keyCode = 13) {
   return { key: 'Enter', nativeEvent: { isComposing, keyCode }, preventDefault: vi.fn() };
 }
 beforeEach(() => {
-  hooks.states = []; hooks.refs = []; frames = [];
+  hooks.states = []; hooks.refs = []; hooks.effects = []; hooks.cleanups = []; frames = [];
   source.focus.mockClear(); source.setSelectionRange.mockClear(); search.focus.mockClear();
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
   render();
@@ -60,7 +63,10 @@ beforeEach(() => {
   render(); flushFrames();
   invoke(control('查找内容'), 'onChange', { target: { value: '中文' } }); render();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  hooks.cleanups.splice(0).forEach((cleanup) => cleanup());
+  vi.unstubAllGlobals();
+});
 
 describe('MarkdownEditor 查找输入法边界', () => {
   it.each([[true, 13], [false, 229]])('输入法确认 isComposing=%s / keyCode=%i 不执行查找或抢焦点', (isComposing, keyCode) => {
@@ -156,5 +162,82 @@ describe('MarkdownEditor 可选引用正文', () => {
     expect(view.source().props.readOnly).toBe(true);
     expect(view.onChange).not.toHaveBeenCalled();
     expect(view.control('粗体（Ctrl+B）').props.disabled).toBe(true);
+  });
+});
+
+describe('MarkdownEditor 撤销重做快捷键与原生事件', () => {
+  function runEffects() {
+    hooks.cleanups.splice(0).forEach((cleanup) => cleanup());
+    hooks.effects.splice(0).forEach((setup) => {
+      const cleanup = setup();
+      if (typeof cleanup === 'function') hooks.cleanups.push(cleanup);
+    });
+  }
+
+  it('支持 Caps Lock 下的 Cmd+Z / Shift+Cmd+Z、原生 beforeinput 与 macOS 菜单事件', () => {
+    hooks.states = []; hooks.refs = []; hooks.effects = []; hooks.cleanups = [];
+    const win = new EventTarget();
+    const textareaTarget = Object.assign(new EventTarget(), {
+      selectionStart: 0, selectionEnd: 0, focus: vi.fn(), setSelectionRange: vi.fn(),
+    });
+    let activeElement: unknown = textareaTarget;
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', { get activeElement() { return activeElement; } });
+
+    let value = '初稿';
+    const onChange = vi.fn((next: string) => { value = next; });
+    let currentTree: ElementLike[] = [];
+    const renderDoc = () => {
+      hooks.stateIndex = hooks.refIndex = 0;
+      hooks.effects = [];
+      currentTree = elements(MarkdownEditor({ value, onChange, markdown: false, initialMode: 'source' }));
+      currentTree.forEach((node) => {
+        if (node.props.ref && node.type === 'textarea') node.props.ref.current = textareaTarget;
+      });
+      runEffects();
+    };
+    const root = () => currentTree.find((node) => node.props.className === 'ui-markdown-editor nodrag nowheel')!;
+    const textarea = () => currentTree.find((node) => node.type === 'textarea')!;
+
+    renderDoc();
+    invoke(textarea(), 'onChange', { target: { value: '改稿' } });
+    renderDoc();
+    expect(value).toBe('改稿');
+
+    const capsUndo = {
+      key: 'Z', code: 'KeyZ', metaKey: true, shiftKey: false, altKey: false, target: textareaTarget,
+      nativeEvent: { isComposing: false, keyCode: 90 }, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    };
+    invoke(root(), 'onKeyDown', capsUndo);
+    renderDoc();
+    expect(capsUndo.preventDefault).toHaveBeenCalledOnce();
+    expect(value).toBe('初稿');
+
+    const shiftRedo = {
+      key: 'Z', code: 'KeyZ', metaKey: true, shiftKey: true, altKey: false, target: textareaTarget,
+      nativeEvent: { isComposing: false, keyCode: 90 }, preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    };
+    invoke(root(), 'onKeyDown', shiftRedo);
+    renderDoc();
+    expect(shiftRedo.preventDefault).toHaveBeenCalledOnce();
+    expect(value).toBe('改稿');
+
+    const beforeUndo = Object.assign(new Event('beforeinput', { cancelable: true }), { inputType: 'historyUndo', isComposing: false });
+    textareaTarget.dispatchEvent(beforeUndo);
+    renderDoc();
+    expect(beforeUndo.defaultPrevented).toBe(true);
+    expect(value).toBe('初稿');
+
+    const nativeRedo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'redo' } });
+    win.dispatchEvent(nativeRedo);
+    renderDoc();
+    expect(nativeRedo.defaultPrevented).toBe(true);
+    expect(value).toBe('改稿');
+
+    activeElement = search;
+    const outsideUndo = new CustomEvent(NATIVE_EDIT_COMMAND_EVENT, { cancelable: true, detail: { command: 'undo' } });
+    win.dispatchEvent(outsideUndo);
+    expect(outsideUndo.defaultPrevented).toBe(false);
+    expect(value).toBe('改稿');
   });
 });
