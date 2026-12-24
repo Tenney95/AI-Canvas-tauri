@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>关于我们 — AI Canvas</title>
+  <meta name="description" content="让表达更简单，让创作更自由。认识 AI Canvas 的灵感之星，了解一张无限画布背后的品牌理念与愿景。" />
+  <meta property="og:title" content="关于我们 — AI Canvas" />
+  <meta property="og:description" content="向内是简单，向外是自由，中心永远是人。" />
+  <meta property="og:image" content="assets/about-horizon.webp" />
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="about.css" />
+  <script src="about-silk.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <header id="nav">
+    <a class="brand" href="index.html" aria-label="AI Canvas 首页">
+      <svg viewBox="-260 -260 520 520" aria-hidden="true"><use href="#brand-mark"/></svg>AI Canvas
+    </a>
+    <nav aria-label="关于我们">
+      <a href="#symbol"><span>品牌</span>标志</a>
+      <a href="#philosophy"><span>品牌</span>理念</a>
+      <a class="home-link" href="index.html">
+        返回首页
+        <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true">
+          <path id="outward" d="M5 19 19 5M5 5h14v14" fill="none" stroke="currentColor" stroke-width="2"/>
+        </svg>
+      </a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="horizon" aria-labelledby="slogan">
+      <img src="assets/about-horizon.webp" width="1860" height="846" fetchpriority="high" alt="海天之间，一位创作者站在水面中央。白绸从右肩胛迎风展开，像一侧翅膀。" />
+      <img class="silk-still" src="assets/about-silk.webp" width="1860" height="846" alt="" />
+      <canvas width="1860" height="846" aria-hidden="true" hidden></canvas>
+      <div class="horizon-copy">
+        <p class="chapter">关于我们</p>
+        <h1 id="slogan">让表达更简单，<wbr />让创作更自由。</h1>
+        <p class="translation" lang="en">Express with Ease. Create with Freedom.</p>
+      </div>
+      <a class="explore" href="#symbol" aria-label="了解标志的寓意">
+        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+          <path d="m4 10 10 10 10-10" fill="none" stroke="currentColor" stroke-width="1.6" />
+        </svg>
+      </a>
+      <button id="silk-toggle" type="button" aria-label="暂停飘带动效" hidden>
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+          <path class="pause-icon" d="M4 3h3v12H4zM11 3h3v12h-3z"/>
+          <path class="play-icon" d="M5 2.5 15 9 5 15.5z"/>
+        </svg>
+      </button>
+    </section>
+
+    <section id="symbol" aria-labelledby="symbol-title">
+      <p class="chapter">品牌标志</p>
+      <h2 id="symbol-title">一点灵感，四方无限。</h2>
+      <p class="intro-line">AI Canvas 的「灵感之星」，是一颗闪耀的星，也是一张无限延展的画布。</p>
+
+      <div class="anatomy">
+        <svg class="star" viewBox="-360 -360 720 720" role="img" aria-labelledby="star-title">
+          <title id="star-title">蓝色四角星，三个小圆点围绕中心的圆形留白。</title>
+          <defs>
+            <mask id="openings" maskUnits="userSpaceOnUse" x="-260" y="-260" width="520" height="520" fill="black">
+              <rect x="-260" y="-260" width="520" height="520" fill="white"/>
+              <circle r="45"/>
+              <g opacity=".8">
+                <circle cy="-120" r="12"/>
+                <circle cx="104" cy="60" r="12"/>
+                <circle cx="-104" cy="60" r="12"/>
+              </g>
+            </mask>
+          </defs>
+          <g class="construction" fill="none" stroke="currentColor">
+            <circle r="260"/>
+            <circle r="120" stroke-dasharray="5 7"/>
+            <path d="M0-294V-260M0 260V294M-294 0H-260M260 0H294"/>
+          </g>
+          <!-- 与首页导航共用的四角星轮廓，页眉也引用这一份图形。 -->
+          <path id="brand-mark" fill="currentColor" mask="url(#openings)"
+            d="M0 -260 C15 -120 120 -15 260 0 C120 15 15 120 0 260 C-15 120 -120 15 -260 0 C-120 -15 -15 -120 0 -260Z"/>
+          <g class="leaders" stroke="currentColor" fill="none">
+            <path d="M-360-150H-184L-43-15M360-150H256L184-19M-360 150H-232L-118 68M360 150H198L73 71"/>
+          </g>
+        </svg>
+        <div class="origin">
+          <h3>中心<span>灵感的起点</span></h3>
+          <p>一句话、一幅草图，甚至一个还没成形的念头，都可以成为创作的开始。</p>
+        </div>
+        <div class="corners">
+          <h3>四角<span>自由的延展</span></h3>
+          <p>星芒向四方伸展。画布没有边界，你可以沿着自己的想法，走向任何方向。</p>
+        </div>
+        <div class="media">
+          <h3>三点<span>多元的表达</span></h3>
+          <p>文字、图像与视频彼此相连。同一个想法，可以写成故事，画成分镜，拍成短片。</p>
+        </div>
+        <div class="sky-color">
+          <h3>蓝色<span>无限的可能</span></h3>
+          <p>天空与海洋在远处相接。我们用这片蓝，代表探索未知的勇气与无限的可能。</p>
+        </div>
+      </div>
+      <p class="centerpiece">中心的留白，永远属于创作者。</p>
+    </section>
+
+    <section id="philosophy" aria-labelledby="belief-title">
+      <div class="belief-copy">
+        <p class="chapter">品牌理念</p>
+        <h2 id="belief-title">我们相信，<br />每个人都拥有创造力。</h2>
+        <p>每个人心里，都有一些想要表达的画面、想要讲述的故事，以及尚未被看见的世界。</p>
+        <p>在 AI Canvas，你可以从一句对白开始，想象一个角色，再把故事铺成分镜。也可以从一张画出发，去寻找画里的人会说的第一句话。</p>
+        <p>让技术承担复杂的工作，让人专注于想象。用什么方式表达，故事往哪里走，始终由你决定。</p>
+        <p class="credo">技术越强大，表达就应该越简单。<br />工具越丰富，创作就应该越自由。</p>
+      </div>
+      <div class="portrait" aria-hidden="true">
+        <img src="assets/about-horizon.webp" width="1860" height="846" alt="" loading="lazy" />
+        <img class="silk-still" src="assets/about-silk.webp" width="1860" height="846" alt="" loading="lazy" />
+      </div>
+    </section>
+
+    <section class="vision" aria-labelledby="vision-title">
+      <p class="chapter">品牌愿景</p>
+      <h2 id="vision-title">让每一个人的想象，<wbr />都有机会成为现实。</h2>
+      <p><span>向内是简单，</span><span>向外是自由，</span><span>中心永远是人。</span></p>
+      <a class="pill ink" href="index.html#shotWrap">
+        在线试用
+        <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><use href="#outward"/></svg>
+      </a>
+    </section>
+  </main>
+  <footer class="wrap">
+    <span>© AI Canvas</span>
+    <a href="index.html">首页</a>
+    <a href="manual.html">操作说明</a>
+    <a href="https://github.com/Tenney95/AI-Canvas-tauri" target="_blank" rel="noopener">GitHub</a>
+    <a href="#top">回到顶部 ↑</a>
+  </footer>
+</body>
+</html>
