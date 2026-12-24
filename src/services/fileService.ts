@@ -726,7 +726,10 @@ async function readPersistedImageDimensions(path: string, options?: FileTransfer
   throwIfMediaReadAborted(options?.signal);
   const file = await fsOpen(path, { read: true });
   try {
-    const header = new Uint8Array(256 * 1024);
+    const { parseRasterImageDimensions } = await import('./rasterImageDimensions');
+    // 常见位图只需短头。下载地址可能没有真实后缀，解析不到时保留前缀继续读。
+    const maxHeaderBytes = 256 * 1024;
+    let header = new Uint8Array(/\.(?:png|webp|bmp)$/i.test(path) ? 32 : maxHeaderBytes);
     let size = 0;
     while (size < header.length) {
       throwIfMediaReadAborted(options?.signal);
@@ -734,6 +737,11 @@ async function readPersistedImageDimensions(path: string, options?: FileTransfer
       if (count === null || count === 0) break;
       if (!Number.isSafeInteger(count) || count < 0 || count > header.length - size) throw new Error('图片文件头读取失败');
       size += count;
+      if (size === header.length && size < maxHeaderBytes && !parseRasterImageDimensions(header)) {
+        const prefix = header;
+        header = new Uint8Array(maxHeaderBytes);
+        header.set(prefix);
+      }
     }
     throwIfMediaReadAborted(options?.signal);
     const bytes = header.subarray(0, size);
@@ -742,13 +750,22 @@ async function readPersistedImageDimensions(path: string, options?: FileTransfer
       ? new TextEncoder().encode(new TextDecoder().decode(bytes).trimStart()
         .replace(/^(?:(?:<\?xml\b[^>]*\?>|<!--[\s\S]*?-->)\s*)+/, ''))
       : bytes;
-    const { parseRasterImageDimensions } = await import('./rasterImageDimensions');
     const dimensions = parseRasterImageDimensions(metadataBytes);
     if (!dimensions || dimensions.width * dimensions.height > 64 * 1024 * 1024) throw new Error('图片文件头或实际尺寸无效');
     await options?.assertCurrent?.();
     throwIfMediaReadAborted(options?.signal);
     return dimensions;
   } finally { await file.close(); }
+}
+
+/** 角标只依赖原件。元数据不可用不应让已保存的图片交付失败。 */
+export async function tryReadImageDimensions(path: string, signal?: AbortSignal) {
+  try {
+    return await readPersistedImageDimensions(path, { signal });
+  } catch (error) {
+    if (isAbortError(error) || signal?.aborted) throw error;
+    return undefined;
+  }
 }
 
 const STORAGE_FAILURE_MESSAGES = {
@@ -887,6 +904,11 @@ export async function persistMediaUrlToProjectData(
     saved = await downloadUrlAndSave(url, projectId, fallbackPrefix, baseName, { ...options, throwOnError: true });
     if (saved?.filePath && /\.(?:gif|svg)$/i.test(saved.filePath)) {
       dimensions = await readPersistedImageDimensions(saved.filePath, options);
+    } else if (saved?.filePath && fallbackPrefix === 'ai-image' && !options?.nativeResultStaging && !options?.namedRootImage) {
+      // 原生回执在恢复最终文件时取尺寸，普通生图在这里把实际尺寸交给节点。
+      dimensions = await tryReadImageDimensions(saved.filePath, options?.signal);
+      await options?.assertCurrent?.();
+      throwIfMediaReadAborted(options?.signal);
     }
   } catch (error) {
     if (isAbortError(error) || options?.signal?.aborted) {

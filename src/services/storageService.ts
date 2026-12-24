@@ -1124,6 +1124,14 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
           filePath: undefined, __nativeUnavailableMediaFields: [projection, 'output', 'sourceUrl', 'thumbnailUrl'] };
       }
     } else data = await restoreReference(node.data, projection);
+    // 生图交付和重开项目都经过这里。只从已恢复的项目原件补齐像素，不能用节点外框或预览图推算。
+    if ((type === 'ai-image' || (type === 'source-image' && isNativeMediaResultArtifact(data.artifactId)))
+      && data.imageUrl && data.filePath && data !== node.data && isPathInsideDir(data.filePath, projectDir)
+      && ![data.imageWidth, data.imageHeight].every(value => Number.isSafeInteger(value) && (value ?? 0) > 0)) {
+      const { tryReadImageDimensions } = await import('./fileService');
+      const dimensions = await tryReadImageDimensions(data.filePath);
+      if (dimensions) data = { ...data, imageWidth: dimensions.width, imageHeight: dimensions.height };
+    }
     if (getNativeProjectOwner(projectId) && data.relativePath && !data.filePath) {
       const missing = NODE_MEDIA_URL_KEYS.filter((key) => data[key] === data.relativePath || node.data?.[key] === data.relativePath);
       if (missing.length) {

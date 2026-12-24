@@ -112,6 +112,7 @@ vi.mock('../../src/services/fs/assetLibrary', () => ({
 }));
 vi.mock('../../src/services/fileService', () => ({
   copyFileToProjectData: mocks.copyFileToProjectData,
+  tryReadImageDimensions: vi.fn(async () => undefined),
 }));
 vi.mock('../../src/services/fs/assetIndex', async (original) => ({
   identifyAsset: mocks.identifyAsset,
