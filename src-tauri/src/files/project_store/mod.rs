@@ -827,7 +827,7 @@ pub async fn project_store_register_open<R: Runtime>(
                     .filter(|id| valid_prefixed_uuid(id, "p2"))
                     .ok_or_else(|| ProjectStoreError::invalid_input("升级现有项目需要有效的项目 ID"))?;
                 let legacy_root = crate::native_project_media::resolve_native_project_media_root(
-                    webview_for_upgrade,
+                    webview_for_upgrade.clone(),
                     pid.to_string(),
                 )
                 .map_err(ProjectStoreError::directory_unavailable)?;

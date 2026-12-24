@@ -24,7 +24,8 @@ describe('Codex personal connection boundaries', () => {
     expect(permissions).toEqual(['external-agent.toml']);
     const acl = read('permissions/external-agent.toml');
     for (const group of ['commands.allow', 'commands.deny']) {
-      expect(acl.split('\n').find((line) => line.startsWith(group))).toContain('"codex_runtime_account"');
+      const block = acl.match(new RegExp(`^${group.replace('.', '\\.')}\\s*=\\s*\\[([\\s\\S]*?)\\]`, 'm'))?.[1];
+      expect(block).toContain('"codex_runtime_account"');
     }
     const lib = read('src/lib.rs');
     expect(lib).toContain('codex_runtime::codex_runtime_account,');

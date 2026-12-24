@@ -51,8 +51,10 @@ vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (importOri
 }));
 
 import { useAppStore } from '../../src/store/useAppStore';
+import { setLocale } from '../../src/i18n';
 
 beforeEach(() => {
+  setLocale('zh-CN');
   useAppStore.setState(useAppStore.getInitialState(), true);
   fileMocks.loadConfig.mockReset();
   fileMocks.loadConfigWithSecrets.mockReset();
@@ -91,7 +93,9 @@ describe('config hydration guard', () => {
     fileMocks.syncAuthorizedDirectories.mockClear();
 
     useAppStore.getState().updateConfig({ baseDataDir: '/other', language: 'en-US' });
-    await expect(useAppStore.getState().saveConfig()).rejects.toThrow('已保留原保存根目录');
+    await expect(useAppStore.getState().saveConfig()).rejects.toThrow(
+      'Selected save root cannot be used: different storage root. The previous save root was kept.',
+    );
     expect(storageMocks.invoke).toHaveBeenCalledWith('verify_native_project_storage_root', { baseDataDir: '/other', projectIds: [projectId] });
     expect(fileMocks.saveConfig).not.toHaveBeenCalled();
     expect(fileMocks.setBaseDataDir).not.toHaveBeenCalled();
