@@ -42,6 +42,7 @@ import {
 import { serializeProjectTransfers } from '../../services/projectStore/transferGuard';
 import { upgradeLegacyNativeProjectToFolder } from '../../services/projectStore/legacyNativeUpgrade';
 import { resolveProjectModel } from '../../services/projectModelRouter';
+import { formatProjectCreateError, type ProjectCreateStage } from '../../utils/projectCreateError';
 import { projectNativeCatalogEntry } from '../nativeProjectView';
 import { cleanupFinalizedNativeProjectImportSources } from '../../services/projectTransfer/nativeProjectImportService';
 import type { AppState } from '../useAppStore';
@@ -137,9 +138,11 @@ export function createProjectNavigationActions(
           defaultName = `项目 ${nextNum}`;
         }
         const projectId = `p2-${crypto.randomUUID()}`, canvasId = `c2-${crypto.randomUUID()}`;
+        let stage: ProjectCreateStage = 'check-id';
         try {
           const [owner, canvas] = await Promise.all([resolveProjectModel(projectId), resolveProjectModel(canvasId)]);
           if (owner.dataModel !== 'missing' || canvas.dataModel !== 'missing') throw new Error('项目身份已被占用');
+          stage = 'create-storage';
           if (isFolderStoreEnabled()) {
             await createFolderProject({
               projectId,
@@ -153,6 +156,7 @@ export function createProjectNavigationActions(
           }
           nativeKnownIds.add(projectId); nativeKnownIds.add(canvasId);
           fileService.registerNativeProjectFolders([{ id: projectId, projectId }, { id: canvasId, projectId }]);
+          stage = 'refresh-catalog';
           const catalog = await loadProjectCatalog().catch(async (error: unknown) => {
             const entry = await readNativeEntryAfterCatalogError(projectId, error);
             if (!entry) throw error;
@@ -163,6 +167,7 @@ export function createProjectNavigationActions(
           if (!entry?.canvasIds.includes(canvasId)) throw new Error('已创建的项目无法重新读取');
           set({ projects: catalog.projects });
           if (!isLatestCreate()) return options?.signal?.aborted ? undefined : canvasId;
+          stage = 'open-canvas';
           await activateNativeProject(set, get, entry, canvasId, () => { if (!isLatestCreate()) throw new Error('项目创建已取消'); });
           // 启动初始化已被本次创建取代，不能在下次挂载时重新载入旧目录覆盖新画布。
           if (projectInitializations.has(get)) set({ projectInitialized: true });
@@ -171,9 +176,9 @@ export function createProjectNavigationActions(
           setTimeout(() => window.dispatchEvent(new CustomEvent('canvas-fit-view')), 0);
           return canvasId;
         } catch (error) {
-          console.warn('[创建项目] 保存失败:', error);
+          console.warn(`[创建项目] ${stage} 失败:`, error);
           if (isLatestCreate()) {
-            get().showToast('新项目创建或打开失败，已保留已有数据', 'error');
+            get().showToast(formatProjectCreateError(stage, error), 'error');
           }
           return undefined;
         }

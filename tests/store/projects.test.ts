@@ -715,6 +715,29 @@ describe('project bootstrap lifetime', () => {
     expect(useAppStore.getState().nodes.map((node) => node.id)).toEqual(['node']);
   });
 
+  it('新建项目失败时提示具体阶段和脱敏原因，不吞掉底层错误', async () => {
+    const showToast = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      useAppStore.setState({ projects: [], currentProjectId: null, showToast });
+      nativeMocks.create.mockRejectedValueOnce(new Error('创建项目文件夹失败：没有目录或文件访问权限'));
+      await expect(useAppStore.getState().createProject('权限受限项目')).resolves.toBeUndefined();
+      expect(showToast).toHaveBeenLastCalledWith(
+        '新建项目失败（创建项目目录与工程库）：创建项目文件夹失败：没有目录或文件访问权限，已保留已有数据',
+        'error',
+      );
+
+      nativeMocks.readView.mockRejectedValueOnce(new Error('文件正被其他程序占用，请稍后重试'));
+      await expect(useAppStore.getState().createProject('打开失败项目')).resolves.toBeUndefined();
+      expect(showToast).toHaveBeenLastCalledWith(
+        '新建项目失败（打开新建画布）：文件正被其他程序占用，请稍后重试，已保留已有数据',
+        'error',
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('零集新剧集可以打开项目根，不会创建空画布或删除作品', async () => {
     const series = seedNativeSeries(13, '零集剧集', 0);
     series.aggregate.content.script = '保留正文';
