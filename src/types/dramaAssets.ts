@@ -3,6 +3,7 @@
  * 详见 doc/plans/2026-07-20-drama-asset-extract-schema.md
  */
 
+import { normalizeCinemaModels, type CinemaModelEntry } from './cinemaLibrary';
 import type { ComfyRefmodSelection } from './comfyRefmod';
 import { normalizeCharacterRefmods } from '../utils/comfyRefmod';
 import { canonicalXiaohongshuReferenceUrl } from '../utils/xiaohongshuReferenceUrl';
@@ -274,6 +275,7 @@ export interface DramaExtractMeta {
 
 export interface DramaAssetLibrary {
   version: 2;
+  cinemaModels?: CinemaModelEntry[];
   lastExtract?: DramaExtractMeta;
   /** 用户最近一次打开资产管理「短剧资产」页签的时间。 */
   lastViewedAt?: number;
@@ -609,6 +611,7 @@ export function normalizeDramaAssetLibrary(value: unknown): DramaAssetLibrary {
   const props = Array.isArray(library.props) ? (library.props as DramaProp[]).map((asset) => normalizeDramaVisualAsset(asset)) : [];
   return {
     version: 2,
+    ...(library.cinemaModels !== undefined && { cinemaModels: normalizeCinemaModels(library.cinemaModels) }),
     lastExtract: asRecord(library.lastExtract)
       ? library.lastExtract as unknown as DramaExtractMeta
       : undefined,

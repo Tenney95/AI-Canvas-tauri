@@ -1,4 +1,5 @@
 /** Single-shot movie project. Coordinates are right handed, in metres, Y up, forward -Z. */
+import type { CinemaBinding } from './cinemaLibrary';
 import type { DirectorProjectFileReference } from './directorScene';
 import type { PrevisCameraKeyframe, PrevisObjectKeyframe, PrevisVector } from './directorPrevis';
 
@@ -33,6 +34,7 @@ export interface CinemaPart {
 }
 
 export interface CinemaActor {
+  model?: CinemaBinding;
   id: string;
   name: string;
   scale: number;

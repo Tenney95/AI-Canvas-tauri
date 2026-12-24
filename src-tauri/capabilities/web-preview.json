@@ -1,0 +1,7 @@
+{
+  "identifier": "web-preview",
+  "description": "Start or release isolated offline previews from the local main window only.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-web-preview-session"]
+}

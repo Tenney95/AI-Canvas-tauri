@@ -4,6 +4,8 @@ import type { BaseNodeData } from '../../../types';
 import { type PendingTask, type getNativeVideoRecoveryDiagnostic, videoDiagnostic } from '../../../services/pollManager';
 import { MediaPersistenceError } from '../../../services/fileService';
 
+const EMPTY_VIDEO_RECEIPT = '生成媒体未能写入项目目录：视频下载返回空文件，可重试下载原任务';
+
 type Translate = ReturnType<typeof useT>;
 type MediaFailureDiagnostic = PendingTask['mediaFailureDiagnostic'] | ReturnType<typeof getNativeVideoRecoveryDiagnostic>;
 
@@ -92,6 +94,8 @@ export function formatVideoRecoveryHint(t: Translate, { task, diagnostic, state,
   }
   const message = formatMediaFailure(t, reason?.kind === 'query_incomplete' ? undefined : reason, task?.mediaRecoveryReason === 'canvas_changed');
   if (message) return message;
+  // 完整匹配已知的旧回执，避免把动态拼接的错误正文直接用作翻译词条。
+  if (task?.videoRecoveryMessage === EMPTY_VIDEO_RECEIPT) return t(EMPTY_VIDEO_RECEIPT);
   // 旧视频回执可能只有本机生成的下载提示。重新按固定分类取文案，不能回显任意字符串。
   if (typeof task?.videoRecoveryMessage === 'string' && task.videoRecoveryMessage.startsWith('生成媒体未能写入项目目录：')) {
     const old = new MediaPersistenceError(task.videoRecoveryMessage);

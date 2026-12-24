@@ -209,6 +209,11 @@
 }
 .cinema-side { padding: 14px; gap: 12px; overflow-y: auto; }
 .cinema-side h3 { font-size: 14px; }
+.director-cinema .cinema-side-tabs { width: 100%; flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr; }
+.cinema-side-tabs .ui-segmented__item { min-width: 0; gap: 5px; justify-content: center; }
+.cinema-side-tabs small { padding-inline: 5px; font-size: 10px; line-height: 16px; border-radius: 8px;
+  background: var(--brand-alpha-12); font-variant-numeric: tabular-nums; color: var(--theme-text-secondary); }
+
 .cinema-prompt { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .cinema-prompt .connected-nodes-float { width: 100%; max-width: 100%; padding-inline: 0; }
 .cinema-prompt .connected-nodes-strip { flex-wrap: wrap; }
@@ -296,3 +301,5 @@
   .cinema-heading { flex-basis: 90px; }
   .cinema-top:has(.cinema-compare) > .ui-btn { display: none; }
 }
+
+.director-cinema .cinema-pin-note { width: max-content; padding-inline: 13px; gap: 6px; }

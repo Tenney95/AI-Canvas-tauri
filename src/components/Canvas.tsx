@@ -105,6 +105,10 @@ function PanoramaNode(props: { id: string; data: BaseNodeData; selected?: boolea
 }
 
 // 懒加载：3D 导演台节点按需连接本地 Tauri 独立窗口
+const WebPreviewNodeLazy = lazy(() => import('./nodes/WebPreviewNode'));
+function WebPreviewNode(props: { id: string; data: BaseNodeData; selected?: boolean }) {
+  return <Suspense fallback={null}><WebPreviewNodeLazy {...props} /></Suspense>;
+}
 const DirectorDeskNodeLazy = lazy(() => import('./nodes/DirectorDeskNode'));
 function DirectorDeskNode(props: { id: string; data: BaseNodeData; selected?: boolean }) {
   return <Suspense fallback={null}><DirectorDeskNodeLazy {...props} /></Suspense>;
@@ -151,6 +155,7 @@ const nodeTypes: NodeTypes = withNodeRenderBoundaries({
   'ai-storyboard': StoryboardNode,
   'ai-shotlist': ShotlistNode,
   'ai-director': DirectorDeskNode,
+  'web-preview': WebPreviewNode,
   'source-text': TextNode,
   'source-image': ImageNode,
   'source-video': VideoNode,

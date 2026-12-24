@@ -347,6 +347,8 @@ const canvas = {
   "新增 {count} 条连线": "연결 {count}개 추가",
   "删除 {count} 条连线": "연결 {count}개 삭제",
   "编辑 {target}": "{target} 편집",
+  "网页预览": "웹 미리보기",
+  "离线目录 · HTTPS 网站": "오프라인 폴더 · HTTPS 사이트",
 };
 
 export default canvas;

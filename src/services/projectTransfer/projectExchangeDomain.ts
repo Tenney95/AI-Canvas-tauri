@@ -4,6 +4,7 @@ import type { ProjectSaveData } from '../storageService';
 import type { ProjectExchangeEntity, ProjectExchangeEntityKind, ProjectExchangeIdentity, ProjectExchangeMedia,
   ProjectExchangeObject, ProjectExchangeReference, ProjectExchangeSnapshot, ProjectExchangeState, ProjectExchangeValue } from '../../types/projectExchange';
 import { parseProjectExchangeSnapshot, projectExchangeEntityKey, serializeProjectExchangeValue } from './projectExchangeFormat';
+import { normalizeCinemaModels } from '../../types/cinemaLibrary';
 import { normalizeCharacterWeaponIds, parseDramaMentionId } from '../../types/dramaAssets';
 import { parseShotlistRowMentionId } from '../../types/shotlist';
 import { ASSET_MENTION_PATTERN, parseProjectAssetMention } from '../../utils/projectAssetMention';
@@ -454,6 +455,9 @@ export function captureExchangeSnapshot(records: readonly ProjectSaveData[], ass
     const { nodes, edges, groups, dramaAssets, ...metadata } = record;
     const data = clean(metadata, '', location) as ProjectExchangeObject; delete data.id; delete data.exchangeEpoch;
     if (record.parentId) data.parentId = root;
+    else if (dramaAssets?.cinemaModels) {
+      data.cinemaModels = clean(dramaAssets.cinemaModels, 'cinemaModels', location) as ProjectExchangeValue;
+    }
     entities.push({ kind: 'project', scopeId: scope, id: scope, data, references: [] });
     for (const node of Array.isArray(nodes) ? nodes : []) {
       if (!exchangeObject(node)) throw new Error('节点结构损坏');
@@ -553,6 +557,8 @@ export function materializeExchangeSnapshot(snapshot: ProjectExchangeSnapshot, i
   return projects.sort((a, b) => Number(b.id === snapshot.rootProjectId) - Number(a.id === snapshot.rootProjectId)).map((project) => {
     const id = local(project), before = existing.find((record) => record.id === id);
     const data = restore(project);
+    const models = data.cinemaModels === undefined ? undefined : normalizeCinemaModels(data.cinemaModels);
+    delete data.cinemaModels;
     if (exchangeObject(data.series) && data.series.storyGraph !== undefined) {
       const previousRevision = before?.series?.storyGraph?.revision ?? 0;
       if (!Number.isSafeInteger(previousRevision) || previousRevision >= Number.MAX_SAFE_INTEGER) throw new Error('故事图本机版本已超出范围');
@@ -587,6 +593,6 @@ export function materializeExchangeSnapshot(snapshot: ProjectExchangeSnapshot, i
     return { ...data, id, dataFolder, createdAt: before?.createdAt ?? Date.now(), updatedAt: Date.now(), exchangeEpoch: before?.exchangeEpoch,
       parentId: project.id === snapshot.rootProjectId ? undefined : rootLocalId,
       nodes, edges, groups,
-      dramaAssets: project.id === snapshot.rootProjectId ? { version: 2, ...lists } : undefined } as unknown as ProjectSaveData;
+      dramaAssets: project.id === snapshot.rootProjectId ? { version: 2, ...lists, ...(models && { cinemaModels: models }) } : undefined } as unknown as ProjectSaveData;
   });
 }

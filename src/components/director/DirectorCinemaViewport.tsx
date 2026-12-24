@@ -244,7 +244,7 @@ export default function DirectorCinemaViewport({ editor, scene, children }: {
           </div>
           {!ready && <div className="cinema-loading" role="status">
             {failure === scene ? <>
-              {t('画面载入失败，请检查 WebGL 2 支持')}
+              {scene.actors.some((a) => a.model) ? t('画面载入失败，请检查模型文件、版本或网格大小') : t('画面载入失败，请检查 WebGL 2 支持')}
               <button type="button" className="ui-btn ui-btn--sm" onClick={() => {
                 setFailure(undefined); setAttempt((n) => n + 1);
               }}>{t('重试')}</button>

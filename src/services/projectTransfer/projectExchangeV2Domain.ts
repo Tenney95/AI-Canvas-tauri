@@ -24,7 +24,7 @@ const object = (value: ProjectExchangeValue | undefined): ProjectExchangeObject 
 const creativeFields = { episodeOutline: 'outline', episodeScript: 'script', episodeScriptFile: 'scriptFile',
   episodeCreative: 'creative', episodeAssetRoster: 'assetRoster' } as const;
 const metadataFields = new Set(['name', 'parentId', 'episodeNo', 'settings', 'series', 'nodesIds', 'edgesIds', 'groupsIds',
-  'charactersIds', 'scenesIds', 'propsIds', 'creationProfile', 'teamProfileOverride', 'revisionScope', ...Object.keys(creativeFields)]);
+  'charactersIds', 'scenesIds', 'propsIds', 'cinemaModels', 'creationProfile', 'teamProfileOverride', 'revisionScope', ...Object.keys(creativeFields)]);
 const clone = <T>(value: T): T => structuredClone(value);
 
 /** 新逻辑 Canvas/根身份由旧来源、旧逻辑 scope 和冻结版本决定，不使用本机随机 ID。 */
@@ -90,8 +90,9 @@ export async function adaptSnapshotV1ToV2(input: ProjectExchangeSnapshot,
   const projectData: ProjectExchangeObject = { name: owner.data.name, kind: isSeries ? 'series' : 'standalone',
     storageRoots: roots, ...(!isSeries ? { standaloneCanvasId: canvasMap.get(root)! } : {}), content,
     ...(owner.data.settings !== undefined ? { defaultSettings: clone(owner.data.settings) } : {}) };
-  if (['charactersIds', 'scenesIds', 'propsIds'].some((field) => Array.isArray(owner.data[field]) && owner.data[field].length > 0)) {
-    content.dramaAssets = { version: 2 };
+  if (owner.data.cinemaModels !== undefined || ['charactersIds', 'scenesIds', 'propsIds'].some((field) => Array.isArray(owner.data[field]) && owner.data[field].length > 0)) {
+    content.dramaAssets = { version: 2,
+      ...(owner.data.cinemaModels !== undefined && { cinemaModels: clone(owner.data.cinemaModels) }) };
     for (const field of ['charactersIds', 'scenesIds', 'propsIds']) projectData[field] = clone(owner.data[field] ?? []);
   }
   const entities: ProjectExchangeEntityV2[] = [{ kind: 'project', scopeId: root, id: root, data: projectData, references: [] }];

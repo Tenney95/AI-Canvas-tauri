@@ -196,6 +196,7 @@ pub mod onnx {
     }
 }
 mod path_policy;
+mod web_preview;
 #[path = "platform/secure_random.rs"]
 mod secure_random;
 #[cfg(windows)]
@@ -890,6 +891,9 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         native_rendering::record_main_page_load(webview, payload);
+        if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+            web_preview::clear();
+        }
         comfyui::media_source::on_page_load(webview, payload);
     });
     #[cfg(target_os = "macos")]
@@ -926,6 +930,7 @@ pub fn run() {
         .register_uri_scheme_protocol("plugin-ui", plugin_ui::handle_protocol)
         .register_uri_scheme_protocol("plugin-window", plugin_window::handle_protocol)
         .register_uri_scheme_protocol("theme-image", theme_assets::handle_protocol)
+        .register_uri_scheme_protocol("canvas-preview", web_preview::handle_protocol)
         .register_uri_scheme_protocol("xhs-reference-toolbar", xiaohongshu_reference::toolbar_protocol)
         .register_asynchronous_uri_scheme_protocol("comfy-media", comfyui::media_source::handle_protocol)
         .plugin(tauri_plugin_fs::init())
@@ -961,6 +966,7 @@ pub fn run() {
             project_model_safety::project_model_seal_backup,
             project_model_safety::project_model_verify_backup_seal,
             theme_assets::store_theme_image,
+            web_preview::web_preview_session,
             reference_image_upload::optimize_reference_png,
             reference_image_upload::optimize_reference_jpeg,
             volcengine_tos::upload_volcengine_tos_reference,

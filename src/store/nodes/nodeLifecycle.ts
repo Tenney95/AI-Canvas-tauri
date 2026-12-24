@@ -369,7 +369,7 @@ export function prepareDuplicateNodeData(
       'storyboardExtracted', 'storyboardOverrides', 'shotlistRows',
       'shotlistScriptSource', 'shotlistProductionSource', 'frameAnalysis', 'outputHistory',
       'directorCaptureUrls', 'directorCaptureFilePaths', 'directorScene',
-      'directorPrevisScene', 'directorCinemaScene', 'directorResultManifest',
+      'directorPrevisScene', 'directorCinemaScene', 'directorResultManifest', 'webPreview',
       'dramaAssetId', 'dramaAssetKind', 'characterLibraryLinks', 'hiddenByCharacterLibrary',
       'agentPresetRunId', 'agentPresetTaskId', 'agentPresetStepIndex', 'agentPresetTotalSteps',
       'error', 'generationStartedAt', 'videoTaskState', 'mediaTaskState', 'mediaTaskStage', 'comfyH3MemoryApplied',

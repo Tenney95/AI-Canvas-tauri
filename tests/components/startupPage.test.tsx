@@ -8,6 +8,7 @@ import type { AppState } from '../../src/store/useAppStore';
 interface Element { type: unknown; props: Record<string, unknown> & { children?: unknown } }
 const driver = vi.hoisted(() => ({
   state: {} as AppState,
+  flush: vi.fn<(id: string) => Promise<boolean>>(),
   values: [] as unknown[], index: 0,
   effects: [] as Array<() => void | (() => void)>,
   nativeWindow: null as null | {
@@ -49,6 +50,7 @@ vi.mock('../../src/components/shared/PopupCloseButton', () => ({ default: 'close
 vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control' }));
 vi.mock('../../src/components/assets/RecentAssetsSection', () => ({ default: 'recent-assets-section' }));
 vi.mock('../../src/services/fileService', () => ({}));
+vi.mock('../../src/hooks/useAutoSave', () => ({ flushPendingAutoSave: driver.flush }));
 vi.mock('../../src/utils/assetSearchWindow', () => ({ openAssetSearchWindow: vi.fn() }));
 vi.mock('../../src/utils/nodeAnimations', () => ({ playNodeExit: vi.fn() }));
 vi.mock('../../src/services/pollManager', () => ({ cancelNodePolling: vi.fn() }));
@@ -131,6 +133,7 @@ beforeEach(() => {
     createProject: vi.fn(async () => undefined),
     switchProject: vi.fn(async () => undefined),
     importProject: vi.fn(async () => undefined),
+    exportProject: vi.fn(async () => true),
     setSettingsOpen: vi.fn(), showToast: vi.fn(), initFromDb: vi.fn(async () => undefined),
     selectedNodeIds: [], clipboard: { nodes: [{ id: 'copied' }], groups: [], projectId: 'p1' },
     addNode: vi.fn(), pasteNodes: vi.fn(), undo: vi.fn(), redo: vi.fn(),
@@ -139,6 +142,51 @@ beforeEach(() => {
 });
 
 describe('project startup page', () => {
+  describe('导出项目包', () => {
+    async function requestExport() {
+      vi.stubGlobal('window', { innerWidth: 1000, innerHeight: 700 });
+      vi.stubGlobal('document', { body: {} });
+      try {
+        await click(find(openMore('示例项目'), (item) => item.props.label === '导出项目包'));
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+
+    it.each(['p1', 'ep1'])('先等当前画布 %s 的自动保存结束，再导出整个项目', async (id) => {
+      if (id !== 'p1') driver.state.projects.push({ id, parentId: 'p1', name: '第一集', createdAt: 1, updatedAt: 2 });
+      driver.state.currentProjectId = id;
+      let finish!: (success: boolean) => void;
+      const saved = new Promise<boolean>((resolve) => { finish = resolve; });
+      driver.flush.mockReturnValueOnce(saved);
+      await requestExport();
+      expect(driver.flush).toHaveBeenCalledWith(id);
+      expect(driver.state.exportProject).not.toHaveBeenCalled();
+      finish(true);
+      await saved;
+      expect(driver.state.exportProject).toHaveBeenCalledExactlyOnceWith('p1');
+    });
+
+    it.each(['保存失败', '画布切换'])('%s 时取消这次导出', async (scenario) => {
+      driver.state.currentProjectId = 'p1';
+      driver.flush.mockImplementationOnce(async () => {
+        if (scenario === '画布切换') driver.state.currentProjectId = 'p2';
+        return scenario === '画布切换';
+      });
+      await requestExport();
+      expect(driver.state.exportProject).not.toHaveBeenCalled();
+      expect(driver.state.showToast).toHaveBeenCalledWith('项目保存失败，已取消导出', 'error');
+    });
+
+    it.each([null, 'p2'])('非活动项目直接导出，当前画布为 %s', async (id) => {
+      if (id) driver.state.projects.push({ id, name: '另一个项目', createdAt: 1, updatedAt: 2 });
+      driver.state.currentProjectId = id;
+      await requestExport();
+      expect(driver.flush).not.toHaveBeenCalled();
+      expect(driver.state.exportProject).toHaveBeenCalledExactlyOnceWith('p1');
+    });
+  });
+
   it('shows the project list as a page with settings and no modal close button', () => {
     const tree = render();
     expect(tree.type).toBe('section');

@@ -52,6 +52,35 @@ def _matrix(m, *, actor=False, local=False):
         )
 
 
+def _decode_mesh(geometry, vertices, faces):
+    # Only decode the fixed numeric layout. Never use a GLB importer, project path or script here.
+    import base64
+    import zlib
+    import numpy as np
+
+    size = vertices * 24 + faces * 12
+    payload = geometry["deflate"]
+    _require(type(payload) is str and 0 < len(payload) <= 24 * 1024 * 1024)
+    stream = zlib.decompressobj()
+    try:
+        raw = stream.decompress(base64.b64decode(payload, validate=True), size + 1)
+    except (ValueError, zlib.error) as error:
+        raise ValueError("invalid mesh data") from error
+    _require(len(raw) == size and stream.eof and not stream.unused_data and not stream.unconsumed_tail)
+
+    def unpack(offset, length, dtype):
+        planes = np.frombuffer(raw, dtype=np.uint8, count=length * 4, offset=offset)
+        return planes.reshape(4, length).T.copy().view(dtype).ravel()
+
+    positions = unpack(0, vertices * 3, "<f4")
+    normals = unpack(vertices * 12, vertices * 3, "<f4")
+    delta = unpack(vertices * 24, faces * 3, "<u4")
+    indices = np.cumsum(delta, dtype=np.uint32)
+    _require(np.max(np.abs(positions)) <= 1024 and np.max(np.abs(normals)) <= 1.0001)
+    _require(np.max(indices) < vertices)
+    return {"positions": positions, "normals": normals, "indices": indices.view(np.int32)}
+
+
 def validate(data, target_frame):
     """Check exclusive keys, index bounds and total work before allocating any scene data."""
     _record(data, ("version", "frames", "aspectRatio", "environment", "geometries", "objects", "actors", "camera"))
@@ -77,9 +106,20 @@ def validate(data, target_frame):
         _matrix(pose["matrix"])
         _numbers([pose["lens"]], 1, 12, 160)
 
-    geometries = _list(data["geometries"], 1, 224)
+    geometries = _list(data["geometries"], 1, 512)
+    packed = type(geometries[0]) is dict and "deflate" in geometries[0]
+    _require(packed or len(geometries) <= 224)
     vertices = faces = expanded = 0
-    for geometry in geometries:
+    for index, geometry in enumerate(geometries):
+        if packed:
+            _record(geometry, ("vertices", "triangles", "deflate"))
+            points = _integer(geometry["vertices"], 3, 1800000)
+            triangles = _integer(geometry["triangles"], 1, 2000000)
+            vertices += points
+            faces += triangles
+            _require(vertices <= 1800000 and faces <= 2000000)
+            geometries[index] = _decode_mesh(geometry, points, triangles)
+            continue
         _record(geometry, ("positions", "normals", "indices"))
         positions = _list(geometry["positions"], 9, 900000)
         indices = _list(geometry["indices"], 3, 1200000)
@@ -93,7 +133,10 @@ def validate(data, target_frame):
         _require(all(type(i) is int and 0 <= i < count for i in indices))
 
     for obj in _list(data["objects"], 1, 512):
-        _record(obj, ("actor", "geometry", "matrix", "color", "finish"))
+        fields = ("actor", "geometry", "matrix", "color", "finish")
+        if packed and type(obj) is dict and obj.get("doubleSided") is True:
+            fields += ("doubleSided",)
+        _record(obj, fields)
         _integer(obj["actor"], 0, len(actors) - 1)
         index = _integer(obj["geometry"], 0, len(geometries) - 1)
         _matrix(obj["matrix"], local=True)
@@ -204,7 +247,7 @@ def _panelling(tree, coords, color, shader):
     tree.links.new(bump.outputs["Normal"], shader["Normal"])
 
 
-def _material(finish, color):
+def _material(finish, color, front_only):
     mat = bpy.data.materials.new("Cinema " + finish)
     mat.use_nodes = True
     shader = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
@@ -238,6 +281,23 @@ def _material(finish, color):
         tree.links.new(coord.outputs["Object"], noise.inputs["Vector"])
         tree.links.new(noise.outputs["Fac"], value.inputs["Value"])
         tree.links.new(value.outputs[0], inputs["Roughness"])
+    if front_only:
+        # Match Three.FrontSide for the camera, even when its near plane cuts
+        # through a closed mesh. Keep shadow and reflection rays physical.
+        tree = mat.node_tree
+        link = tree.links.new
+        back = tree.nodes.new("ShaderNodeNewGeometry").outputs["Backfacing"]
+        camera = tree.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"]
+        mask = tree.nodes.new("ShaderNodeMath")
+        mask.operation = "MULTIPLY"
+        link(camera, mask.inputs[0])
+        link(back, mask.inputs[1])
+        mix = tree.nodes.new("ShaderNodeMixShader")
+        link(mask.outputs[0], mix.inputs[0])
+        link(shader.outputs[0], mix.inputs[1])
+        link(tree.nodes.new("ShaderNodeBsdfTransparent").outputs[0], mix.inputs[2])
+        output = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL")
+        link(mix.outputs[0], output.inputs["Surface"])
     return mat
 
 
@@ -248,7 +308,18 @@ def _triples(values):
 
 def _mesh(geometry):
     mesh = bpy.data.meshes.new("Cinema geometry")
-    mesh.from_pydata(_triples(geometry["positions"]), [], _triples(geometry["indices"]))
+    if type(geometry["positions"]) is list:
+        mesh.from_pydata(_triples(geometry["positions"]), [], _triples(geometry["indices"]))
+    else:
+        import numpy as np
+        coordinates, indices = geometry["positions"], geometry["indices"]
+        mesh.vertices.add(len(coordinates) // 3)
+        mesh.vertices.foreach_set("co", coordinates)
+        mesh.loops.add(len(indices))
+        mesh.loops.foreach_set("vertex_index", indices)
+        mesh.polygons.add(len(indices) // 3)
+        mesh.polygons.foreach_set("loop_start", np.arange(0, len(indices), 3, dtype=np.int32))
+        mesh.update(calc_edges=True)
     mesh.validate()
     mesh.update()
     mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
@@ -310,7 +381,8 @@ def _subjects(scene, data):
         obj = link("Cinema part", mesh)
         obj.parent = actors[item["actor"]]
         obj.matrix_basis = _matrix4(item["matrix"])
-        key = (item["finish"], tuple(item["color"]))
+        front_only = type(data["geometries"][0]["positions"]) is not list and not item.get("doubleSided")
+        key = (item["finish"], tuple(item["color"]), front_only)
         if key not in materials:
             materials[key] = _material(*key)
         if not mesh.materials:
@@ -368,9 +440,55 @@ def _composite(scene, wide):
     link(image, final.inputs["Image"])
 
 
+def _has_stage_floor(data):
+    """Recognize a static set slab covering both guide rails in a library shot."""
+    if data["environment"]["landscape"] != "snow" or type(data["geometries"][0]["positions"]) is list:
+        return False
+    import numpy as np
+    for item in data["objects"]:
+        poses = data["actors"][item["actor"]]
+        points = data["geometries"][item["geometry"]]["positions"]
+        if len(points) > 3 * 1024 or any(p != poses[0] for p in poses[1:]):
+            continue
+        transform = np.asarray(_matrix4(poses[0]) @ _matrix4(item["matrix"]))
+        world = points.reshape(-1, 3) @ transform[:3, :3].T + transform[:3, 3]
+        low, high = world.min(axis=0), world.max(axis=0)
+        if (low[0] < -3 and high[0] > 3 and low[2] <= 0 <= high[2] and high[2] - low[2] >= 8
+                and 0.01 < high[1] - low[1] < 0.8 and -0.03 <= high[1] <= 0.16):
+            return True
+    return False
+
+
+def _light_stage(scene, data):
+    """Use the authored ground and two broad practical lights inside a roofed set."""
+    from mathutils import Vector
+    for name in ("Snowdrifts", "Ballast", "Rail ties", "Guide rails"):
+        obj = scene.objects.get(name)
+        if obj is not None:
+            obj.hide_render = True
+    strength = {"night": 0.28, "dawn": 0.64, "dusk": 0.82}.get(data["environment"]["sky"], 1.0)
+    for name, position, color, power, size in (
+        ("Set softbox", (3.8, -2.7, 4.8), (0.82, 0.91, 1.0), 1100, (6.8, 3.7)),
+        ("Set rim", (-3.9, 2.3, 4.1), (1.0, 0.83, 0.64), 900, (4.8, 2.0)),
+    ):
+        light = bpy.data.lights.new(name, "AREA")
+        light.energy, light.color = power * strength, color
+        light.shape = "RECTANGLE"
+        light.size, light.size_y = size
+        panel = bpy.data.objects.new(name, light)
+        scene.collection.objects.link(panel)
+        panel.rotation_euler = (Vector((0, 0, 1.0)) - Vector(position)).to_track_quat("-Z", "Y").to_euler()
+        # Travel with the subject on the ground plane, never inherit wheel rotation.
+        for frame, pose in enumerate(data["actors"][0]):
+            panel.location = (position[0] + pose[12], position[1] - pose[14], position[2])
+            panel.keyframe_insert(data_path="location", frame=frame)
+
+
 def build(scene, data, target_frame, build_environment):
     _configure(scene, data)
     _subjects(scene, data)
     build_environment(scene, data)
+    if _has_stage_floor(data):
+        _light_stage(scene, data)
     _composite(scene, data["aspectRatio"] == "2.39:1")
     scene.frame_set(target_frame if target_frame is not None else 0)

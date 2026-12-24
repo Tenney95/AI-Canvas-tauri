@@ -39,6 +39,7 @@ const MESSAGES = {
   DIRECTOR_UNAVAILABLE: 'Blender 运行时不可用，请检查桌面运行环境和安装状态',
   DIRECTOR_RUNTIME_REQUIRED: '请先将该导演台切换为 Blender 运行时',
   DIRECTOR_INVALID_INPUT: '导演台操作参数无效',
+  DIRECTOR_CINEMA_EXISTS: '该节点已有电影工程，请新建导演节点写入镜头',
   DIRECTOR_INVALID_FRAME: '目标帧必须位于导演场景的时间线范围内',
   DIRECTOR_SAVED_SCENE_REQUIRED: '尚无已保存的 Blender 工程，请先打开编辑器并保存返回',
   DIRECTOR_DESKTOP_UPDATE_REQUIRED: '保存 Blender 工程模式需要更新并重启桌面软件；当前仍可使用原有导演场景模式',
@@ -453,9 +454,9 @@ export function setDirectorNodeRuntime(nodeId: string, runtimeKind: unknown, own
   requireProject(owner, baseRevision);
   const node = requireNode(nodeId, owner);
   const runtime = resolveDirectorRuntime(runtimeKind);
-  // The cinema editor belongs to the main window. Keep the existing MCP contract closed.
-  if (!runtime.supported || (runtimeKind !== 'blender' && runtimeKind !== 'lightweight-web'
-    && runtimeKind !== 'ai-threejs' && !(runtimeKind === 'ai-cinema' && owner.source === 'ui'))) {
+  // An explicit selection must not silently resolve a blank value to the legacy default.
+  if (!runtime.supported || runtime.kind !== runtimeKind
+    || (runtime.kind === 'ai-cinema' && owner.source === 'mcp' && baseRevision === undefined)) {
     throw new DirectorOperationError('DIRECTOR_INVALID_INPUT');
   }
   if (getActiveDirectorNodeOperation(nodeId)) throw new DirectorOperationError('DIRECTOR_BUSY');
@@ -466,7 +467,7 @@ export function setDirectorNodeRuntime(nodeId: string, runtimeKind: unknown, own
   state.incrementRevision();
 }
 
-export async function getDirectorNodeState(nodeId: string, owner: DirectorOperationOwner): Promise<DirectorNodeState> {
+export async function getDirectorNodeState(nodeId: string, owner: DirectorOperationOwner): Promise<DirectorNodeState & { hasCinemaScene?: boolean }> {
   const initialNode = requireNode(nodeId, owner);
   const availability = await getDirectorRuntimeAvailability(initialNode.data.directorRuntimeKind);
   const node = requireNode(nodeId, owner);
@@ -483,6 +484,7 @@ export async function getDirectorNodeState(nodeId: string, owner: DirectorOperat
     nodeId, projectId: owner.projectId, instanceId: instanceId(nodeId, node.data),
     runtimeKind: runtime.supported ? runtime.kind : null, availability: availability.state,
     scene: scene && sceneIdentity(scene), manifestRevision: manifest?.manifestRevision,
+    ...(runtime.supported && runtime.kind === 'ai-cinema' && { hasCinemaScene: node.data.directorCinemaScene !== undefined }),
     activeOperation: visibleOperation, captureCount: collectDirectorImageUrls(node.data).length,
     hasVideo: typeof node.data.videoUrl === 'string' && !!node.data.videoUrl,
     renderContract: manifest && availability.state !== 'unavailable' && availability.supportsSavedScene === true

@@ -60,6 +60,7 @@ const STRUCTURAL_NODE_DATA_KEYS = [
   'directorRuntimeKind',
   'directorPrevisScene',
   'directorCinemaScene',
+  'webPreview',
   'directorCinemaPrompt',
   'directorCinemaModel',
   'directorCinemaProvider',

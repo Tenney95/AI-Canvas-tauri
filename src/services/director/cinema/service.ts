@@ -2,12 +2,12 @@
 import { useAppStore } from '../../../store/useAppStore';
 import type { CinemaReference, CinemaScene } from '../../../types/directorCinema';
 import { saveShotOutput, shotFiles, withDirectorShot, type ShotContext } from '../directorShotService';
-import { CINEMA_MAX_BYTES, normalizeCinemaScene, readCinemaJson } from './schema';
+import { CINEMA_MAX_BYTES, normalizeStoredCinemaScene, readCinemaJson } from './schema';
 
 const files = shotFiles('ai-cinema', CINEMA_MAX_BYTES);
 
 export async function loadCinemaScene(projectId: string, reference: CinemaReference): Promise<CinemaScene> {
-  return normalizeCinemaScene(readCinemaJson(await files.read(projectId, reference)));
+  return normalizeStoredCinemaScene(readCinemaJson(await files.read(projectId, reference)));
 }
 
 export function assertCinemaRevision(context: ShotContext, expected: CinemaReference | undefined) {
@@ -27,7 +27,7 @@ export interface CinemaCommit {
 }
 
 export async function commitCinemaScene(context: ShotContext, input: CinemaScene, source?: CinemaCommit) {
-  const scene = normalizeCinemaScene(input);
+  const scene = normalizeStoredCinemaScene(input);
   context.assertFresh();
   source?.assertCurrent();
   const reference = await files.write(context.projectId, scene);

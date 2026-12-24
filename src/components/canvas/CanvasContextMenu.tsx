@@ -27,7 +27,7 @@ const MENU_SHORTCUTS = {
 };
 
 function nodeShortcutLabel(item: MergedNodeItem): string {
-  if (item.type === 'ai-director') return item.shortcut;
+  if (!item.shortcut || item.type === 'ai-director') return item.shortcut;
   if (item.role === 'source') return `${IS_MAC_OS ? '⌥' : 'Alt'} ${item.shortcut}`;
   return item.shortcut;
 }
@@ -48,6 +48,7 @@ const NODE_ITEMS: MergedNodeItem[] = [
   { label: '音频', type: 'ai-audio', role: 'source', shortcut: '4' },
   { label: 'Markdown', type: 'ai-markdown', role: 'source', shortcut: '5' },
   { label: '分镜表', type: 'ai-shotlist', role: 'source', shortcut: '6' },
+  { label: '网页预览', type: 'web-preview', role: 'source', shortcut: '' },
 ];
 
 /** 菜单项行高估算（含 padding） */

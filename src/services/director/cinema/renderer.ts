@@ -3,7 +3,7 @@ import type { CinemaScene, CinemaTarget } from '../../../types/directorCinema';
 import { buildCinemaActors } from './geometry';
 import { sampleCinemaCamera } from './motion';
 import { createCinemaPost } from './post';
-import { CINEMA_FPS, normalizeCinemaScene } from './schema';
+import { CINEMA_FPS, normalizeStoredCinemaScene } from './schema';
 
 export interface CinemaBounds {
   left: number;
@@ -74,16 +74,19 @@ export function createCinemaRenderer(canvas: HTMLCanvasElement) {
     canvas,
     async cyclesSnapshot(signal: AbortSignal) {
       const token = epoch;
-      const { buildCyclesSnapshot, serializeCyclesSnapshot } = await import('./cyclesSnapshot');
+      const { viewportCyclesSnapshot } = await import('./cyclesSnapshot');
       signal.throwIfAborted();
       ensureActive();
       if (!actors || !data || token !== epoch) throw new DOMException('镜头已切换', 'AbortError');
-      return serializeCyclesSnapshot(buildCyclesSnapshot(data, actors));
+      const json = await viewportCyclesSnapshot(data, actors, signal);
+      signal.throwIfAborted();
+      if (token !== epoch) throw new DOMException('镜头已切换', 'AbortError');
+      return json;
     },
     async load(input: CinemaScene, signal: AbortSignal) {
       ensureActive();
       const token = ++epoch;
-      const scene = normalizeCinemaScene(input);
+      const scene = normalizeStoredCinemaScene(input);
       const next = await buildCinemaActors(scene, signal);
       try {
         if (token !== epoch) throw new DOMException('镜头已切换', 'AbortError');

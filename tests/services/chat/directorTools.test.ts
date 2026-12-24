@@ -15,6 +15,7 @@ import {
 } from '../../../src/services/director/directorNodeOperationService';
 import type { DirectorOperationSnapshot } from '../../../src/types/directorOperation';
 import type { McpToolCallResult } from '../../../src/types/mcp';
+import { cinemaExample } from '../../../src/services/director/cinema/blueprints';
 import { createDefaultPrevisScene } from '../../../src/services/director/directorPrevisSchema';
 import { readVerifiedProjectFile, writeImmutableProjectFile } from '../../../src/services/fs/projectFiles';
 import { generateText } from '../../../src/services/ai/generateText';
@@ -62,14 +63,14 @@ afterEach(() => {
 });
 
 describe('director MCP tools', () => {
-  it('discovers Blender and previs tools without a persisted task and excludes the ordinary assistant', () => {
+  it('discovers Blender, previs and cinema tools without a persisted task and excludes the ordinary assistant', () => {
     const ids = getAvailableAgentTools(context({ taskId: 'mcp-tool-discovery' })).map((tool) => tool.id);
     expect(ids).toEqual(expect.arrayContaining([
       'director_get_state', 'director_set_runtime', 'director_open_blender', 'director_render_frame',
       'director_render_video', 'director_get_operation', 'director_cancel_operation',
-      'director_get_previs_schema', 'director_get_previs_scene', 'director_set_previs_scene',
+      'director_get_previs_schema', 'director_get_previs_scene', 'director_set_previs_scene', 'director_set_cinema_scene',
     ]));
-    expect(ids).toHaveLength(10);
+    expect(ids).toHaveLength(11);
     expect(useAppStore.getState().agentTasks).toHaveLength(0);
     expect(getAvailableAgentTools(context({ conversationId: 'normal-chat' }))).toHaveLength(0);
     expect(getAvailableAgentTools(context({ conversationId: 'mcp-control-wrong-project' }))).toHaveLength(0);
@@ -83,7 +84,7 @@ describe('director MCP tools', () => {
   });
 
   it('preserves Plan, B and C policy behavior for the actual write and media effects', () => {
-    for (const id of ['director_set_runtime', 'director_open_blender', 'director_render_frame', 'director_render_video', 'director_cancel_operation', 'director_set_previs_scene']) {
+    for (const id of ['director_set_runtime', 'director_open_blender', 'director_render_frame', 'director_render_video', 'director_cancel_operation', 'director_set_previs_scene', 'director_set_cinema_scene']) {
       const tool = getAgentTool(id)!;
       expect(evaluateAgentToolPolicy(tool, { nodeId: 'director-1' }, context({ mode: 'plan' })).outcome).toBe('deny');
       expect(evaluateAgentToolPolicy(tool, { nodeId: 'director-1' }, context({ mode: 'collaborative' })).outcome).toBe('require_approval');
@@ -186,6 +187,155 @@ const previsData = () => useAppStore.getState().nodes.find((node) => node.id ===
 const freshContext = () => context({ baseRevision: useAppStore.getState().getCurrentRevision() });
 const writePrevis = (scene = createDefaultPrevisScene(), ctx = freshContext()) =>
   getAgentTool('director_set_previs_scene')!.execute(ctx, { nodeId: previsNodeId, sceneJson: JSON.stringify(scene) });
+
+describe('AI cinema MCP admission', () => {
+  const nodeId = 'director-cinema';
+  const input = (json = JSON.stringify(cinemaExample('rail'))) => ({ nodeId, sceneJson: json });
+  const current = () => useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data;
+  const tool = () => getAgentTool('director_set_cinema_scene')!;
+
+  beforeEach(() => {
+    useAppStore.setState({ nodes: [{ id: nodeId, type: 'ai-director', position: { x: 0, y: 0 },
+      data: { type: 'ai-director', label: '导演台', directorRuntimeKind: 'ai-cinema', directorInstanceId: 'movie-one' } }] });
+  });
+
+  it('requires an explicit current revision for an MCP cinema switch at the service boundary', async () => {
+    const service = await vi.importActual<typeof import('../../../src/services/director/directorNodeOperationService')>(
+      '../../../src/services/director/directorNodeOperationService');
+    const owner = { source: 'mcp', projectId: 'project-a', conversationId: 'mcp-control-project-a', taskId: 'task-a' } as const;
+    service.setDirectorNodeRuntime(nodeId, 'ai-threejs', owner);
+    const revision = useAppStore.getState().getCurrentRevision();
+    expect(() => service.setDirectorNodeRuntime(nodeId, 'ai-cinema', owner)).toThrow('导演台操作参数无效');
+    expect(() => service.setDirectorNodeRuntime(nodeId, 'ai-cinema', owner, revision - 1)).toThrow('画布绑定已变化');
+    expect(useAppStore.getState().getCurrentRevision()).toBe(revision);
+    expect(current()?.directorRuntimeKind).toBe('ai-threejs');
+    service.setDirectorNodeRuntime(nodeId, 'ai-cinema', owner, revision);
+    expect(current()?.directorRuntimeKind).toBe('ai-cinema');
+  });
+
+  it('selects the new runtime through the existing service and only accepts explicit kinds', async () => {
+    const real = await vi.importActual<typeof import('../../../src/services/director/directorNodeOperationService')>(
+      '../../../src/services/director/directorNodeOperationService');
+    vi.mocked(setDirectorNodeRuntime).mockImplementation(real.setDirectorNodeRuntime);
+    vi.mocked(getDirectorNodeState).mockImplementation(real.getDirectorNodeState);
+    const set = getAgentTool('director_set_runtime')!;
+    for (const runtimeKind of ['blender', 'lightweight-web', 'ai-threejs', 'ai-cinema']) {
+      expect(await set.execute(freshContext(), { nodeId, runtimeKind })).toMatchObject({ status: 'success' });
+      expect(current()?.directorRuntimeKind).toBe(runtimeKind);
+    }
+    expect((await set.execute(freshContext(), { nodeId, runtimeKind: 'cinema-script' })).errorCode).toBe('DIRECTOR_INVALID_INPUT');
+    const state = () => getAgentTool('director_get_state')!.execute(freshContext(), { nodeId });
+    expect(JSON.parse((await state()).modelContent).director.hasCinemaScene).toBe(false);
+    expect((await tool().execute(freshContext(), input())).status).toBe('success');
+    const read = await state();
+    expect(JSON.parse(read.modelContent).director.hasCinemaScene).toBe(true);
+    expect(read.modelContent).not.toContain('director/cinema/');
+  });
+
+  it('allows one validated save, preserves sibling references, and never overwrites on retry', async () => {
+    const legacy = { kind: 'project-file' as const, relativePath: 'director/previs/saved.json', sha256: 'd'.repeat(64), bytes: 200 };
+    useAppStore.getState().updateNodeDataTransient(nodeId, { directorPrevisScene: legacy });
+    expect(tool()).toMatchObject({ effect: 'canvas_write' });
+    const result = await tool().execute(freshContext(), input());
+    expect(result.status).toBe('success');
+    const { reference, data } = vi.mocked(writeImmutableProjectFile).mock.calls[0][0];
+    expect(JSON.parse(new TextDecoder().decode(data))).toEqual(cinemaExample('rail'));
+    expect(reference.relativePath).toBe(`director/cinema/${reference.sha256}.json`);
+    expect(JSON.parse(result.modelContent)).toMatchObject({ nodeId, runtimeKind: 'ai-cinema', duration: 12,
+      actorCount: 1, sha256: reference.sha256, bytes: reference.bytes });
+    expect(result.modelContent).not.toMatch(/keyframes|relativePath|雪原列车/);
+    const again = await tool().execute(freshContext(), input(JSON.stringify(cinemaExample())));
+    expect(again).toMatchObject({ status: 'error', errorCode: 'DIRECTOR_CINEMA_EXISTS', retryable: false });
+    expect(writeImmutableProjectFile).toHaveBeenCalledTimes(1);
+    expect(current()?.directorCinemaScene).toEqual({ kind: 'project-file', ...reference });
+    expect(current()?.directorPrevisScene).toEqual(legacy);
+    expect(useAppStore.getState().history).toHaveLength(1);
+    expect(await useAppStore.getState().undo()).toBe(true);
+    expect(current()?.directorCinemaScene).toBeUndefined();
+    expect(await useAppStore.getState().redo()).toBe(true);
+    expect(current()?.directorCinemaScene?.sha256).toBe(reference.sha256);
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('rejects unknown fields, untrusted data, invalid timing, oversized UTF-8 and the wrong runtime locally', async () => {
+    const s = cinemaExample();
+    const actor = s.actors[0];
+    for (const args of [
+      input('{'), input('中'.repeat(175000)), input(JSON.stringify({ ...s, duration: 16 })),
+      input(JSON.stringify({ ...s, camera: { keyframes: [s.camera.keyframes[0], s.camera.keyframes[0]] } })),
+      input(JSON.stringify({ ...s, actors: [{ ...actor, script: 'not-allowed' }] })),
+      input(JSON.stringify({ ...s, actors: [{ ...actor, parts: [{ ...actor.parts[0], uri: 'file:///forbidden' }] }] })),
+      { ...input(), replace: true }, { ...input(), outputPath: 'private' },
+    ]) {
+      expect(await tool().execute(freshContext(), args)).toMatchObject({
+        status: 'error', errorCode: 'DIRECTOR_INVALID_INPUT', retryable: false,
+      });
+    }
+    expect((await tool().execute(freshContext(), { ...input(), nodeId: 'unknown' })).errorCode).toBe('DIRECTOR_NOT_FOUND');
+    useAppStore.getState().updateNodeDataTransient(nodeId, { directorRuntimeKind: 'ai-threejs' });
+    const other = await tool().execute(freshContext(), input());
+    expect(other).toMatchObject({ status: 'error', errorCode: 'DIRECTOR_RUNTIME_REQUIRED' });
+    expect(other.summary).toContain('ai-cinema');
+    expect(writeImmutableProjectFile).not.toHaveBeenCalled();
+    expect(current()?.directorCinemaScene).toBeUndefined();
+  });
+
+  it('requires the current MCP context and redacts storage failures', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    for (const ctx of [context({ conversationId: 'chat' }), context({ projectId: 'foreign' }),
+      context({ baseRevision: 98 }), context({ signal: ac.signal })]) {
+      expect((await tool().execute(ctx, input())).errorCode).toBe(ctx.signal.aborted ? 'DIRECTOR_CANCELLED' : 'DIRECTOR_CONTEXT_CHANGED');
+    }
+    expect(writeImmutableProjectFile).not.toHaveBeenCalled();
+    vi.mocked(writeImmutableProjectFile).mockRejectedValueOnce(new Error('secret-source-path'));
+    const failure = await tool().execute(freshContext(), input());
+    expect(failure).toMatchObject({ status: 'error', errorCode: 'DIRECTOR_OPERATION_FAILED', retryable: false });
+    expect(JSON.stringify(failure)).not.toMatch(/secret-source-path|Blender|雪原列车/);
+    expect(current()?.directorCinemaScene).toBeUndefined();
+  });
+
+  it.each(['project', 'revision', 'instance', 'runtime', 'reference', 'removed', 'cancel'])(
+    'discards a late result after a change to %s', async (change) => {
+      const ac = new AbortController();
+      vi.mocked(writeImmutableProjectFile).mockImplementationOnce(async ({ reference }) => {
+        const state = useAppStore.getState();
+        if (change === 'project') useAppStore.setState({ currentProjectId: 'project-b' });
+        if (change === 'revision') state.incrementRevision();
+        if (change === 'instance') state.updateNodeDataTransient(nodeId, { directorInstanceId: 'movie-two' });
+        if (change === 'runtime') state.updateNodeDataTransient(nodeId, { directorRuntimeKind: 'blender' });
+        if (change === 'reference') state.updateNodeDataTransient(nodeId, {
+          directorCinemaScene: { kind: 'project-file', relativePath: 'director/cinema/local.json', bytes: 1, sha256: 'a'.repeat(64) },
+        });
+        if (change === 'removed') useAppStore.setState({ nodes: [] });
+        if (change === 'cancel') ac.abort();
+        return { ...reference, created: true };
+      });
+      const result = await tool().execute(context({ signal: ac.signal }), input());
+      expect(result).toMatchObject({ status: 'error', retryable: false,
+        errorCode: change === 'cancel' ? 'DIRECTOR_CANCELLED' : 'DIRECTOR_CONTEXT_CHANGED' });
+      expect(current()?.directorCinemaScene?.sha256).toBe(change === 'reference' ? 'a'.repeat(64) : undefined);
+      expect(useAppStore.getState().history).toHaveLength(0);
+    },
+  );
+
+  it('rejects a competing write after the first reference wins', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(writeImmutableProjectFile).mockImplementationOnce(async ({ reference }) => {
+      await gate;
+      return { ...reference, created: true };
+    });
+    const late = tool().execute(freshContext(), input());
+    await vi.waitFor(() => expect(writeImmutableProjectFile).toHaveBeenCalledTimes(1));
+    const first = await tool().execute(freshContext(), input(JSON.stringify(cinemaExample())));
+    release();
+    expect(first.status).toBe('success');
+    expect((await late).errorCode).toBe('DIRECTOR_CONTEXT_CHANGED');
+    expect(current()?.directorCinemaScene?.sha256).toBe(JSON.parse(first.modelContent).sha256);
+    expect(useAppStore.getState().history).toHaveLength(1);
+  });
+});
 
 describe('Three.js previs MCP tools', () => {
   beforeEach(() => {

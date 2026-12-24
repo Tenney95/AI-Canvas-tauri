@@ -32,6 +32,7 @@ const minimapNodeColor = (node: RFNode) => {
     case 'source-video': return 'color-mix(in srgb, var(--node-video-light) 50%, transparent)';
     case 'ai-audio':
     case 'source-audio': return 'color-mix(in srgb, var(--node-audio-light) 50%, transparent)';
+    case 'web-preview':
     case 'ai-animation': return 'color-mix(in srgb, var(--brand) 50%, transparent)';
     case 'ai-panorama': return 'color-mix(in srgb, var(--node-panorama) 50%, transparent)';
     case 'ai-markdown': return 'color-mix(in srgb, var(--node-markdown-light) 50%, transparent)';
@@ -55,6 +56,7 @@ const STATS_ORDER = [
   'ai-storyboard',
   'ai-shotlist',
   'ai-director',
+  'web-preview',
   'plugin-node',
   'source-text',
   'source-image',
@@ -89,6 +91,7 @@ const DOT_CLASS: Record<string, string> = {
   'ai-panorama': 'is-panorama',
   'ai-markdown': 'is-markdown',
   'ai-director': 'is-director',
+  'web-preview': 'is-animation',
   'ai-shotlist': 'is-shotlist',
   'plugin-node': 'is-plugin',
   'canvas-note': 'is-note',

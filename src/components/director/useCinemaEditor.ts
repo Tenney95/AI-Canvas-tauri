@@ -169,13 +169,17 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   }, []);
 
   const apply = useCallback((mode: 'adopt' | 'undo' | 'redo' | 'save') => {
-    if (!history || locked || outdated || !ready) return;
+    if (!history || locked || outdated || !ready || (mode === 'adopt' && preview?.original)) return;
     const { current, past, future } = history;
     const next = mode === 'adopt' ? preview?.scene : mode === 'undo' ? past.at(-1)
       : mode === 'redo' ? future.at(-1) : current.scene;
     if (!next) return;
     void run('正在保存电影工程', async (signal) => {
       const source = mode === 'adopt' ? preview?.source : undefined;
+      if (mode === 'adopt' && next.actors.some((actor) => actor.model)) {
+        await display.snapshot(signal);
+        signal.throwIfAborted();
+      }
       const saved = desktop ? await saveCinemaScene(nodeId, next, current.reference, signal, source) : { scene: next };
       signal.throwIfAborted();
       const adopted = { ...saved, scene: next };
@@ -186,10 +190,17 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
       else setHistory({ ...history, current: adopted });
       if (mode !== 'save') {
         resetSelection();
+        // Keep the replaced actor in view, but never retain a part from its previous geometry.
+        if (mode === 'adopt' && target && preview?.local) {
+          const oldPin = current.scene.actors.find((a) => a.id === target.actorId)?.model;
+          const replacement = next.actors.find((a) => a.id === target.actorId);
+          if (replacement && (replacement.model || oldPin)) setTarget({ actorId: target.actorId });
+        }
         setFrame((n) => Math.min(n, Math.round(next.duration * CINEMA_FPS) - 1));
       }
-    });
-  }, [desktop, history, locked, nodeId, outdated, preview, ready, resetSelection, run]);
+    }, (cause) => cause instanceof Error && ['精渲网格无效', '模型过于复杂，超出精渲上限'].includes(cause.message)
+      ? cause.message : '操作失败，请检查工程、所选模型和项目存储');
+  }, [desktop, display, history, locked, nodeId, outdated, preview, ready, resetSelection, run, target]);
 
   const outputFrame = useCallback(() => {
     if (!current?.reference || !ready || !display || locked || preview) return;
@@ -373,7 +384,8 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   };
   const canRequest = desktop && ready && !locked && !preview && hasCinemaModel(model, provider);
   const canGenerate = canRequest && !!description.trim() && description.length <= 12000;
-  const canRedesign = canRequest && !!target && !!instruction.trim() && instruction.length <= 2000;
+  const pinnedMesh = !!target && scene?.actors.find((a) => a.id === target.actorId)?.model?.kind === 'glb';
+  const canRedesign = canRequest && !!target && !pinnedMesh && !!instruction.trim() && instruction.length <= 2000;
   const generate = (local: boolean) => {
     if (!current || !(local ? canRedesign : canGenerate)) return;
     const edit = local && target ? { scene: current.scene, target } : undefined;
@@ -407,7 +419,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   };
 
   return {
-    nodeId, data, current, desktop, scene, display, setDisplay, preview, target, frame, count, playing, ready,
+    nodeId, data, current, desktop, run, pinnedMesh, scene, display, setDisplay, preview, target, frame, count, playing, ready,
     busy, locked, dirty, outdated, error, setError, instruction, setInstruction, select, resetSelection,
     needsBlender: error === '未检测到唯一安装，请选择 Blender 应用' || error === 'Cycles 精渲失败，请检查 Blender、显存和项目存储',
     cycles, changeRenderer, tryFrame, chooseBlender, dismissTrial: () => setTrial(undefined),

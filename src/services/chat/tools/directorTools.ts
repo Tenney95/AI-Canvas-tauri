@@ -1,4 +1,4 @@
-/** 外部助手可写入 Three.js 预演数据或分别调用 Blender MCP；此域不执行外部代码。 */
+/** MCP 导演工具只接收受控镜头数据或固定 Blender 操作，不执行外部代码。 */
 import { useAppStore } from '../../../store/useAppStore';
 import type { DirectorOperationOwner, DirectorSceneSource } from '../../../types/directorOperation';
 import type { DirectorRuntimeKind } from '../../../types/directorScene';
@@ -10,6 +10,8 @@ import {
   setDirectorNodeRuntime,
   startDirectorNodeOperation,
 } from '../../director/directorNodeOperationService';
+import { CINEMA_MAX_BYTES, normalizeCinemaScene, readCinemaJson } from '../../director/cinema/schema';
+import { saveCinemaScene } from '../../director/cinema/service';
 import { parseDirectorPrevisJson, PREVIS_MAX_BYTES } from '../../director/directorPrevisSchema';
 import {
   buildPrevisGenerationPrompt, loadDirectorPrevisScene, saveDirectorPrevisScene,
@@ -40,10 +42,10 @@ const previsErrors: Partial<Record<DirectorOperationError['code'], string>> = {
   DIRECTOR_OPERATION_FAILED: '镜头预演读写失败，请检查桌面项目存储；上一场景保留',
 };
 
-function requirePrevisNode(nodeId: string) {
+function requireShotNode(nodeId: string, runtime: 'ai-threejs' | 'ai-cinema') {
   const node = useAppStore.getState().nodes.find((item) => item.id === nodeId && item.type === 'ai-director');
   if (!node) throw new DirectorOperationError('DIRECTOR_NOT_FOUND');
-  if (node.data.directorRuntimeKind !== 'ai-threejs') throw new DirectorOperationError('DIRECTOR_RUNTIME_REQUIRED');
+  if (node.data.directorRuntimeKind !== runtime) throw new DirectorOperationError('DIRECTOR_RUNTIME_REQUIRED');
   return node;
 }
 
@@ -104,9 +106,9 @@ export function registerDirectorAgentTools(): Array<() => void> {
       id: 'director_set_runtime', title: '选择导演运行时', effect: 'canvas_write',
       inputSchema: {
         ...nodeSchema, required: ['nodeId', 'runtimeKind'],
-        properties: { nodeId: idSchema, runtimeKind: { type: 'string', enum: ['lightweight-web', 'blender', 'ai-threejs'] } },
+        properties: { nodeId: idSchema, runtimeKind: { type: 'string', enum: ['lightweight-web', 'blender', 'ai-threejs', 'ai-cinema'] } },
       },
-      description: '为导演节点选择轻量导演台（lightweight-web）、Blender（blender）或 Three.js 镜头预演（ai-threejs）；已有任务时拒绝切换。只更新画布选择，不安装或启动程序。',
+      description: '为导演节点选择轻量导演台（lightweight-web）、Blender（blender）、Three.js 镜头预演（ai-threejs）或 AI 电影动画（ai-cinema）。已有任务时拒绝切换。只更新画布选择，不安装或启动程序。',
       execute: async (context, input) => {
         setDirectorNodeRuntime(input.nodeId, input.runtimeKind, owner(context), context.baseRevision);
         return success('已选择导演运行时', { nodeId: input.nodeId, runtimeKind: input.runtimeKind });
@@ -131,12 +133,12 @@ export function registerDirectorAgentTools(): Array<() => void> {
       id: 'director_get_previs_scene', title: '读取 Three.js 镜头预演场景', effect: 'read', inputSchema: nodeSchema,
       description: '读取 ai-threejs 导演节点已保存的完整场景 JSON，供大模型调整电影运镜、空间简模、人物走位与摄影机关键帧。未保存返回 scene=null；不会把默认示例当作已保存场景，不返回文件路径。',
       execute: async (context, input) => {
-        const node = requirePrevisNode(input.nodeId);
+        const node = requireShotNode(input.nodeId, 'ai-threejs');
         const scene = node.data.directorPrevisScene
           ? await loadDirectorPrevisScene(context.projectId, node.data.directorPrevisScene) : null;
         if (context.signal.aborted) throw new DirectorOperationError('DIRECTOR_CANCELLED');
         if (useAppStore.getState().currentProjectId !== context.projectId
-          || requirePrevisNode(input.nodeId).data !== node.data) {
+          || requireShotNode(input.nodeId, 'ai-threejs').data !== node.data) {
           throw new DirectorOperationError('DIRECTOR_CONTEXT_CHANGED');
         }
         const result = success(scene ? '已读取镜头预演场景' : '导演台尚未保存镜头预演', {
@@ -158,7 +160,7 @@ export function registerDirectorAgentTools(): Array<() => void> {
       description: '把 MCP 大模型直接生成的 threejs / Three.js 镜头预演放入指定 ai-director 节点。先读取 director_get_previs_schema，再以 director_set_runtime 选择 ai-threejs。支持空间简模、人物走位、position/target/焦距/横滚关键帧，片长 1–60 秒。校验后保存到项目，支持撤销和重开；不执行任意代码，不调用付费模型，不自动生成图片或视频。写入失败不自动重试。',
       summarizeInput: () => '写入已校验的镜头预演场景；原始 JSON 不进入审计摘要',
       execute: async (context, input) => {
-        requirePrevisNode(input.nodeId);
+        requireShotNode(input.nodeId, 'ai-threejs');
         let scene;
         try { scene = parseDirectorPrevisJson(input.sceneJson); }
         catch { throw new DirectorOperationError('DIRECTOR_INVALID_INPUT'); }
@@ -170,6 +172,37 @@ export function registerDirectorAgentTools(): Array<() => void> {
         });
       },
     }, previsErrors),
+    register<NodeInput & { sceneJson: string }>({
+      id: 'director_set_cinema_scene', title: '写入 AI 电影动画镜头', effect: 'canvas_write',
+      inputSchema: {
+        ...nodeSchema, required: ['nodeId', 'sceneJson'],
+        properties: { nodeId: idSchema, sceneJson: {
+          type: 'string', minLength: 1, maxLength: CINEMA_MAX_BYTES,
+          description: '完整 CinemaScene v1 JSON 字符串，UTF-8 最多 512 KiB。包含 schemaVersion、title、duration、aspectRatio、environment、score、camera 和 actors。',
+        } },
+      },
+      description: '在空白 ai-director 节点首次保存一个 5–15 秒的可编辑电影镜头。先用 director_set_runtime 选择 ai-cinema。只接受受控几何与运动数据，不接受外部代码、路径或素材，不调用模型或渲染。已有电影工程请另建节点，失败后先核对 director_get_state 的 hasCinemaScene。',
+      summarizeInput: () => '首次写入 AI 电影动画镜头',
+      execute: async (context, input) => {
+        const node = requireShotNode(input.nodeId, 'ai-cinema');
+        if (node.data.directorCinemaScene !== undefined) throw new DirectorOperationError('DIRECTOR_CINEMA_EXISTS');
+        let scene;
+        try { scene = normalizeCinemaScene(readCinemaJson(input.sceneJson)); }
+        catch { throw new DirectorOperationError('DIRECTOR_INVALID_INPUT'); }
+        const { reference } = await saveCinemaScene(input.nodeId, scene, undefined, context.signal);
+        return success('电影镜头已保存，可在导演台打开 AI 电影动画', {
+          nodeId: input.nodeId, runtimeKind: 'ai-cinema', duration: scene.duration, aspectRatio: scene.aspectRatio,
+          actorCount: scene.actors.length, cameraKeyframeCount: scene.camera.keyframes.length,
+          sha256: reference.sha256, bytes: reference.bytes,
+        });
+      },
+    }, {
+      DIRECTOR_CONTEXT_CHANGED: '画布或电影工程已变化，请重新读取导演台',
+      DIRECTOR_RUNTIME_REQUIRED: '请先用 director_set_runtime 选择 ai-cinema',
+      DIRECTOR_INVALID_INPUT: '电影镜头数据无效，请检查 CinemaScene v1 格式、时长和数据大小',
+      DIRECTOR_CANCELLED: '已取消写入电影镜头',
+      DIRECTOR_OPERATION_FAILED: '电影镜头写入失败，请检查项目存储',
+    }),
     ...([
       { id: 'director_open_blender', operation: 'open-editor', title: '打开 Blender 导演台', effect: 'file_write',
         description: '启动受管 Blender 编辑会话并返回 operationId，然后可用独立的 Blender MCP 搭建场景和动画。get_state 返回 supportsSavedScene=true 且已有成果时，默认保留保存工程的时间线、FPS、相机和当前帧；旧后端继续原有导演镜头表模式，明确请求 saved-blender 时返回升级要求。sceneSource=director-scene 明确重用导演镜头表。使用 Blender driver_namespace 中 ai_canvas_director_editor_session_v1 的 jobId、sceneId、sceneRevision、sceneSha256 核对当前任务，只读取这些身份字段。保存返回调用已有 ai_canvas.save_and_return，再查询完成状态；无安装时返回 setup-required。' },

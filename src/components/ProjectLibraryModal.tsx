@@ -7,6 +7,7 @@ import { Icon } from '@iconify/react';
 import { motion } from 'framer-motion';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
+import { flushPendingAutoSave } from '../hooks/useAutoSave';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../services/chat/assistantScope';
 import { listTopLevelProjects, resolveProjectCardTargetId, seriesOwnerId } from '../store/store.utils';
 import type { NativeProjectViewItem } from '../store/nativeProjectView';
@@ -552,6 +553,16 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     if (exportingId || isImporting) return;
     setExportingId(project.id);
     try {
+      // 先结清本次点击前的自动保存，避免合并计时器在归档取样后再次推进版本。
+      if (currentProjectId && activeProjectId === project.id && projectLoadStatus === 'ready') {
+        const saved = await flushPendingAutoSave(currentProjectId);
+        const latest = useAppStore.getState();
+        if (!saved || latest.currentProjectId !== currentProjectId || latest.projectLoadStatus !== 'ready'
+          || seriesOwnerId(latest.projects, currentProjectId) !== project.id) {
+          latest.showToast(t('项目保存失败，已取消导出'), 'error');
+          return;
+        }
+      }
       await exportProject(project.id);
     } finally {
       setExportingId(null);

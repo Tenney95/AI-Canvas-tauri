@@ -46,7 +46,7 @@ const CINEMA_ENVIRONMENT_BYTES: &[u8] =
 
 const SCHEMA_VERSION: u32 = 1;
 const PACKAGE_ID: &str = "ai-canvas-blender-runtime";
-const PACKAGE_VERSION: &str = "1.7.1";
+const PACKAGE_VERSION: &str = "1.8.0";
 const TEMPLATE_ID: &str = "ai_canvas_director";
 const TEMPLATE_VERSION: u32 = 1;
 const JOB_PROTOCOL: &str = "ai-canvas-blender-job-v1";
@@ -107,7 +107,7 @@ const CHARACTER_LICENSE_SHA256: &str =
     "c232257c8a2545520aa120cda96acb23d00a355d2e3339cba20b7ebf56f28a09";
 const JOB_SCRIPT_SHA256: &str = "c1a83d3190fc79f1763120170a2813d4521e329bfea1abdd7677f8b70e848f78";
 const CINEMA_CYCLES_SHA256: &str =
-    "91c9a113246785ec68a249d96db954b2cc07d6cb384fbf649f27ff3457f6f896";
+    "44caabde75256dd1b9da1eeaf30273ae3d97719f6b78892708579441b8959e22";
 const CINEMA_ENVIRONMENT_SHA256: &str =
     "18cc0d7e833503c75edf97b81f62ce279bad1431059fff7b3e69bf6f713d4725";
 
@@ -119,7 +119,7 @@ const CHARACTER_FEMALE_BLEND_SIZE: u64 = 560_000;
 const CHARACTER_MALE_BLEND_SIZE: u64 = 543_063;
 const CHARACTER_LICENSE_SIZE: u64 = 782;
 const JOB_SCRIPT_SIZE: u64 = 51_571;
-const CINEMA_CYCLES_SIZE: u64 = 15_114;
+const CINEMA_CYCLES_SIZE: u64 = 21_013;
 const CINEMA_ENVIRONMENT_SIZE: u64 = 19_479;
 
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);

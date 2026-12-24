@@ -1,4 +1,5 @@
 /** A movie and a redesign have different write permissions. Neither can supply executable content. */
+import { cinemaBinding } from '../../../types/cinemaLibrary';
 import type {
   CinemaActor, CinemaGeometry, CinemaPart, CinemaPiece, CinemaScene, CinemaTarget, Point, Vec3,
 } from '../../../types/directorCinema';
@@ -157,7 +158,16 @@ export function cinemaMotion(value: unknown, duration: number) {
 
 export { vec as cinemaVector };
 
+/** AI/MCP responses may never attach a project model by guessing its identity. */
 export function normalizeCinemaScene(input: unknown): CinemaScene {
+  return parseScene(input, false);
+}
+
+export function normalizeStoredCinemaScene(input: unknown): CinemaScene {
+  return parseScene(input, true);
+}
+
+function parseScene(input: unknown, stored: boolean): CinemaScene {
   const raw = object(input, ['schemaVersion', 'title', 'duration', 'aspectRatio', 'environment', 'score', 'camera', 'actors'], '镜头');
   if (raw.schemaVersion !== 1) invalid('版本');
   const duration = scalar(raw.duration, 5, 15, '片长（5–15 秒）');
@@ -175,7 +185,7 @@ export function normalizeCinemaScene(input: unknown): CinemaScene {
   let instances = 0, pieces = 0;
   const profiles = new Set<string>();
   const actors = distinct(list(raw.actors, 1, 8, '对象数').map((v): CinemaActor => {
-    const item = object(v, ['id', 'name', 'scale', 'keyframes', 'parts'], '对象');
+    const item = object(v, ['id', 'name', 'scale', 'keyframes', 'parts', ...(stored ? ['model'] : [])], '对象');
     const parts = cinemaParts(item.parts);
     for (const part of parts) for (const p of part.pieces) {
       instances += (p.mirror ? 2 : 1) * (p.repeat?.count ?? 1);
@@ -185,6 +195,7 @@ export function normalizeCinemaScene(input: unknown): CinemaScene {
     return {
       id: identifier(item.id), name: label(item.name), scale: scalar(item.scale, 0.05, 12, '比例'), parts,
       keyframes: cinemaMotion(item.keyframes, duration),
+      ...(item.model !== undefined && { model: cinemaBinding(item.model) }),
     };
   }));
   const result: CinemaScene = {
@@ -244,7 +255,11 @@ export function replaceCinemaTarget(scene: CinemaScene, target: CinemaTarget, in
     : cinemaParts(patch.parts);
   if (JSON.stringify(parts) === JSON.stringify(actor.parts)) invalid('造型没有变化');
   if (designRadius(parts, part?.id) > 1 + 2.5 * designRadius(actor.parts, part?.id)) invalid('造型超出选区范围');
-  const updated = { ...scene, actors: scene.actors.map((a) => a === actor ? { ...a, parts } : a) };
-  normalizeCinemaScene(updated);
+  if (actor.model?.kind === 'glb') invalid('请先在三维资产库解除模型绑定');
+  const changed = { ...actor, parts };
+  // Editing a saved procedural shape forks it locally. The library revision remains immutable.
+  delete changed.model;
+  const updated = { ...scene, actors: scene.actors.map((a) => a === actor ? changed : a) };
+  normalizeStoredCinemaScene(updated);
   return updated;
 }

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-web-preview-session"
+description = "Mount or release a bounded, read-only offline site in memory."
+commands.allow = ["web_preview_session"]

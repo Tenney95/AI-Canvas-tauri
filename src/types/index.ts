@@ -5,6 +5,7 @@ import type { AudioOutputFormat, AudioSpeechSettings, AudioTtsVoice, ModelExecut
 import type { AudioGenerationPurpose } from './media';
 import type { ImageAnnotationLayer } from '@tenney95/xiaoluo-image-editor';
 import type { CanvasNoteData } from './canvasNote';
+import type { WebPreview } from './webPreview';
 import type { CinemaReference } from './directorCinema';
 import type { DirectorPrevisReference } from './directorPrevis';
 import type { CinematographySettings } from './cinematography';
@@ -125,6 +126,7 @@ export type NodeType =
   | 'ai-storyboard'
   | 'ai-shotlist'
   | 'ai-director'
+  | 'web-preview'
   | 'ai-app'
   | 'source-image'
   | 'source-video'
@@ -372,6 +374,7 @@ export interface BaseNodeData {
   directorCaptureRelativePaths?: string[]; // 可迁移的项目内截图身份；加载时投影本机路径和 URL
   directorScene?: DirectorSceneReference; // 结构化 Director Scene 的不可变项目文件引用
   directorCinemaScene?: CinemaReference; // 独立电影工程，保存相机、运动轨迹与可编辑造型
+  webPreview?: WebPreview;
   directorCinemaPrompt?: string;
   directorCinemaModel?: string;
   directorCinemaProvider?: string;
@@ -1145,6 +1148,7 @@ export const NODE_TYPE_CONFIG: Record<string, NodeTypeVisualConfig> = {
   'ai-markdown': { icon: 'mdi:language-markdown-outline', color: 'text-purple-400',  bg: 'bg-purple-500/15',  label: 'Markdown' },
   'ai-storyboard': { icon: 'mdi:grid',                    color: 'text-pink-400',    bg: 'bg-pink-500/15',    label: '宫格分镜' },
   'ai-shotlist':   { icon: 'mdi:table-large',             color: 'text-amber-400',   bg: 'bg-amber-500/15',   label: '分镜表' },
+  'web-preview':   { icon: 'mdi:web',                     color: 'text-sky-400',     bg: 'bg-sky-500/15',     label: '网页预览' },
   'ai-director':   { icon: 'mdi:video-3d',                color: 'text-violet-400',  bg: 'bg-violet-500/15',  label: '3D 导演台' },
   'plugin-node':   { icon: 'mdi:puzzle-outline',          color: 'text-indigo-400',  bg: 'bg-indigo-500/15',  label: '插件节点' },
   'canvas-note':   { icon: 'mdi:draw',                    color: 'text-sky-400',     bg: 'bg-sky-500/15',     label: '画布笔记' },

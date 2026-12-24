@@ -371,6 +371,8 @@ const canvas = {
   "新增 {count} 条连线": "Added {count} connections",
   "删除 {count} 条连线": "Deleted {count} connections",
   "编辑 {target}": "Edited {target}",
+  "网页预览": "Web preview",
+  "离线目录 · HTTPS 网站": "Offline folder · HTTPS site",
 };
 
 export default canvas;

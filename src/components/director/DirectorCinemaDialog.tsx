@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { Icon } from '@iconify/react';
 import { useT } from '../../i18n';
@@ -18,6 +18,7 @@ import { useCinemaEditor, type CinemaDialogProps, type CinemaEditor } from './us
 import DirectorCinemaViewport from './DirectorCinemaViewport';
 import './directorCinema.css';
 
+const CinemaLibraryPanel = lazy(() => import('./CinemaLibraryPanel'));
 const MetalFx = lazy(() => import('../nodes/shared/PolishMetalFx'));
 
 function CinemaModelSelector({ editor, pill = false }: { editor: CinemaEditor; pill?: boolean }) {
@@ -99,9 +100,10 @@ function Objects({ editor, scene }: { editor: CinemaEditor; scene: CinemaScene }
               <Icon icon="lucide:box" width={17} />
               <span className="truncate">{t(actor.name)}</span>
               <span className="cinema-spacer" />
-              <small>{t('整体')}</small>
+              {actor.model && <Icon icon="lucide:pin" width={13} />}
+              <small>{actor.model?.kind === 'glb' ? 'GLB' : t('整体')}</small>
             </button>
-            {actor.parts.map((part) => (
+            {actor.model?.kind !== 'glb' && actor.parts.map((part) => (
               <button key={part.id} type="button" data-actor={actor.id} data-part={part.id} disabled={disabled}
                 className="cinema-object is-part" aria-pressed={target?.actorId === actor.id && target.partId === part.id}
                 onClick={() => editor.select({ actorId: actor.id, partId: part.id }, true)}>
@@ -200,7 +202,9 @@ function Backend({ editor }: { editor: CinemaEditor }) {
   const t = useT();
   const backend = editor.display?.backend;
   const status = editor.trial ? t('Cycles 精渲 · 第 {n} 帧', { n: editor.frame + 1 })
-    : !editor.ready ? t('正在准备预览') : backend === 'sculta' ? t('Sculta 建模 · Three.js 渲染')
+    : !editor.ready ? t('正在准备预览')
+    : editor.scene?.actors.some((a) => a.model?.kind === 'glb') ? t('项目模型 · Three.js 渲染')
+    : backend === 'sculta' ? t('Sculta 建模 · Three.js 渲染')
     : backend === 'three' ? t('Three.js 本地建模')
       : backend === 'missing' ? t('未安装 Sculta，已使用 Three.js 建模')
         : backend === 'incompatible' ? t('Sculta 版本不匹配，已使用 Three.js 建模')
@@ -211,6 +215,8 @@ function Backend({ editor }: { editor: CinemaEditor }) {
 export default function DirectorCinemaDialog(props: CinemaDialogProps) {
   const t = useT();
   const editor = useCinemaEditor(props);
+  const [library, setLibrary] = useState(false);
+  const count = useAppStore((s) => s.dramaAssets?.cinemaModels?.length ?? 0);
   const { scene, ready, busy, locked, playing, frame, play, seek, preview, canUndo, canRedo, apply, dirty, desktop } = editor;
   const output = ready && desktop && !dirty && !locked && !preview;
 
@@ -239,6 +245,7 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
         if (busy) editor.cancel();
         else if (editor.trial) editor.dismissTrial();
         else if (preview) editor.discard();
+        else if (library) setLibrary(false);
         else if (editor.target) editor.resetSelection();
         else props.onClose();
       }}>
@@ -287,12 +294,27 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
       {scene && !editor.outdated ? <div className="cinema-body">
         <div className="cinema-work">
           <DirectorCinemaViewport editor={editor} scene={scene}>
-            {!playing && !preview && <LocalInstruction editor={editor} />}
+            {!playing && !preview && !library && (editor.pinnedMesh
+              ? <button type="button" className="cinema-note cinema-pin-note ui-btn ui-btn--secondary"
+                  onClick={() => setLibrary(true)}><Icon icon="lucide:boxes" width={16} />{t('在三维资产库中换型')}</button>
+              : <LocalInstruction editor={editor} />)}
           </DirectorCinemaViewport>
           <aside className="cinema-side">
-            <CinemaPrompt editor={editor} />
-            <Objects editor={editor} scene={scene} />
-            <Examples editor={editor} />
+            {desktop && <div role="group" aria-label={t('电影编辑工具')} className="cinema-side-tabs ui-segmented ui-segmented--sm">
+              <button type="button" className={`ui-segmented__item${library ? '' : ' is-active'}`}
+                aria-pressed={!library} disabled={locked} onClick={() => setLibrary(false)}>{t('镜头编辑')}</button>
+              <button type="button" className={`ui-segmented__item${library ? ' is-active' : ''}`}
+                aria-label={t('三维资产')} aria-pressed={library} disabled={locked} onClick={() => setLibrary(true)}>
+                <Icon icon="lucide:boxes" width={15} />{t('三维资产')}{count > 0 && <small aria-hidden="true">{count}</small>}
+              </button>
+            </div>}
+            {desktop && library ? <Suspense fallback={<span className="ui-spinner" />}>
+              <CinemaLibraryPanel key={editor.target?.actorId ?? scene.actors[0].id} editor={editor} scene={scene} />
+            </Suspense> : <>
+              <CinemaPrompt editor={editor} />
+              <Objects editor={editor} scene={scene} />
+              <Examples editor={editor} />
+            </>}
           </aside>
         </div>
         <footer className="cinema-row cinema-status">

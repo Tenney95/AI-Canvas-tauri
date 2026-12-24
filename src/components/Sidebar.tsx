@@ -105,6 +105,12 @@ const generationItems: {
 
 const resourceItems = [
   {
+    key: 'web-preview',
+    label: '网页预览',
+    sub: '离线目录 · HTTPS 网站',
+    icon: <Icon icon={NODE_TYPE_CONFIG['web-preview'].icon} width="18" height="18" />,
+  },
+  {
     key: 'upload',
     label: '上传文件',
     sub: '图片 / 视频 / 音频',
@@ -146,13 +152,14 @@ function NodePicker({
     const isPanorama = type === 'ai-panorama';
     const isAnimation = type === 'ai-animation';
     const isDirector = type === 'ai-director';
-    const nodeData = {
-      ...createUiNodeData(type, t(NODE_TYPE_CONFIG[type]?.label || generationItems.find((m) => m.type === type)?.label || '节点')),
+    const initial = createUiNodeData(type, t(NODE_TYPE_CONFIG[type]?.label || generationItems.find((m) => m.type === type)?.label || '节点'));
+    const nodeData = type === 'web-preview' ? initial : {
+      ...initial,
       nodeWidth: isAnimation || isDirector ? 320 : isPanorama ? 300 : 280,
       nodeHeight: isDirector ? 240 : isImage ? 158 : isAnimation ? 358 : isPanorama ? 200 : 160,
       ...(isPanorama ? { previewMode: 'image' as const } : {}),
     };
-    if (!isDirector) Object.assign(nodeData, getPreferredNodeModel(type, useAppStore.getState()));
+    if (!isDirector && type !== 'web-preview') Object.assign(nodeData, getPreferredNodeModel(type, useAppStore.getState()));
     const pos = getCanvasPointerPosition();
     addNode({
       id: `node-${generateId()}`,
@@ -239,6 +246,7 @@ function NodePicker({
       {resourceItems.map(({ key, label, sub, icon }) => (
         <AnimatedButton key={key} scale={1.02} className="menu-row has-desc"
           onClick={async () => {
+            if (key === 'web-preview') return handleAddNode('web-preview');
             if (key === 'upload') return handleUploadFile();
           }}
         >

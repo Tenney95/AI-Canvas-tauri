@@ -2325,6 +2325,12 @@
           "markdownDescription": "Allows the main window to upload authorized reference media to fixed Beijing TOS endpoints."
         },
         {
+          "description": "Mount or release a bounded, read-only offline site in memory.",
+          "type": "string",
+          "const": "allow-web-preview-session",
+          "markdownDescription": "Mount or release a bounded, read-only offline site in memory."
+        },
+        {
           "description": "Allows the main window to manage WSAGENT pairing and shared projects, and resolve the paired project for plugin placement.",
           "type": "string",
           "const": "allow-wsagent-shared",
