@@ -306,6 +306,46 @@ describe('工作台分集 Agent 接线', () => {
 });
 
 describe('ordinary conversation media recovery', () => {
+  it('无法核对旧任务时，在创建占位和触发生成前向用户报告并保留原始记录', async () => {
+    const showToast = vi.fn();
+    const message = { id: 'unreadable', conversationId: 'conversation-1', role: 'assistant' as const,
+      content: '', timestamp: 1, status: 'done' as const };
+    useAppStore.setState({ showToast, messages: [message] });
+    localStorage.setItem('ai_canvas_pending_tasks', '{invalid-json');
+    await triggerMediaGeneration(message.id, { kind: 'image', prompt: '猫', modelRef: 'general/image', deliveryMode: 'both' });
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('已停止提交'), 'error');
+    expect(mediaRuntimeMocks.generate).not.toHaveBeenCalled();
+    expect(useAppStore.getState().nodes).toEqual([]);
+    expect(localStorage.getItem('ai_canvas_pending_tasks')).toBe('{invalid-json');
+  });
+
+  it.each(['正常', '结果被替换'] as const)('同一消息重入只建一个占位，%s时不改写其他产物', async (phase) => {
+    const message = { id: 'media-duplicate', conversationId: 'conversation-1', role: 'assistant' as const,
+      content: '', timestamp: 1, status: 'done' as const };
+    const intent = { kind: 'image' as const, prompt: '猫', modelRef: 'general/image', deliveryMode: 'both' as const };
+    const artifact: MediaGenerationResult = { id: 'received', kind: 'image', deliveryMode: 'both', url: 'asset://saved.png',
+      sourceUrl: 'asset://saved.png', filePath: 'saved.png', persistence: 'saved', prompt: '猫', provider: 'general',
+      modelId: intent.modelRef, createdAt: 1 };
+    useAppStore.getState().addMessage(message);
+    let complete!: () => void;
+    mediaRuntimeMocks.generate.mockImplementationOnce(() => new Promise<MediaGenerationResult>((resolve) => {
+      complete = () => resolve(artifact);
+    }));
+    const initialCount = useAppStore.getState().nodes.length;
+    const generating = triggerMediaGeneration(message.id, intent);
+    try {
+      await triggerMediaGeneration(message.id, intent);
+      expect(useAppStore.getState().nodes).toHaveLength(initialCount + 1);
+      expect(useAppStore.getState().messages.find((item) => item.id === message.id)?.mediaStatus).toBe('generating');
+      if (phase === '结果被替换') useAppStore.getState().updateMessage(message.id, { mediaResult: { ...artifact, id: 'replacement' } });
+    } finally { complete(); await generating; }
+    expect(useAppStore.getState().messages.find((item) => item.id === message.id)?.mediaResult?.id)
+      .toBe(phase === '正常' ? 'received' : 'replacement');
+    await triggerMediaGeneration(message.id, intent);
+    expect(mediaRuntimeMocks.generate).toHaveBeenCalledOnce();
+    expect(mediaRuntimeMocks.complete).toHaveBeenCalledTimes(phase === '正常' ? 1 : 0);
+  });
+
   it('普通对话把同一作业四张候选拆成独立消息并整组确认', async () => {
     const receipt = { projectId: 'project-1', nodeId: 'mj-tracking', taskId: 'mj-task', attemptId: 'mj-attempt' };
     const artifacts: MediaGenerationResult[] = Array.from({ length: 4 }, (_, index) => ({
@@ -314,7 +354,7 @@ describe('ordinary conversation media recovery', () => {
       filePath: `candidate-${index}.png`, persistence: 'saved', prompt: '猫', provider: 'general', modelId: 'general/mj', createdAt: 1,
     }));
     useAppStore.getState().addMessage({ id: 'mj-message', conversationId: 'conversation-1', role: 'assistant', content: '', timestamp: 1, status: 'done' });
-    savePendingTask({ ...receipt, nodeType: 'ai-image', taskType: 'custom-protocol', provider: 'general', submitted: true,
+    const submit = () => savePendingTask({ ...receipt, nodeType: 'ai-image', taskType: 'custom-protocol', provider: 'general', submitted: true,
       batchCount: 4, expectedImageOutputs: 4, resultUrls: artifacts.map((artifact) => artifact.sourceUrl),
       mediaContext: { projectId: 'project-1', messageId: 'mj-message', conversationId: 'conversation-1', deliveryMode: 'message' } });
     const writes = artifacts.map(() => {
@@ -329,7 +369,10 @@ describe('ordinary conversation media recovery', () => {
       await writes[index].promise;
       durableMessageIds.add(message.id);
     });
-    mediaRuntimeMocks.generate.mockResolvedValue({ ...artifacts[0], expectedOutputCount: 4, additionalResults: artifacts.slice(1) });
+    mediaRuntimeMocks.generate.mockImplementation(async () => {
+      submit();
+      return { ...artifacts[0], expectedOutputCount: 4, additionalResults: artifacts.slice(1) };
+    });
     let settled = false;
     const running = triggerMediaGeneration('mj-message', { kind: 'image', prompt: '猫', modelRef: 'general/mj', deliveryMode: 'chat' })
       .then(() => { settled = true; });
@@ -381,15 +424,17 @@ describe('ordinary conversation media recovery', () => {
   });
 
   it.each(['chat', 'both'] as const)('completes a RunningHub %s task only after its message is saved', async (deliveryMode) => {
+    const runtime = await vi.importActual<typeof import('../../../src/services/ai/generationRuntime')>('../../../src/services/ai/generationRuntime');
+    mediaRuntimeMocks.complete.mockImplementation(runtime.completeMediaMessageDelivery);
     const artifact = { id: 'runninghub-artifact', kind: 'image', deliveryMode, url: 'asset://saved.png', sourceUrl: 'https://cdn.test/image.png',
       filePath: 'saved.png', persistence: 'saved', prompt: '猫', provider: 'runninghubwf', modelId: 'runninghubwf/image', createdAt: 1 };
     let trackingId = '';
     mediaRuntimeMocks.generate.mockImplementation(async (_intent, _projectId, _signal, targetNodeId, taskContext) => {
       trackingId = targetNodeId ?? 'runninghub-message-media-message';
-      savePendingTask({ projectId: 'project-1', nodeId: trackingId, nodeType: 'ai-image', provider: 'runninghubwf',
+      const taskReceipt = savePendingTask({ projectId: 'project-1', nodeId: trackingId, nodeType: 'ai-image', provider: 'runninghubwf',
         taskType: 'runninghub-workflow', taskId: 'runninghub-original', submitted: true,
         runninghubRecoveryState: 'save_pending', runninghubMessage: taskContext });
-      return artifact;
+      return { ...artifact, taskReceipt };
     });
     let finishSave!: () => void;
     const saved = new Promise<void>((resolve) => { finishSave = resolve; });
@@ -402,23 +447,30 @@ describe('ordinary conversation media recovery', () => {
     if (deliveryMode === 'both') expect(useAppStore.getState().nodes.find((node) => node.id === trackingId)?.data.imageUrl).toBe(artifact.url);
     finishSave();
     await generation;
+    expect(mediaHistoryMocks.persist.mock.calls.filter(([message]) => message.mediaResult?.id === artifact.id)).toHaveLength(1);
     expect(getPendingTasksForProject('project-1')).toEqual([]);
   });
 
   it('retains a RunningHub task when saving its completed message fails', async () => {
+    const runtime = await vi.importActual<typeof import('../../../src/services/ai/generationRuntime')>('../../../src/services/ai/generationRuntime');
+    mediaRuntimeMocks.complete.mockImplementation(runtime.completeMediaMessageDelivery);
     const artifact = { id: 'runninghub-artifact', kind: 'image', deliveryMode: 'chat', url: 'asset://saved.png', sourceUrl: 'https://cdn.test/image.png',
       filePath: 'saved.png', persistence: 'saved', prompt: '猫', provider: 'runninghubwf', modelId: 'runninghubwf/image', createdAt: 1 };
     mediaRuntimeMocks.generate.mockImplementation(async (_intent, _projectId, _signal, _targetNodeId, taskContext) => {
-      savePendingTask({ projectId: 'project-1', nodeId: 'runninghub-message-media-message', nodeType: 'ai-image', provider: 'runninghubwf',
+      const taskReceipt = savePendingTask({ projectId: 'project-1', nodeId: 'runninghub-message-media-message', nodeType: 'ai-image', provider: 'runninghubwf',
         taskType: 'runninghub-workflow', taskId: 'runninghub-original', submitted: true,
         runninghubRecoveryState: 'save_pending', runninghubMessage: taskContext });
-      return artifact;
+      return { ...artifact, taskReceipt };
     });
     mediaHistoryMocks.persist.mockImplementation((message) => message.mediaResult?.id === artifact.id
       ? Promise.reject(new Error('message save failed')) : Promise.resolve());
     useAppStore.getState().addMessage({ id: 'media-message', conversationId: 'conversation-1', role: 'assistant', content: '', timestamp: 1, status: 'done' });
     await triggerMediaGeneration('media-message', { kind: 'image', prompt: '猫', modelRef: 'runninghubwf/image', deliveryMode: 'chat' });
     expect(getPendingTasksForProject('project-1')).toEqual([expect.objectContaining({ taskId: 'runninghub-original', runninghubRecoveryState: 'save_pending' })]);
+    expect(mediaHistoryMocks.persist.mock.calls.filter(([message]) => message.mediaResult?.id === artifact.id)).toHaveLength(1);
+    expect(useAppStore.getState().messages.find((message) => message.id === 'media-message')).toMatchObject({
+      mediaStatus: 'paused', mediaResult: { id: artifact.id },
+    });
   });
 });
 

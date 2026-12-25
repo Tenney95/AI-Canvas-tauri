@@ -13,6 +13,7 @@ import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, ComfyOutputUnavailableError, ComfyQue
 
 const mocks = vi.hoisted(() => ({
   state: { currentProjectId: 'project' as string | null,
+    projectExecutionContext: undefined as { modelGeneration: number } | undefined,
     nodes: [{ id: 'media', data: { type: 'ai-image', label: '图片', mediaTaskState: 'paused', status: 'idle' } as BaseNodeData }],
     showToast: vi.fn() },
   tasks: [] as Array<Record<string, unknown>>, resume: vi.fn(), discard: vi.fn(),
@@ -354,7 +355,9 @@ describe('跨媒体原任务续取入口', () => {
     mocks.state.nodes[0].data.mediaTaskState = 'paused';
     expect(queryButton()).toBeDefined();
     (queryButton()!.props.onClick as () => void)();
-    expect(mocks.resume).toHaveBeenCalledWith('media');
+    expect(mocks.resume).toHaveBeenCalledWith('media', undefined, {
+      projectId: 'project', nodeId: 'media', taskId: mocks.tasks[0].taskId, attemptId: 'first',
+    });
     expect(mocks.discard).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(mocks.busy).toBe(false));
   });
@@ -420,6 +423,14 @@ describe('跨媒体原任务续取入口', () => {
     expect(queryButton()).toBeUndefined();
   });
 
+  it('新项目没有原生回执时不显示旧队列中的同名媒体任务', () => {
+    mocks.state.projectExecutionContext = { modelGeneration: 1 };
+    try {
+      expect(render()).toBeNull();
+      expect(mocks.resume).not.toHaveBeenCalled();
+    } finally { mocks.state.projectExecutionContext = undefined; }
+  });
+
   it('不展示非法状态码或任务诊断中的原始内容', () => {
     mocks.tasks[0].mediaFailureDiagnostic = { kind: 'http', httpStatus: 'secret', message: 'private content' };
     const text = JSON.stringify(render());
@@ -438,7 +449,9 @@ describe('跨媒体原任务续取入口', () => {
     const button = queryButton()!;
     expect(button.props.className).toContain(`ui-btn--node-${kind.slice(3)}`);
     (button.props.onClick as () => void)();
-    expect(mocks.resume).toHaveBeenCalledWith('media');
+    expect(mocks.resume).toHaveBeenCalledWith('media', undefined, {
+      projectId: 'project', nodeId: 'media', taskId: mocks.tasks[0].taskId, attemptId: 'first',
+    });
     expect(queryButton()?.props.disabled).toBe(true);
     await vi.waitFor(() => expect(mocks.busy).toBe(false));
   });
@@ -523,7 +536,9 @@ describe('跨媒体原任务续取入口', () => {
     expect(message).toContain(`HTTP ${status}`);
     expect(message).toContain(status === 401 ? '鉴权配置' : '访问权限');
     (queryButton()!.props.onClick as () => void)();
-    expect(mocks.resume).toHaveBeenCalledWith('media');
+    expect(mocks.resume).toHaveBeenCalledWith('media', undefined, {
+      projectId: 'project', nodeId: 'media', taskId: mocks.tasks[0].taskId, attemptId: 'first',
+    });
     await vi.waitFor(() => expect(mocks.busy).toBe(false));
   });
 
@@ -560,7 +575,9 @@ describe('跨媒体原任务续取入口', () => {
     const message = elements(render()).find((element) => element.type === 'span')?.props.children;
     expect(message).toContain('文本已生成');
     (queryButton()!.props.onClick as () => void)();
-    expect(mocks.resume).toHaveBeenCalledWith('media');
+    expect(mocks.resume).toHaveBeenCalledWith('media', undefined, {
+      projectId: 'project', nodeId: 'media', taskId: mocks.tasks[0].taskId, attemptId: 'first',
+    });
     await vi.waitFor(() => expect(mocks.busy).toBe(false));
   });
 

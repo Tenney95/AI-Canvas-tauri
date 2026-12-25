@@ -7,9 +7,13 @@ import type { AIAudioGenParams, AIVideoGenParams, AudioGenerationResult, MediaTa
 import type { BaseNodeData } from '../../../types';
 import { mapImageDimensions } from '../../aiDimensions';
 import { PollTaskFailedError } from '../../pollTask';
+import { sameMediaReceipt } from '../mediaTaskReceipt';
+import { advanceMediaReceipt, runLegacyMediaSubmission } from '../legacyMediaSubmission';
+import { createMediaDownloadAccess } from '../mediaDownloadAccess';
 import { getHttpResponseError } from '../httpUtils';
 import {
   cleanupNodePolling,
+  getMediaTaskReceipt,
   registerNodePolling,
   removeFailedMediaTask,
   savePendingTask,
@@ -72,6 +76,7 @@ async function generateFlowMusic(
   params: AIAudioGenParams,
   prompt: string,
   externalSignal?: AbortSignal,
+  beforeSubmit?: () => void | Promise<void>,
 ): Promise<AudioGenerationResult> {
   const model = extractModelName(params.model, params.provider);
   const isSuno = /^suno(?:-v6(?:-wild|-mini)?)?$/.test(model);
@@ -83,6 +88,34 @@ async function generateFlowMusic(
   let requestSent = false;
   const nodeSignal = params.nodeId ? registerNodePolling(params.nodeId, externalSignal) : undefined;
   const signal = nodeSignal ?? externalSignal;
+  let nextStage: 'music' | 'lyrics' = initialStage;
+  const submittedStages = new Set<string>();
+  const beforePost = async () => {
+    signal?.throwIfAborted();
+    await beforeSubmit?.();
+    signal?.throwIfAborted();
+    if (submittedStages.has(nextStage)) throw new Error('此音乐阶段已经提交，未重复发出请求');
+    if (receipt) {
+      // 仍能核对原歌词回执时才进入第二次提交。中途关闭后只能核对，不能再次发起音乐生成。
+      if (useAppStore.getState().currentProjectId !== projectId || !receipt.attemptId) throw new Error('音乐项目已变化，未提交请求');
+      const pending = updatePendingTask(receipt.nodeId, {
+        taskId: '', submitted: false, audioTaskStage: nextStage,
+        mediaSubmissionUncertain: true, mediaRecoveryState: undefined,
+      }, receipt.taskId, receipt.attemptId, receipt.projectId);
+      if (!pending) throw new Error('原音乐回执已变化，未提交请求');
+      receipt = pending;
+    }
+    submittedStages.add(nextStage);
+    requestSent = true;
+  };
+  const accepted = (taskId: string) => {
+    if (!receipt) return;
+    const current = updatePendingTask(receipt.nodeId, {
+      taskId, audioTaskStage: nextStage, submitted: true, mediaSubmissionUncertain: false,
+    }, receipt.taskId, receipt.attemptId, receipt.projectId);
+    if (!current) throw new Error('原音乐回执已变化，未继续执行');
+    receipt = current;
+  };
 
   try {
     if (params.nodeId && projectId) {
@@ -101,16 +134,15 @@ async function generateFlowMusic(
     let generatedLyrics: { title: string; lyrics: string } | undefined;
     if (shouldGenerateLyrics) {
       signal?.throwIfAborted();
-      const submission = submitFlowMusicLyrics(apiKey, baseUrl, prompt, signal);
-      requestSent = true;
-      const lyricsTaskId = await submission;
-      if (params.nodeId) {
-        receipt = updatePendingTask(params.nodeId, { taskId: lyricsTaskId, submitted: true }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-      }
+      const lyricsTaskId = await submitFlowMusicLyrics(apiKey, baseUrl, prompt, signal, beforePost);
+      accepted(lyricsTaskId);
       generatedLyrics = extractFlowMusicLyrics(
         await queryApimartMusicTask(apiKey, baseUrl, lyricsTaskId, { signal, maxDuration: VIDEO_POLL_MAX_DURATION_MS }),
       );
 
+      signal?.throwIfAborted();
+      if (receipt && (useAppStore.getState().currentProjectId !== projectId
+        || !sameMediaReceipt(receipt, getMediaTaskReceipt(receipt.nodeId)))) throw new Error('歌词任务已变化，未提交音乐请求');
       if (
         params.nodeId
         && useAppStore.getState().currentProjectId === projectId
@@ -121,15 +153,7 @@ async function generateFlowMusic(
           musicLyrics: generatedLyrics.lyrics,
         });
       }
-      if (params.nodeId) {
-        receipt = updatePendingTask(params.nodeId, {
-          taskId: '',
-          audioTaskStage: 'music',
-          submitted: false,
-          mediaRecoveryState: undefined,
-        }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-      }
-      requestSent = false;
+      nextStage = 'music';
     }
 
     signal?.throwIfAborted();
@@ -138,21 +162,14 @@ async function generateFlowMusic(
         version: model === 'suno' ? 'v6' : model.slice('suno-'.length) as 'v6' | 'v6-wild' | 'v6-mini',
         prompt, lyrics: params.autoGenerateLyrics ? undefined : params.musicLyrics,
         title: params.musicTitle, duration: params.musicDuration,
-      }, signal)
-      : submitFlowMusicGeneration(apiKey, baseUrl, buildFlowMusicRequest(params, prompt, generatedLyrics), signal);
-    requestSent = true;
+      }, signal, beforePost)
+      : submitFlowMusicGeneration(apiKey, baseUrl, buildFlowMusicRequest(params, prompt, generatedLyrics), signal, beforePost);
     const musicTaskId = await musicSubmission;
-    if (params.nodeId) {
-      receipt = updatePendingTask(params.nodeId, {
-        taskId: musicTaskId,
-        audioTaskStage: 'music',
-        submitted: true,
-      }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-    }
+    accepted(musicTaskId);
     const result = extractFlowMusicTrack(
       await queryApimartMusicTask(apiKey, baseUrl, musicTaskId, { signal, maxDuration: VIDEO_POLL_MAX_DURATION_MS }),
     );
-    if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;
+    if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
     return { ...result, ...(receipt ? { taskReceipt: receipt } : {}) };
   } catch (error) {
     if (receipt) {
@@ -357,16 +374,21 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
       );
     }
     if (capability === 'speech') {
-      return generateApimartSpeech(apiKey, baseUrl, {
-        model: modelName,
-        input: prompt,
-        voice: params.audioVoice ?? 'alloy',
-        format: params.audioFormat ?? 'wav',
-        speed: params.audioSpeed ?? 1,
-      }, signal);
+      const access = createMediaDownloadAccess('apimart', baseUrl, { type: 'bearer' });
+      const { result, taskReceipt } = await runLegacyMediaSubmission({
+        projectId: useAppStore.getState().currentProjectId, nodeId: params.nodeId, nodeType: 'ai-audio',
+        signal, beforeSubmit, mediaDownloadAccess: access,
+        execute: (beforePost) => generateApimartSpeech(apiKey, baseUrl, {
+          model: modelName, input: prompt, voice: params.audioVoice ?? 'alloy',
+          format: params.audioFormat ?? 'wav', speed: params.audioSpeed ?? 1,
+        }, signal, beforePost),
+        output: (audio) => ({ urls: [audio.url],
+          audio: audio.bytes ? { bytes: audio.bytes, mime: `audio/${audio.format || 'wav'}` } : undefined }),
+      });
+      return taskReceipt ? { ...result, taskReceipt } : result;
     }
     if (capability === 'music') {
-      return generateFlowMusic(apiKey, baseUrl, params, prompt, signal);
+      return generateFlowMusic(apiKey, baseUrl, params, prompt, signal, beforeSubmit);
     }
     throw new Error(`APIMart 音频模型 "${modelName}" 暂不支持音频生成`);
   },

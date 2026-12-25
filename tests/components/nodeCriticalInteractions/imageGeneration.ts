@@ -93,7 +93,7 @@ export function registerImageGenerationTests() {
       expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({
         nodeId: 'imported-image', model: 'general/image-model', provider: 'general',
         prompt: 'ai-image:@{reference:参考图} 重绘', imageSize: '1K', aspectRatio: aspectRatio ?? '1:1', imageQuality: 'low', imageBackground: 'transparent',
-      }));
+      }), undefined, expect.any(Function));
       expect(generateText).not.toHaveBeenCalled();
       expect(store.nodes[0]).toMatchObject({ id: 'imported-image', type, position: { x: 12, y: 34 },
         data: { type, role: 'source', assetId: 'original-asset', dramaAssetId: 'character-1',
@@ -218,6 +218,7 @@ export function registerImageGenerationTests() {
       for (const module of [
         '../../../src/services/ai/mediaModelCapabilities', '../../../src/services/projectSettingsService',
         '../../../src/services/imageBatchService', '../../../src/services/pollManager',
+        '../../../src/services/confirmDialog', '../../../src/services/imagePromptOverflowService',
         '../../../src/components/nodes/shared/MediaTaskStatus',
       ]) vi.doUnmock(module);
     });
@@ -294,6 +295,28 @@ export function registerImageGenerationTests() {
         persistMediaUrlToProjectData, savingController, registerNodePolling, cleanupNodePolling, registerMediaNodeOperation,
         completeMediaNodeTask, pauseMediaTask, pauseComfyNodeDelivery, pendingTasks, dialog: AINodeDialog };
     }
+
+    it.each(['取消', '切换项目', '换任务', '同意'])('有未交付任务时再次生成须确认，%s时只认可原回执', async (action) => {
+      const confirmAction = vi.fn();
+      const generate = vi.fn().mockResolvedValue({ success: true });
+      vi.doMock('../../../src/services/confirmDialog', () => ({ confirmAction }));
+      vi.doMock('../../../src/services/imagePromptOverflowService', () => ({ executeGenerationWithImagePromptChoice: generate }));
+      const { panel, pendingTasks, store } = await setupImageQualityDialog();
+      const receipt = { projectId: 'project-a', nodeId: 'quality-image', taskId: 'original', attemptId: 'attempt' };
+      pendingTasks.push({ ...receipt, provider: 'general', nodeType: 'ai-image', taskType: 'custom-protocol',
+        submitted: true, mediaRecoveryState: 'delivery_pending' });
+      confirmAction.mockImplementation(async () => {
+        if (action === '切换项目') store.currentProjectId = 'another-project';
+        if (action === '换任务') pendingTasks[0] = { ...pendingTasks[0], attemptId: 'next' };
+        return action !== '取消';
+      });
+      await (panel().props.onSubmit as (prompt: string) => Promise<void>)('新图');
+      expect(confirmAction).toHaveBeenCalledWith(expect.stringContaining('再次收费'), expect.anything());
+      if (action === '同意') {
+        expect(generate).toHaveBeenCalledOnce();
+        expect(generate).toHaveBeenCalledWith('quality-image', '新图', undefined, undefined, receipt);
+      } else expect(generate).not.toHaveBeenCalled();
+    });
 
     it('弹窗渲染后节点变成文本时，提交使用当前的节点类型和提示词', async () => {
       const { panel, store, generateImage } = await setupImageQualityDialog();
@@ -416,6 +439,12 @@ export function registerImageGenerationTests() {
         };
         const older = submit();
         await vi.waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
+        // 同项目同节点只执行一次。另一个项目可以有同 ID 节点，旧回包不能抢占它的保存。
+        await submit();
+        expect(generateImage).toHaveBeenCalledOnce();
+        store.projects = [...store.projects, { id: 'another-project' }];
+        store.currentProjectId = 'another-project';
+        store.nodes = store.nodes.map((node) => ({ ...node, data: { ...node.data, status: 'idle' } }));
         const newer = submit();
         await vi.waitFor(() => expect(generateImage).toHaveBeenCalledTimes(2));
         expect(registerMediaNodeOperation).toHaveBeenNthCalledWith(1, 'quality-image', true);
@@ -506,7 +535,7 @@ export function registerImageGenerationTests() {
       (panel().props.onChangeAspectRatio as (ratio: string) => void)('9:16');
       expect(store.nodes[0].data).toMatchObject({ aspectRatio: '9:16', nodeWidth: 158, nodeHeight: 280 });
       await (panel().props.onSubmit as () => Promise<void>)();
-      expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ aspectRatio: '9:16' }));
+      expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ aspectRatio: '9:16' }), undefined, expect.any(Function));
       expect(store.nodes[0].data).toMatchObject({ aspectRatio: '9:16', nodeWidth: 158, nodeHeight: 280 });
     });
 
@@ -586,12 +615,12 @@ export function registerImageGenerationTests() {
       (currentPanel.props.onChangeImageQuality as (quality: string | undefined) => void)(quality);
       await (currentPanel.props.onSubmit as () => Promise<void>)();
       if (count === 1) {
-        expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ imageQuality: expected }));
+        expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ imageQuality: expected }), undefined, expect.any(Function));
         expect(store.recordOutputHistory).toHaveBeenCalledWith('quality-image', expect.objectContaining({
           params: expect.objectContaining({ imageQuality: expected }),
         }));
       } else {
-        expect(generateImagesBatch).toHaveBeenCalledWith(expect.objectContaining({ imageQuality: expected }), 2);
+        expect(generateImagesBatch).toHaveBeenCalledWith(expect.objectContaining({ imageQuality: expected }), 2, undefined, expect.any(Function));
         expect(applyImageBatchResults).toHaveBeenCalledWith(expect.objectContaining({ imageQuality: expected }));
       }
     });
@@ -599,7 +628,7 @@ export function registerImageGenerationTests() {
     it('omits stale quality when the selected model has no quality capability', async () => {
       const { store, panel, generateImage } = await setupImageQualityDialog();
       await (panel().props.onSubmit as () => Promise<void>)();
-      expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ imageQuality: undefined, imageBackground: undefined }));
+      expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ imageQuality: undefined, imageBackground: undefined }), undefined, expect.any(Function));
       expect(store.recordOutputHistory).toHaveBeenCalledWith('quality-image', expect.objectContaining({
         params: expect.objectContaining({ imageQuality: undefined, imageBackground: undefined }),
       }));
@@ -629,12 +658,12 @@ export function registerImageGenerationTests() {
         })).toEqual({ ok: 1, fail: 0, skipped: 0 });
       }
       if (count === 1) {
-        expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ imageBackground: requested, aspectRatio: '16:9' }));
+        expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({ imageBackground: requested, aspectRatio: '16:9' }), undefined, expect.any(Function));
         expect(store.recordOutputHistory).toHaveBeenCalledWith('quality-image', expect.objectContaining({
           params: expect.objectContaining({ imageBackground: effective }),
         }));
       } else {
-        expect(generateImagesBatch).toHaveBeenCalledWith(expect.objectContaining({ imageBackground: requested, aspectRatio: '16:9' }), 2);
+        expect(generateImagesBatch).toHaveBeenCalledWith(expect.objectContaining({ imageBackground: requested, aspectRatio: '16:9' }), 2, undefined, expect.any(Function));
         expect(applyImageBatchResults).toHaveBeenCalledWith(expect.objectContaining({ imageBackground: effective }));
       }
       expect(store.nodes[0].data).toMatchObject({ aspectRatio: '16:9', nodeWidth: 280, nodeHeight: 158 });

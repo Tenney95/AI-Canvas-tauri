@@ -10,6 +10,8 @@ import { parseResponseError, buildAuthHeaders, getHttpResponseError, HttpRespons
 import { extractModelName, normalizeSeedreamSize, parseGeneralImageResponse, parseGeneralImageResponses } from '../helpers';
 import { mapImageDimensions } from '../../aiDimensions';
 import { getImageCapability } from '../mediaModelCapabilities';
+import { runLegacyImageJobs } from '../legacyMediaSubmission';
+import { createMediaDownloadAccess } from '../mediaDownloadAccess';
 import { runBatchTasks } from '../batchUtils';
 import type { BatchImageResult } from '../../../types/aiTypes';
 import { corsSafeFetch } from '../httpTransport';
@@ -247,7 +249,6 @@ export async function generateVolcengineImagesBatch(
   const { useAppStore } = await import('../../../store/useAppStore');
   if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(params.beforeSubmit) || isCharacterImageTaskContext(params.beforeSubmit)) {
     const { runNativeBuiltinImageTask } = await import('../nativeMedia/nativeBuiltinImageTask');
-    const { createMediaDownloadAccess } = await import('../mediaDownloadAccess');
     return runNativeBuiltinImageTask({ nodeId: params.nodeId, mode: 'volcengine', modelId: extractModelName(params.model, params.provider),
       connectionId: params.provider, baseUrl: params.baseUrl, expectedCount: requestedCount,
       secrets: [params.apiKey],
@@ -257,6 +258,12 @@ export async function generateVolcengineImagesBatch(
         const result = await generateVolcengineImage({ ...params, beforeSubmit: beforePost, collectCandidates: true }, signal);
         return { urls: [result.url, ...(result.additionalResults ?? []).map((file) => file.url)] };
       } });
+  }
+  const projectId = useAppStore.getState().currentProjectId;
+  if (projectId && params.nodeId) {
+    return runLegacyImageJobs(projectId, params.nodeId, requestedCount,
+      createMediaDownloadAccess(params.provider, params.baseUrl, { type: 'bearer' }),
+      (beforePost) => generateVolcengineImage({ ...params, beforeSubmit: beforePost }, signal), signal, params.beforeSubmit);
   }
   // 单图保留原始 HTTP / 取消错误，不经过会丢失失败原因的批处理汇总。
   if (requestedCount === 1) {

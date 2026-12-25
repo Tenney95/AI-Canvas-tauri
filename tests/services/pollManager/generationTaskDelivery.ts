@@ -69,7 +69,10 @@ export function registerGenerationDeliveryTests() {
     const task = { nodeId: 'rejected', projectId: 'project-1', nodeType: 'ai-image' as const,
       provider: 'general', taskId: '', taskType: 'custom-protocol' as const, submitted: false };
     const oldReceipt = savePendingTask(task);
+    expect(() => savePendingTask(task)).toThrow('未重新提交');
+    removeFailedMediaTask(oldReceipt);
     const currentReceipt = savePendingTask(task);
+    expect(currentReceipt.attemptId).not.toBe(oldReceipt.attemptId);
     removeFailedMediaTask(oldReceipt);
     expect(getPendingTasksForProject('project-1')).toHaveLength(1);
     removeFailedMediaTask(currentReceipt);
@@ -146,6 +149,28 @@ export function registerGenerationDeliveryTests() {
     } finally { read.mockRestore(); }
   });
 
+  it.each(['runninghub-workflow', 'runninghub-model', 'workflow-api'] as const)(
+    '%s 确认失败时消息未落盘保留终态，重开只补写原消息', async (taskType) => {
+      const context = { projectId: 'project-1', messageId: 'original', conversationId: 'original-chat', deliveryMode: 'chat' as const };
+      const stored = { id: context.messageId, projectId: context.projectId, conversationId: context.conversationId,
+        role: 'assistant' as const, content: '', status: 'done', sequence: 0, createdAt: 1, updatedAt: 1, mediaStatus: 'generating' };
+      const read = vi.spyOn(indexedDbService, 'getConversationMessages').mockResolvedValue({ messages: [stored], total: 1 });
+      const write = vi.spyOn(indexedDbService, 'putChatMessage').mockRejectedValueOnce(new Error('disk offline')).mockResolvedValue();
+      try {
+        const receipt = savePendingTask({ nodeId: 'cloud-message', projectId: context.projectId, nodeType: 'ai-image',
+          provider: 'general', taskId: 'known', taskType, submitted: true,
+          ...(taskType === 'workflow-api' ? { workflowApiMessage: context } : { runninghubMessage: context }) });
+        removeFailedMediaTask(receipt);
+        await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+        expect(getPendingTasksForProject(context.projectId)).toEqual([expect.objectContaining({ ...receipt, terminalFailure: true })]);
+        await resumePendingTasks(context.projectId);
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ id: stored.id, projectId: stored.projectId,
+          conversationId: stored.conversationId, mediaStatus: 'failed' }));
+        expect(getPendingTasksForProject(context.projectId)).toEqual([]);
+      } finally { read.mockRestore(); write.mockRestore(); }
+    });
+
   it('persists a confirmed failure after changing only the conversation within the same project', async () => {
     const db = await import('../../../src/services/indexedDbService');
     const stored = { id: 'background-message', projectId: 'project-1', conversationId: 'previous-conversation',
@@ -162,6 +187,23 @@ export function registerGenerationDeliveryTests() {
         conversationId: stored.conversationId, mediaStatus: 'failed' }));
       expect(useAppStore.getState().messages).toEqual([]);
     } finally { read.mockRestore(); put.mockRestore(); }
+  });
+
+  it.each([false, true])('批量中已知项失败仍保留未知提交（已切项目 %s）', async (switched) => {
+    const { handleResumeError } = await import('../../../src/services/ai/polling/providerTaskRecovery');
+    const original = savePendingTask({ nodeId: 'partial-batch', projectId: 'project-1', nodeType: 'ai-image',
+      provider: 'apimart', taskType: 'apimart', taskId: 'accepted', taskIds: ['accepted'], submitted: true, batchCount: 4 });
+    const [older] = getPendingTasksForProject('project-1');
+    updatePendingTask(original.nodeId, { mediaSubmissionUncertain: true }, original.taskId, original.attemptId, original.projectId);
+    if (switched) useAppStore.setState({ currentProjectId: 'project-2' });
+    await handleResumeError(older, new PollTaskFailedError('known child failed'));
+    const [retained] = getPendingTasksForProject('project-1');
+    expect(retained).toMatchObject({ ...original, taskIds: ['accepted'], mediaSubmissionUncertain: true,
+      mediaRecoveryState: 'submit_unknown' });
+    expect(retained.terminalFailure).toBeFalsy();
+    useAppStore.setState({ currentProjectId: 'project-1' });
+    expect(() => prepareMediaNodeGeneration(original.nodeId, original)).toThrow('提交状态未知');
+    expect(getPendingTasksForProject('project-1')).toEqual([retained]);
   });
 
   it('keeps independently generating siblings when the current batch query returns a terminal failure', async () => {
@@ -182,6 +224,21 @@ export function registerGenerationDeliveryTests() {
     expect(useAppStore.getState().nodes[1].data.status).toBe('loading');
     expect(getPendingTasksForProject('project-1')).toEqual([expect.objectContaining(child)]);
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('等待后台失败期间原节点已有新结果时，不把新结果标为失败', async () => {
+    const node = { id: 'replaced', type: 'ai-image', position: { x: 0, y: 0 },
+      data: { type: 'ai-image' as const, label: '图片', status: 'loading' as const } };
+    useAppStore.setState({ nodes: [node] });
+    const receipt = savePendingTask({ nodeId: node.id, projectId: 'project-1', nodeType: 'ai-image',
+      taskId: 'old', provider: 'general', taskType: 'custom-protocol', submitted: true });
+    useAppStore.setState({ currentProjectId: 'project-2', nodes: [] });
+    removeFailedMediaTask(receipt);
+    const replacement = { ...node.data, status: 'success' as const, imageUrl: 'asset://replacement.png' };
+    useAppStore.setState({ currentProjectId: 'project-1', nodes: [{ ...node, data: replacement }] });
+    await resumePendingTasks('project-1');
+    expect(useAppStore.getState().nodes[0].data).toEqual(replacement);
+    expect(getPendingTasksForProject('project-1')).toEqual([]);
   });
 
   it('does not project an old batch failure over a sibling that has its own task or live operation', async () => {
@@ -539,12 +596,13 @@ export function registerGenerationDeliveryTests() {
         type: 'ai-image', label: 'Batch 2', status: 'idle', batchGroupId: 'old-batch' } },
     ], config: { ...state.config, providers: { ...state.config.providers,
       recovery: { name: 'Recovery', apiKey: 'fixture-key', baseUrl: 'https://gateway.example' } } } }));
-    savePendingTask({ nodeId: 'batch-source', projectId: 'project-1', nodeType: 'ai-image', provider: 'general',
+    const oldReceipt = savePendingTask({ nodeId: 'batch-source', projectId: 'project-1', nodeType: 'ai-image', provider: 'general',
       providerConfigId: 'recovery', taskType: 'custom-protocol', taskId: 'old-task', submitted: true,
       batchCount: 2, mediaRecoveryState: 'query_paused', protocolPoll: {
         method: 'GET', url: 'https://gateway.example/tasks/old-task', intervalMs: 1,
         statusPath: 'status', successValues: ['completed'], failureValues: ['failed'], resultUrlPath: 'urls.*' } });
-    prepareMediaNodeGeneration('batch-source');
+    expect(() => prepareMediaNodeGeneration('batch-source')).toThrow('未交付');
+    prepareMediaNodeGeneration('batch-source', oldReceipt);
     const recovery = getPendingTasksForProject('project-1')[0];
     expect(useAppStore.getState().nodes.find((node) => node.id === 'batch-source')?.data.batchGroupId).toBeUndefined();
     expect(useAppStore.getState().nodes.find((node) => node.id === recovery.nodeId)?.data.batchGroupId).toBe('old-batch');
@@ -816,11 +874,11 @@ export function registerGenerationDeliveryTests() {
       expect(history).toHaveLength(3);
       let recoveryNodeId = 'mj-source';
       if (reattach) {
-        prepareMediaNodeGeneration('mj-source');
+        prepareMediaNodeGeneration('mj-source', receipt);
         const firstRecoveryId = getPendingTasksForProject('project-1')[0].nodeId;
         expect(getPendingTasksForProject('project-1')[0].imageOutputNodeIds).toEqual(['mj-source']);
         // 再次移转同一原任务也必须保留所有已明确绑定的旧节点身份。
-        prepareMediaNodeGeneration(firstRecoveryId);
+        prepareMediaNodeGeneration(firstRecoveryId, { ...receipt, nodeId: firstRecoveryId });
         const moved = getPendingTasksForProject('project-1')[0];
         recoveryNodeId = moved.nodeId;
         expect(moved.imageOutputNodeIds).toEqual(['mj-source', firstRecoveryId]);
@@ -941,7 +999,7 @@ export function registerGenerationDeliveryTests() {
       signal: expect.any(AbortSignal),
       ...(generationType === 'ai-video' ? { assertCurrent: expect.any(Function), retryVideoDownload: true } : {}),
     });
-    expect(history).toHaveBeenCalledWith('source-node', expect.objectContaining({ nodeType: generationType, mediaUrl: localUrl }), false, receipt);
+    expect(history).toHaveBeenCalledWith('source-node', expect.objectContaining({ nodeType: generationType, mediaUrl: localUrl }), true, receipt);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 

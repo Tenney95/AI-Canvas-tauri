@@ -769,7 +769,7 @@ describe('caller lease at the paid video submission boundary', () => {
       generalModels: [{ id: 'lease-video', name: '测试模型', modelId: 'vendor-video', category: 'video', providerConfigId: 'relay',
         videoCapability: { operations: ['text-to-video', 'image-to-video'], minDuration: 1, maxDuration: 30, maxImageReferences: 2 },
         executionProfile: { preset: 'custom', protocol: { version: 2, mode: 'sync', submit: {
-          method: 'POST', path: '/v1/videos', bodyEncoding: 'json', body: { model: '{{model}}', prompt: '{{prompt}}', duration: '{{duration}}' },
+          method: 'POST', path: '/v1/videos', bodyEncoding: 'json', body: { model: '{{model}}', prompt: '{{prompt}}', duration: '{{duration}}', images: '{{referenceImageUrls}}' },
         }, response: { type: 'json', result: { urlPath: 'video.url' } } } },
       }],
     } }));

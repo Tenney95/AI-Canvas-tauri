@@ -5,16 +5,14 @@ import { collectAudioSpeechReferences, resolveAudioSpeechWorkflow, stripAudioSpe
 import { resolveNodeReferences } from '../nodeReferenceService';
 import { loadGlobalDramaAssetsForPrompt } from '../dramaAssetPrompt';
 import { useAppStore } from '../../store/useAppStore';
-import { executeWorkflowApiMedia } from '../workflowApi/workflowApiAdapter';
-import { parseWorkflowApiFields } from '../workflowApi/workflowApiConfig';
-import { isRunningHubWorkflow, getCloudWorkflowPersistedOutput } from '../workflowExecutionService';
-import { executeRunningHubWorkflow } from './providers/runninghubWorkflow';
+import { dispatchCloudMedia, dispatchRegisteredMedia, resolveCloudMediaRoute } from './mediaGenerationDispatch';
+import { isRunningHubWorkflow, savedWorkflowMedia } from '../workflowExecutionService';
+import { persistMediaResult } from './mediaResultPersistence';
 import { splitRunningHubPrompt } from './providers/runninghubWorkflowInputs';
 import { executeComfyUIAudioGenerate } from '../comfyWorkflow/comfyWorkflowService';
 import {
   createMediaDataUrlBudget,
   isTauriEnv,
-  persistMediaUrlToProjectData,
   saveBinaryToProjectData,
 } from '../fileService';
 import { resolveMediaReferenceUrl } from '../uploadService';
@@ -37,7 +35,6 @@ import { getRunningHubModel } from './providers/runninghubModelManifest';
 import { executeGeneralAsyncTask } from './apimartGen';
 import { retainCompletedMediaResults, runConfiguredModelProtocol } from './modelProtocolRuntime';
 import { createMediaDownloadAccess } from './mediaDownloadAccess';
-import { mediaProviderRegistry } from './mediaProviderRegistry';
 import { mapAudioParameters } from './audioParameterMappings';
 import { libapiAudioVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { minimaxAudioVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
@@ -119,7 +116,7 @@ export async function persistAudioGenerationResult(
   signal?: AbortSignal,
 ): Promise<PersistedAudioGenerationResult> {
   signal?.throwIfAborted();
-  const cloud = getCloudWorkflowPersistedOutput(result.workflowApiOutputs ?? result.runninghubOutputs, result.url);
+  const cloud = savedWorkflowMedia(result);
   if (cloud) return cloud;
   const shouldPersist = !!projectId && isTauriEnv();
   let saved: { filePath?: string; assetUrl?: string; sourceUrl?: string } | null = null;
@@ -132,9 +129,7 @@ export async function persistAudioGenerationResult(
             projectId!,
             buildSafeAudioFileName(label, result.format || 'wav'),
           )
-        : await persistMediaUrlToProjectData(result.url, projectId!, 'ai-audio', label,
-          result.mediaDownloadAccess || signal ? { ...(result.mediaDownloadAccess ? { mediaDownloadAccess: result.mediaDownloadAccess } : {}),
-            ...(signal ? { signal } : {}) } : undefined);
+        : await persistMediaResult(result, { projectId, nodeType: 'ai-audio', label, transfer: signal ? { signal } : undefined });
       if (!saved?.filePath) persistError = AUDIO_PERSIST_FAILED_MESSAGE;
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -171,9 +166,11 @@ export async function generateAudio(
     if (!isNativeVideoSubmissionGuard(beforeSubmit)) throw new Error('此原生音频调用缺少原画布提交守卫，未提交请求');
   }
   if (!params.workflowId && isVolcengineSeedAudioModel(model, provider)) {
-    const adapter = mediaProviderRegistry.getAudioAdapter('volcengine');
-    if (!adapter) throw new Error('火山方舟音频适配器不可用');
-    return adapter.generateAudio({ params, prompt: rawPrompt, referenceAudioUrls: [], signal, beforeSubmit });
+    const registered = dispatchRegisteredMedia('audio', 'volcengine', () => ({
+      params, prompt: rawPrompt, referenceAudioUrls: [], signal, beforeSubmit,
+    }));
+    if (!registered) throw new Error('火山方舟音频适配器不可用');
+    return registered;
   }
   const globalAssets = await loadGlobalDramaAssetsForPrompt(`${rawPrompt}\n${JSON.stringify(params.workflowInputs ?? {})}`, state);
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
@@ -210,19 +207,12 @@ export async function generateAudio(
   // ComfyUI 工作流执行路径：连线音频兜底填充工作流的 audio IO 节点
   if (params.workflowId) {
     const workflow = useAppStore.getState().workflows.find((item) => item.id === params.workflowId);
-    if (provider === 'workflow-api' && workflow?.adapterType !== 'workflow-api') throw new Error('请先配置并选择工作流 API');
-    if (workflow?.adapterType === 'workflow-api') {
-      const result = await executeWorkflowApiMedia({ workflowId: workflow.id, nodeId: params.nodeId, taskContext: params.workflowApiTaskContext,
-        prompt, inputs: parseWorkflowApiFields(params.workflowInputs, workflow.workflowApi), references: {
-          image: getMediaReferenceUrls(references, 'image', 'local'), video: getMediaReferenceUrls(references, 'video', 'local'), audio: getMediaReferenceUrls(references, 'audio', 'local'),
-        }, beforeSubmit }, signal);
+    const route = resolveCloudMediaRoute('audio', provider, workflow);
+    if (route) {
+      const result = await dispatchCloudMedia({
+        kind: 'audio', route, params, prompt, rawWorkflowPrompt, references, signal, beforeSubmit,
+      });
       return { ...normalizeProtocolAudioResult(result.url), ...result };
-    }
-    if (isRunningHubWorkflow(workflow)) {
-      const outputs = await executeRunningHubWorkflow({ ...params, workflowId: params.workflowId, rawWorkflowPrompt, prompt, kind: 'audio', references: {
-        image: getMediaReferenceUrls(references, 'image', 'local'), video: getMediaReferenceUrls(references, 'video', 'local'), audio: getMediaReferenceUrls(references, 'audio', 'local'),
-      } }, signal, beforeSubmit);
-      return { ...normalizeProtocolAudioResult(outputs[0].url), runninghubOutputs: outputs };
     }
     const comfyReferences = mergeMediaReferences((await resolvePromptWithMediaRefs(rawPrompt)).references, connectedMedia.references);
     return executeComfyUIAudioGenerate(
@@ -234,11 +224,10 @@ export async function generateAudio(
     );
   }
 
-  if (provider === 'workflow-api') throw new Error('请先配置并选择工作流 API');
-  const registeredAdapter = mediaProviderRegistry.getAudioAdapter(provider);
-  if (registeredAdapter) {
-    return registeredAdapter.generateAudio({ params, prompt, referenceAudioUrls, referenceMedia: references, signal, beforeSubmit });
-  }
+  const registered = dispatchRegisteredMedia('audio', provider, () => ({
+    params, prompt, referenceAudioUrls, referenceMedia: references, signal, beforeSubmit,
+  }));
+  if (registered) return registered;
 
   // ── 通用模型音频生成 ──
   if (provider === 'general') {

@@ -2,6 +2,7 @@ import { t } from '../i18n';
 import { useAppStore, type AppState } from '../store/useAppStore';
 import { derivedNodePlacement, generateId } from '../store/store.utils';
 import type { BaseNodeData, ImagePostProcess } from '../types';
+import type { MediaTaskReceipt } from '../types/aiTypes';
 import { isShotRowBlank } from '../types/shotlist';
 import { parseDramaMentionId } from '../types/dramaAssets';
 import { resolveGenerationNodeData } from '../utils/nodeGeneration';
@@ -299,13 +300,17 @@ export async function optimizeImagePrompt(textModelId: string): Promise<void> {
 
 export async function executeGenerationWithImagePromptChoice(
   nodeId: string, overridePrompt?: string, postProcess?: ImagePostProcess, passData?: BaseNodeData,
+  confirmedRestart?: MediaTaskReceipt,
 ): Promise<GenerationResult> {
+  const submitResolved = () => confirmedRestart
+    ? executeGeneration(nodeId, overridePrompt, postProcess, passData, undefined, { confirmedRestart })
+    : executeGeneration(nodeId, overridePrompt, postProcess, passData);
   const initial = useAppStore.getState();
   let sourceIndex = initial.nodes.findIndex((node) => node.id === nodeId);
   const source = initial.nodes[sourceIndex];
   const data = resolveGenerationNodeData(passData ?? source?.data);
   if (!source || !data || !['ai-image', 'ai-animation', 'ai-panorama'].includes(data.type)) {
-    return executeGeneration(nodeId, overridePrompt, postProcess, passData);
+    return submitResolved();
   }
   const key = JSON.stringify([initial.currentProjectId, nodeId]);
   if (owners.has(key) || pending) return { success: false, message: t('请先处理当前提示词选择。') };
@@ -354,7 +359,7 @@ export async function executeGenerationWithImagePromptChoice(
     const selected = resolveGenerationSelection(data, initial, rawPrompt);
     if (selected.error || !selected.model || !selected.provider || selected.workflowId) {
       releaseChoice();
-      return await executeGeneration(nodeId, overridePrompt, postProcess, passData);
+      return await submitResolved();
     }
     referenceInputs = captureReferenceInputs(initial, nodeId);
     let prompt = resolveProjectGenerationPrompt({ prompt: rawPrompt, data, settings, customStyles: initial.customStyles });
@@ -392,7 +397,7 @@ export async function executeGenerationWithImagePromptChoice(
     }
     if (!overflow) {
       releaseChoice();
-      return await executeGeneration(nodeId, overridePrompt, postProcess, passData);
+      return await submitResolved();
     }
     if (pending) {
       const message = t('请先处理当前提示词选择。');
@@ -420,7 +425,7 @@ export async function executeGenerationWithImagePromptChoice(
     if (replacement === undefined || !fresh()) return { success: false, message: t('已取消生成') };
     releaseChoice();
     return await executeGeneration(nodeId, overridePrompt, postProcess, passData, undefined, {
-      imagePromptResolution: { original: overflow.prompt, replacement },
+      imagePromptResolution: { original: overflow.prompt, replacement }, ...(confirmedRestart ? { confirmedRestart } : {}),
     });
   } catch (error) {
     if (controller.signal.aborted) return { success: false, message: t('已取消生成') };

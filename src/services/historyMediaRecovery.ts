@@ -1,16 +1,8 @@
 /** 输出历史只关联已生成的原任务；恢复不从错误文本或媒体地址重建请求。 */
 import type { OutputHistoryEntry } from '../types';
-import type { MediaTaskReceipt } from '../types/aiTypes';
 import type { PendingTask } from './pollManager';
 
-export function sameHistoryMediaTask(a: MediaTaskReceipt | undefined, b: MediaTaskReceipt | undefined): boolean {
-  return !!a && !!b && a.projectId === b.projectId && a.nodeId === b.nodeId
-    && a.taskId === b.taskId && a.attemptId === b.attemptId;
-}
-
-export function historyMediaTaskReceipt(task: PendingTask): MediaTaskReceipt {
-  return { projectId: task.projectId, nodeId: task.nodeId, taskId: task.taskId, attemptId: task.attemptId };
-}
+export { receiptForTask as historyMediaTaskReceipt, sameMediaReceipt as sameHistoryMediaTask } from './ai/mediaTaskReceipt';
 
 export function isHistoryMediaDownloadPending(task: PendingTask): boolean {
   return task.submitted && !!task.taskId && !task.terminalFailure && !task.mediaSubmissionUncertain

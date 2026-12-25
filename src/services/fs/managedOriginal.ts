@@ -23,11 +23,13 @@ const keyOf = (path: string) => mediaFileAllocationKey(stripVerbatimPrefix(path)
 /** Serialize lookup and exclusive publication across windows sharing this origin. */
 export async function withOriginalRootLock<T>(root: string, action: () => Promise<T>): Promise<T> {
   const key = keyOf(root);
-  if (globalThis.navigator?.locks) {
+  // 先按目录排队，再准备跨窗口锁名，避免后发请求因摘要先完成而抢占文件名。
+  const pending = Promise.resolve(queues.get(key)).catch(() => undefined).then(async () => {
+    const locks = globalThis.navigator?.locks;
+    if (!locks) return action();
     const digest = await sha256BytesHex(new TextEncoder().encode(key));
-    return navigator.locks.request('ai-canvas-original-' + digest, action);
-  }
-  const pending = Promise.resolve(queues.get(key)).catch(() => undefined).then(action);
+    return locks.request('ai-canvas-original-' + digest, action);
+  });
   queues.set(key, pending);
   try { return await pending; }
   finally { if (queues.get(key) === pending) queues.delete(key); }

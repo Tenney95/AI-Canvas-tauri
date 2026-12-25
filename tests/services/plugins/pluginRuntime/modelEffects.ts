@@ -7,6 +7,7 @@ import {
   outputToolPlugin,
 } from './pluginFixtures';
 import { expect, it } from 'vitest';
+import { pluginMediaUrl } from '../../../../src/services/plugins/pluginModelDelivery';
 import type { PluginInvocationResources } from '../../../../src/types/plugin';
 import {
   executeNodePluginTool,
@@ -409,9 +410,32 @@ export function registerModelEffectTests(mocks: PluginRuntimeMocks) {
     expect(result).toEqual({
       type: 'model.generate',
       ok: true,
-      value: { url: generatedUrl },
+      value: { url: expect.stringMatching(/^asset:\/\/localhost\/plugin-result\//) },
     });
-    expect(trustedMediaReferences).toContain(generatedUrl);
+    expect(JSON.stringify(result)).not.toContain(generatedUrl);
+    expect(trustedMediaReferences).toContain((result.value as { url: string }).url);
+  });
+
+  it('keeps all image candidates bound to the original host session in order', async () => {
+    const context = uiContext();
+    const images = ['first', 'second', 'third'].map((name) => ({
+      url: `asset://localhost/inputs/${name}.png`, width: 512, height: 512,
+    }));
+    mocks.generateImage.mockResolvedValueOnce({ ...images[0], additionalResults: images.slice(1), expectedOutputCount: 3 });
+    const result = await executePluginUiHostEffect({
+      ...context, permissions: ['models.invoke'], toolId: 'image-tool',
+      effect: { type: 'model.generate', modelId: 'image-model', prompt: '三张图' },
+      models: [{ id: 'image-model', name: '图像', provider: 'general', category: 'image' }],
+    });
+    expect(result.ok).toBe(true);
+    const value = result.value as { url: string; additionalUrls: string[] };
+    const refs = [value.url, ...value.additionalUrls];
+    expect(new Set(refs).size).toBe(3);
+    expect(context.trustedMediaReferences).toEqual(new Set(refs));
+    expect(refs.map((ref) => pluginMediaUrl(context.trustedMediaReferences, ref))).toEqual(images.map((item) => item.url));
+    expect(JSON.stringify(result)).not.toContain('inputs');
+    expect(() => pluginMediaUrl(new Set(refs), refs[1])).toThrow('引用已失效');
+    expect(mocks.generateImage).toHaveBeenCalledOnce();
   });
 
   it('passes media cancellation through and does not trust a model result after revocation', async () => {
@@ -426,7 +450,7 @@ export function registerModelEffectTests(mocks: PluginRuntimeMocks) {
       models: [{ id: 'image-model', name: '图像', provider: 'general', category: 'image' }],
       effect: { type: 'model.generate', modelId: 'image-model', prompt: '生成' },
     });
-    expect(mocks.generateImage).toHaveBeenCalledWith(expect.anything(), controller.signal);
+    expect(mocks.generateImage).toHaveBeenCalledWith(expect.anything(), controller.signal, expect.any(Function));
     expect(result).toMatchObject({ ok: false, error: '插件操作已取消' });
     expect(context.trustedMediaReferences.size).toBe(0);
   });

@@ -14,6 +14,8 @@ import { isWsagentSharedImagesNode, WSAGENT_MEDIA_CAPABILITY } from '../../types
 import WsagentConnectControl from '../assets/WsagentConnectControl';
 import WsagentProjectMediaPanel from './WsagentProjectMediaPanel';
 import NodePluginToolDialog from './shared/toolbar/NodePluginToolDialog';
+import PluginMediaRecovery from './shared/PluginMediaRecovery';
+import { pluginModelChoices, PLUGIN_MEDIA_TARGET_HINT } from '../../services/plugins/pluginMediaDestination';
 import { buildPluginModelCatalog } from '../../services/plugins/pluginModelCatalog';
 import {
   executePluginNode,
@@ -36,6 +38,8 @@ function PluginNode({ id, data, selected }: { id: string; data: BaseNodeData; se
   const plugins = useAppStore((state) => state.installedPlugins);
   const config = useAppStore((state) => state.config);
   const workflows = useAppStore((state) => state.workflows);
+  const projectId = useAppStore((state) => state.currentProjectId);
+  const native = useAppStore((state) => state.projectExecutionContext?.modelGeneration === 1);
   const updateNodeData = useAppStore((state) => state.updateNodeData);
   const showToast = useAppStore((state) => state.showToast);
   const [busy, setBusy] = useState(false);
@@ -65,8 +69,8 @@ function PluginNode({ id, data, selected }: { id: string; data: BaseNodeData; se
     [available],
   );
   const models = useMemo(
-    () => buildPluginModelCatalog(config, categories, workflows),
-    [categories, config, workflows],
+    () => pluginModelChoices(buildPluginModelCatalog(config, categories, workflows), native),
+    [categories, config, workflows, native],
   );
 
   const setValue = (fieldId: string, value: PluginJsonValue) => {
@@ -169,6 +173,9 @@ function PluginNode({ id, data, selected }: { id: string; data: BaseNodeData; se
         {available.node.description && (
           <p className={isWsagentNode ? 'ui-hint' : 'text-[11px] leading-4 text-canvas-text-muted'}>{available.node.description}</p>
         )}
+        {!native && available.permissions.includes('models.invoke') && <PluginMediaRecovery projectId={projectId}
+          nodeId={id} pluginId={available.pluginId} toolId={available.node.id} busy={busy} />}
+        {native && categories.some((kind) => kind !== 'text') && <p className="ui-hint">{t(PLUGIN_MEDIA_TARGET_HINT)}</p>}
         {available.node.fields.map((field) => {
           const value = values[field.id];
           const baseClass = 'mt-1 w-full rounded-md border border-canvas-border bg-canvas-surface px-2.5 py-2 text-xs text-canvas-text outline-none focus:border-indigo-400/60';

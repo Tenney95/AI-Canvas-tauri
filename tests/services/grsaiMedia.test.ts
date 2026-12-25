@@ -81,7 +81,7 @@ describe('GRSAI H3 独立视频合同', () => {
     const rejected = expect(generate()).rejects.toMatchObject({ name: 'MediaTaskPausedError' });
     await vi.runAllTimersAsync();
     await rejected;
-    expect(mocks.updatePendingTask).toHaveBeenCalledWith('node', expect.objectContaining({ taskId: 'slow-h3', submitted: true }), '', 'attempt');
+    expect(mocks.updatePendingTask).toHaveBeenCalledWith('node', expect.objectContaining({ taskId: 'slow-h3', submitted: true }), '', 'attempt', 'project');
     expect(mocks.removePendingTask).not.toHaveBeenCalled();
     expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
   });

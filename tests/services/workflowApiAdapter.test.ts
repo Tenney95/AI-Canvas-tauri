@@ -3,10 +3,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../src/store/useAppStore';
+import * as chatHistory from '../../src/services/chat/chatHistoryService';
 import { createAutodlH3WorkflowManifest } from '../../src/services/workflowApi/autodlWorkflowManifest';
 import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowApiDefinition';
 import * as workflowSeed from '../../src/services/workflowSeed';
 import { generateVideo } from '../../src/services/ai/generateVideo';
+import { resolveMediaDownloadRequest, workflowDownloadAccess } from '../../src/services/ai/mediaDownloadAccess';
+import { saveAll } from '../../src/services/ai/polling/pendingTaskLedger';
 import { runMediaGeneration } from '../../src/services/ai/generationRuntime';
 import { saveCloudWorkflowOutputs } from '../../src/services/workflowExecutionService';
 import {
@@ -129,6 +132,17 @@ describe('AutoDL 工作流输入合同', () => {
 });
 
 describe('AutoDL 提交、查询及恢复', () => {
+  it('新项目隔离损坏的旧队列，缺少原生守卫仍在提交前拒绝', async () => {
+    useAppStore.setState({ projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1,
+      runtimeEpoch: 'new', projectId: 'owner', projectEpoch: 1, canvasId: 'p1', canvasEpoch: 1, canvasRevision: 0, episodeId: null } });
+    localStorage.setItem('ai_canvas_pending_tasks', '{invalid-json');
+    try {
+      await expect(generate()).rejects.toThrow('工作流缺少原生画布提交守卫');
+      expect(submissions()).toHaveLength(0);
+      expect(localStorage.getItem('ai_canvas_pending_tasks')).toBe('{invalid-json');
+    } finally { localStorage.removeItem('ai_canvas_pending_tasks'); }
+  });
+
   it('声明式种子在新请求解析，停止后续查不重新解析或提交', async () => {
     const { manifest: declared } = createWorkflowApiDraft();
     declared.connectionId = 'autodl-test';
@@ -184,7 +198,7 @@ describe('AutoDL 提交、查询及恢复', () => {
     expect(result).toMatchObject({ provider: 'workflow-api', persistence: 'saved', workflowApiTaskId: taskId });
     expect(JSON.parse(submissions()[0][1].body)).toMatchObject({ duration: 12, resolution: '480p(1:1)', ref_audio_0: 'https://input.example/a.wav' });
     expect(mocks.persist).toHaveBeenCalledTimes(1);
-    completeWorkflowApiNodeTask('workflow-api-message-m1', taskId); expect(pending()).toEqual([]);
+    completeWorkflowApiNodeTask('workflow-api-message-m1', taskId, result.taskReceipt); expect(pending()).toEqual([]);
   });
   it('重启后等待原会话消息加载，再恢复查询和消息回填', async () => {
     const context = { projectId: 'p1', conversationId: 'c1', messageId: 'm1', deliveryMode: 'chat' as const };
@@ -209,7 +223,7 @@ describe('AutoDL 提交、查询及恢复', () => {
     expect(mocks.fetch.mock.calls[1][0]).toBe(`https://autodl.art/api/v1/comfyui/comfyui_workflow/result/${taskId}`);
     expect(pending()[0]).toMatchObject({ taskId, taskType: 'workflow-api', workflowApi: { state: 'save_pending' } });
     expect(JSON.stringify(pending())).not.toContain(key);
-    completeWorkflowApiNodeTask('n1', taskId); expect(pending()).toEqual([]);
+    completeWorkflowApiNodeTask('n1', taskId, outputs.taskReceipt); expect(pending()).toEqual([]);
   });
   it('排队/执行状态后成功，拒绝同时重复提交', async () => {
     remoteState = 'QUEUED'; const running = generate();
@@ -246,7 +260,7 @@ describe('AutoDL 提交、查询及恢复', () => {
   it('旧提交晚到不能覆盖同一节点的新提交记录', async () => {
     mocks.fetch.mockImplementationOnce(async () => {
       const previous = pending()[0];
-      savePendingTask({ ...previous, workflowApi: { ...previous.workflowApi!, attemptId: 'new-attempt' } });
+      saveAll([{ ...previous, workflowApi: { ...previous.workflowApi!, attemptId: 'new-attempt' } }]);
       return json({ code: 'Success', data: { task_id: taskId } });
     });
     await expect(generate()).rejects.toThrow('记录已变化');
@@ -480,5 +494,107 @@ describe('AutoDL 提交、查询及恢复', () => {
     await resumeWorkflowApiNodeTask('n1');
     expect(useAppStore.getState().nodes[0].data.status).toBe('loading');
     expect(pending()).toHaveLength(1);
+  });
+});
+
+describe('统一云工作流交付', () => {
+  it('AutoDL 保留原始 Token，第三方地址没有凭据', async () => {
+    const access = workflowDownloadAccess(manifest(), 'https://autodl.art');
+    const own = await resolveMediaDownloadRequest('https://autodl.art/result.mp4', access);
+    expect(own.downloadAccess?.headers).toEqual({ Authorization: key });
+    expect(await resolveMediaDownloadRequest('https://cdn.example/result.mp4', access)).toEqual({ url: 'https://cdn.example/result.mp4' });
+    expect(JSON.stringify(access)).not.toContain(key);
+  });
+  it('工作流只重存第 3 项和未开始的第 4 项，带原连接及取消信号', async () => {
+    resultItems = [1, 2, 3, 4].map((index) => ({
+      url: `https://cdn.example/${index}.mp4`, type: 'video', file_type: 'mp4', output_type: 'output',
+    }));
+    mocks.persist.mockImplementation(async (url: string) => {
+      if (mocks.persist.mock.calls.length === 3) throw new Error('disk offline');
+      const file = new URL(url).pathname;
+      return { mediaUrl: 'asset://localhost' + file, sourceUrl: url, filePath: 'project' + file };
+    });
+    await expect(generate()).rejects.toThrow();
+    expect(pending()[0].workflowApi?.state).toBe('save_pending');
+    await resumeWorkflowApiNodeTask('n1');
+    expect(mocks.persist.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/1.mp4', '/2.mp4', '/3.mp4', '/3.mp4', '/4.mp4']);
+    for (const call of mocks.persist.mock.calls) expect(call[4]).toMatchObject({
+      mediaDownloadAccess: { providerConfigId: 'autodl-test', origin: 'https://autodl.art' }, signal: expect.any(AbortSignal),
+    });
+    expect(useAppStore.getState().nodes[0].data.workflowApiOutputs).toHaveLength(4);
+    expect(submissions()).toHaveLength(1);
+    expect(pending()).toEqual([]);
+  });
+
+  it('远端任务号相同也不能让旧确认清除新尝试', async () => {
+    const original = await generate();
+    const task = pending()[0];
+    saveAll([{ ...task, attemptId: 'next', workflowApi: { ...task.workflowApi!, attemptId: 'next' } }]);
+    completeWorkflowApiNodeTask('n1', task.taskId);
+    completeWorkflowApiNodeTask('n1', task.taskId, original.taskReceipt);
+    expect(pending()[0].attemptId).toBe('next');
+  });
+
+  it.each(['原结果', '已替换'])('画布回填后对话保存失败，%s断网时不再查询、提交或重复写历史', async (mode) => {
+    const context = { projectId: 'p1', conversationId: 'c1', messageId: 'm1', deliveryMode: 'both' as const };
+    useAppStore.setState({ messages: [{ id: 'm1', conversationId: 'c1', role: 'assistant', content: '', timestamp: 1, status: 'done' }] });
+    const history = vi.fn(async () => {});
+    useAppStore.setState({ recordOutputHistory: history });
+    const write = vi.spyOn(chatHistory, 'persistMessage').mockImplementation(async (current) => {
+      if (current.mediaStatus === 'succeeded') throw new Error('disk offline');
+    });
+    try {
+      await executeWorkflowApi({ workflowId: 'wf1', nodeId: 'n1', taskContext: context, prompt: '猫', references: refs() });
+      const requests = mocks.fetch.mock.calls.length;
+      mocks.fetch.mockRejectedValue(new Error('offline'));
+      await resumeWorkflowApiNodeTask('n1');
+      expect(pending()[0].deliveredNodeStamp).toBeTruthy();
+      expect(useAppStore.getState().nodes[0].data.status).toBe('success');
+      expect(useAppStore.getState().messages[0].mediaStatus).toBe('paused');
+      expect(history).toHaveBeenCalledOnce();
+      write.mockResolvedValue(undefined);
+      if (mode === '已替换') useAppStore.getState().updateNodeDataTransient('n1', { videoUrl: 'asset://localhost/other' });
+      await resumeWorkflowApiNodeTask('n1');
+      expect(history).toHaveBeenCalledOnce();
+      expect(mocks.fetch).toHaveBeenCalledTimes(requests);
+      expect(mocks.persist).toHaveBeenCalledOnce();
+      expect(submissions()).toHaveLength(1);
+      if (mode === '已替换') {
+        expect(useAppStore.getState().nodes[0].data.videoUrl).toBe('asset://localhost/other');
+        expect(pending()).toHaveLength(1);
+      } else {
+        expect(pending()).toEqual([]);
+        expect(useAppStore.getState().messages[0].mediaStatus).toBe('succeeded');
+      }
+    } finally { write.mockRestore(); }
+  });
+
+  it.each(['写入失败', '换成新结果', '删除消息'])('恢复中%s，不能提前清账或覆盖结果', async (mode) => {
+    const context = { projectId: 'p1', conversationId: 'c1', messageId: 'm1', deliveryMode: 'chat' as const };
+    const message = { id: 'm1', conversationId: 'c1', role: 'assistant' as const, content: '', timestamp: 1, status: 'done' as const };
+    useAppStore.setState({ messages: [message] });
+    const tracking = 'workflow-api-message-m1';
+    const write = vi.spyOn(chatHistory, 'persistMessage').mockImplementation(async (current) => {
+      if (current.mediaStatus !== 'succeeded') return;
+      if (mode === '写入失败') throw new Error('disk offline');
+      if (mode === '删除消息') useAppStore.setState({ messages: [] });
+      else useAppStore.setState({ messages: [{ ...message, mediaResult: { ...current.mediaResult!, id: 'new',
+        url: 'asset://localhost/different.mp4', taskReceipt: undefined } }] });
+    });
+    try {
+      await executeWorkflowApi({ workflowId: 'wf1', taskContext: context, prompt: '猫', references: refs() });
+      await resumeWorkflowApiNodeTask(tracking);
+      expect(write.mock.calls.some(([item]) => item.mediaStatus === 'succeeded')).toBe(true);
+      expect(pending()[0].workflowApi?.state).toBe('save_pending');
+      expect(useAppStore.getState().messages[0]?.mediaResult?.id).toBe(mode === '换成新结果' ? 'new' : undefined);
+      if (mode === '写入失败') {
+        write.mockResolvedValue(undefined);
+        await resumeWorkflowApiNodeTask(tracking);
+        expect(pending()).toEqual([]);
+        expect(useAppStore.getState().messages[0].mediaStatus).toBe('succeeded');
+      }
+      expect(mocks.persist).toHaveBeenCalledOnce();
+      expect(submissions()).toHaveLength(1);
+    } finally { write.mockRestore(); }
   });
 });

@@ -44,6 +44,8 @@ import { generateText } from '../ai/generateText';
 import { isCodexTextRef } from '../ai/codexTextModel';
 import { CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
 import { generateImage } from '../ai/generateImage';
+import { pluginMediaDestination, pluginModelChoices, PLUGIN_MEDIA_TARGET_HINT } from './pluginMediaDestination';
+import { deliverPluginModelMedia, pluginMediaUrl, resolvePluginMediaFields } from './pluginModelDelivery';
 import { generateVideo } from '../ai/generateVideo';
 import { generateAudio } from '../ai/generateAudio';
 import { moveToTrash, saveBinaryToProjectData } from '../fileService';
@@ -306,10 +308,10 @@ export function buildNodeToolModelCatalog(
   pluginTool: AvailableNodePluginTool,
 ): PluginModelSummary[] {
   if (!pluginTool.permissions.includes('models.read')) return [];
-  return buildPluginModelCatalog(
-    useAppStore.getState().config,
-    collectDeclaredModelCategories(pluginTool.tool.dialog?.fields ?? []),
-  );
+  const state = useAppStore.getState();
+  const plugin = state.installedPlugins.find((item) => item.id === pluginTool.pluginId);
+  return pluginModelChoices(buildPluginModelCatalog(state.config, collectDeclaredModelCategories(pluginTool.tool.dialog?.fields ?? [])),
+    state.projectExecutionContext?.modelGeneration === 1, pluginMediaDestination(plugin, pluginTool.tool));
 }
 
 export function getAvailablePluginNodes(plugins: InstalledPlugin[]): AvailablePluginNode[] {
@@ -440,9 +442,13 @@ async function executeModelEffect(
   models: PluginModelSummary[],
   nodeId: string,
   /** 已通过来源校验的参考图：连线输入与插件显式提交的 imageUrls。 */
-  imageUrls: string[],
-  signal?: AbortSignal,
+  references: string[],
+  context: PluginHostEffectContext,
+  assertFresh: () => void,
 ): Promise<PluginJsonValue> {
+  const { signal, mediaScope, resourceReadContext } = context;
+  if (!resourceReadContext) throw new Error('插件资源会话已失效');
+  const imageUrls = references.map((url) => pluginMediaUrl(mediaScope, url));
   const model = models.find((item) => item.id === effect.modelId);
   if (!model || model.provider === CODEX_EXTERNAL_PROVIDER_ID || isCodexTextRef(model.id)) {
     throw new Error('插件请求的模型不在当前可调用列表中');
@@ -452,39 +458,42 @@ async function executeModelEffect(
   if (model.category === 'text') {
     return { text: await generateText({ ...common, imageUrls, signal }) };
   }
-  if (model.category === 'image') {
-    const result = await generateImage({
-      ...common,
-      imageSize: stringParameter(parameters, 'imageSize'),
-      aspectRatio: stringParameter(parameters, 'aspectRatio'),
-      image_urls: imageUrls,
-    }, signal);
-    return { url: result.url };
-  }
-  if (model.category === 'video') {
-    const result = await generateVideo({
-      ...common,
-      videoResolution: numberParameter(parameters, 'videoResolution'),
-      videoFps: numberParameter(parameters, 'videoFps'),
-      videoFrames: numberParameter(parameters, 'videoFrames'),
-      seedanceResolution: stringParameter(parameters, 'resolution'),
-      seedanceRatio: stringParameter(parameters, 'aspectRatio'),
-      seedanceDuration: numberParameter(parameters, 'duration'),
-      generateAudio: typeof parameters.generateAudio === 'boolean' ? parameters.generateAudio : undefined,
-    }, signal);
-    return { url: result.url };
-  }
-  const result = await generateAudio({
-    ...common,
-    audioVoice: stringParameter(parameters, 'voice') as never,
-    audioFormat: stringParameter(parameters, 'format') as never,
-    audioSpeed: numberParameter(parameters, 'speed'),
-    musicTitle: stringParameter(parameters, 'title'),
-    musicLyrics: stringParameter(parameters, 'lyrics'),
-    musicBpm: numberParameter(parameters, 'bpm'),
-    musicDuration: numberParameter(parameters, 'duration'),
-  }, signal);
-  return { url: result.url, title: result.title ?? null, lyrics: result.lyrics ?? null };
+  if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1) throw new Error(PLUGIN_MEDIA_TARGET_HINT);
+  if (model.provider === 'comfyui') throw new Error('插件工作流需要绑定画布生成节点');
+  return deliverPluginModelMedia({
+    nodeId, projectId: context.projectId, pluginId: context.pluginId, toolId: context.toolId,
+    sourceDigest: resourceReadContext.sourceDigest, revisionDigest: resourceReadContext.revisionDigest,
+    kind: model.category, scope: mediaScope, request: [model.id, model.provider, effect.prompt, imageUrls, parameters], signal,
+    assertFresh, execute: (trackingId, beforeSubmit) => {
+      const input = { ...common, nodeId: trackingId };
+      if (model.category === 'image') return generateImage({
+        ...input, collectCandidates: true,
+        imageSize: stringParameter(parameters, 'imageSize'),
+        aspectRatio: stringParameter(parameters, 'aspectRatio'),
+        image_urls: imageUrls,
+      }, signal, beforeSubmit);
+      if (model.category === 'video') return generateVideo({
+        ...input,
+        videoResolution: numberParameter(parameters, 'videoResolution'),
+        videoFps: numberParameter(parameters, 'videoFps'),
+        videoFrames: numberParameter(parameters, 'videoFrames'),
+        seedanceResolution: stringParameter(parameters, 'resolution'),
+        seedanceRatio: stringParameter(parameters, 'aspectRatio'),
+        seedanceDuration: numberParameter(parameters, 'duration'),
+        generateAudio: typeof parameters.generateAudio === 'boolean' ? parameters.generateAudio : undefined,
+      }, signal, beforeSubmit);
+      return generateAudio({
+        ...input,
+        audioVoice: stringParameter(parameters, 'voice') as never,
+        audioFormat: stringParameter(parameters, 'format') as never,
+        audioSpeed: numberParameter(parameters, 'speed'),
+        musicTitle: stringParameter(parameters, 'title'),
+        musicLyrics: stringParameter(parameters, 'lyrics'),
+        musicBpm: numberParameter(parameters, 'bpm'),
+        musicDuration: numberParameter(parameters, 'duration'),
+      }, signal, beforeSubmit);
+    },
+  });
 }
 
 /**
@@ -497,6 +506,7 @@ interface PluginHostEffectContext {
   projectId: string;
   title: string;
   permissions: PluginPermission[];
+  mediaScope: Set<string>;
   resources?: PluginInvocationResources;
   resourceReadContext?: PluginResourceReadContext;
   pluginNode?: AvailablePluginNode;
@@ -609,7 +619,7 @@ async function executeHostEffect(
         value = await generateUiSliceImage({ prompt: modelEffect.prompt, model: model.id, provider: model.provider,
           image_urls: imageUrls }, nodeId, context.sliceImage, context.signal, assertFresh);
       } else {
-        value = await executeModelEffect(modelEffect, models, nodeId, [...new Set(imageUrls)], context.signal);
+        value = await executeModelEffect(modelEffect, models, nodeId, [...new Set(imageUrls)], context, assertFresh);
       }
       assertFresh();
       return {
@@ -844,6 +854,7 @@ export async function executePluginNode(
   const trustedMediaReferences = pluginNode.runtime === 'javascript'
     ? collectPluginNodeMediaReferences(pluginNode, inputs)
     : undefined;
+  const mediaScope = trustedMediaReferences ?? new Set<string>();
   let effectResult: PluginNodeHostEffectResult | undefined;
   const effectCounts: Record<string, number> = {};
 
@@ -916,6 +927,7 @@ export async function executePluginNode(
         reserveToolEffect(effectCounts, result.effect);
         effectResult = await executeHostEffect(
           {
+            mediaScope,
             pluginId: pluginNode.pluginId,
             toolId: pluginNode.node.id,
             projectId,
@@ -940,7 +952,11 @@ export async function executePluginNode(
 
       const current = assertFresh();
       const nextValues = { ...(values ?? {}), ...(result.data?.values ?? {}) };
-      const nextOutputs = result.data?.outputs ?? {};
+      const nextOutputs = { ...result.data?.outputs };
+      for (const port of pluginNode.node.outputs) {
+        const value = nextOutputs[port.id];
+        if (typeof value === 'string' && ['image', 'video', 'audio'].includes(port.type)) nextOutputs[port.id] = pluginMediaUrl(mediaScope, value);
+      }
       current.updateNodeData(nodeId, {
         pluginValues: nextValues,
         status: 'success',
@@ -1148,6 +1164,7 @@ export async function executeNodePluginTool(
   const trustedMediaReferences = pluginTool.runtime === 'javascript'
     ? executionLease?.trustedMediaReferences ?? new Set<string>()
     : undefined;
+  const mediaScope = trustedMediaReferences ?? new Set<string>();
   let effectResult: PluginNodeHostEffectResult | undefined;
   const effectCounts: Record<string, number> = {};
   const execution = watchPluginExecution(pluginTool.pluginId, sourceDigest, revisionDigest, guard, executionLease?.signal ?? cancellation.signal);
@@ -1273,6 +1290,7 @@ export async function executeNodePluginTool(
         reserveToolEffect(effectCounts, result.effect);
         effectResult = await executeHostEffect(
           {
+            mediaScope,
             pluginId: pluginTool.pluginId,
             toolId: pluginTool.tool.id,
             projectId,
@@ -1294,7 +1312,7 @@ export async function executeNodePluginTool(
       }
 
       const current = assertExecutionFresh();
-      const data = preserveHostShotVideos(result.data ?? {}, pluginTool.tool.output.mode === 'update-current'
+      const data = preserveHostShotVideos(resolvePluginMediaFields(mediaScope, result.data ?? {}), pluginTool.tool.output.mode === 'update-current'
         ? current.nodes.find((node) => node.id === nodeId)?.data.shotlistRows : undefined);
 
       if (pluginTool.tool.output.mode === 'update-current') {
@@ -1335,7 +1353,9 @@ export async function executeNodePluginTool(
         const assertFresh = () => {
           assertExecutionFresh();
         };
-        let nodeSet = result.nodeSet;
+        let nodeSet = { ...result.nodeSet, nodes: result.nodeSet.nodes.map((item) => ({
+          ...item, data: resolvePluginMediaFields(mediaScope, item.data),
+        })) };
         if (hostTask) {
           if (nodeSet.nodes.some((item) => item.generation)
             || !installedPlugin.manifest.requiredCapabilities?.includes('video.replicaPipeline')) {
@@ -1442,6 +1462,7 @@ export async function executePluginUiHostEffect(options: {
   const result = await executeHostEffect(
     {
       pluginId: options.pluginId,
+      mediaScope: options.trustedMediaReferences,
       toolId: options.toolId,
       projectId: options.projectId,
       title: options.title,

@@ -3,31 +3,51 @@
  */
 import type { ApiProviderConfig, WorkflowDefinition } from '../types';
 import type { RunningHubConnectionId, RunningHubSiteId } from '../types/runninghub';
+import type { MediaDownloadAccess, MediaTaskReceipt } from '../types/aiTypes';
 import type { CloudWorkflowOutput } from '../types/workflowApi';
 import { resolveWorkflowApiInputValues } from './workflowApi/autodlWorkflowManifest';
 import { resolveRunningHubCredential } from './runninghubSiteCredentials';
 
+export interface CloudDeliveryOptions {
+  signal?: AbortSignal;
+  receipt?: MediaTaskReceipt;
+  mediaDownloadAccess?: MediaDownloadAccess;
+}
+
 /** 两个云 adapter 共用保存及新鲜度检查；具体端点、上传、查询不在这里。 */
 export async function saveCloudWorkflowOutputs(
   outputs: CloudWorkflowOutput[], projectId: string | null, label: string,
-  isCurrent: () => boolean, providerLabel: string,
+  isCurrent: () => boolean, providerLabel: string, options: CloudDeliveryOptions = {},
 ): Promise<CloudWorkflowOutput[]> {
-  const { persistMediaUrlToProjectData, isTauriEnv } = await import('./fileService');
+  const [{ persistMediaResult }, { isTauriEnv }] = await Promise.all([import('./ai/mediaResultPersistence'), import('./fileService')]);
   const saved: CloudWorkflowOutput[] = [];
+  if (options.receipt && projectId !== options.receipt.projectId) throw new Error('原任务和保存项目不一致');
+  const { cloudOutputCheckpoint } = await import('./ai/cloudOutputCheckpoint');
+  const checkpoint = await cloudOutputCheckpoint(options.receipt);
   const assertCurrent = () => {
+    options.signal?.throwIfAborted();
     if (!isCurrent()) throw new Error('画布已变化，任务已保留，请继续查询');
   };
-  for (const output of outputs) {
+  for (const [index, output] of outputs.entries()) {
     assertCurrent();
+    const existing = await checkpoint?.restore(index, output).catch(() => undefined);
+    assertCurrent();
+    if (existing) { saved.push(existing); continue; }
     const result = projectId
-      ? output.kind === 'video' && /^https?:/i.test(output.url)
-        ? await persistMediaUrlToProjectData(output.url, projectId, 'ai-video', label, { assertCurrent, retryVideoDownload: true })
-        : await persistMediaUrlToProjectData(output.url, projectId, `ai-${output.kind}`, label)
+      ? await persistMediaResult({ url: output.url, mediaDownloadAccess: options.mediaDownloadAccess }, {
+        projectId, nodeType: `ai-${output.kind}`, label, remoteVideo: { assertCurrent },
+        ...(options.signal ? { transfer: { signal: options.signal, assertCurrent } } : {}),
+      })
       : { mediaUrl: output.url, sourceUrl: output.url, filePath: undefined };
     assertCurrent();
     if (projectId && isTauriEnv() && !result.filePath) throw new Error(`${providerLabel} 生成已完成，但产物保存失败，可继续查询重试保存`);
-    saved.push({ ...output, url: result.mediaUrl, sourceUrl: result.sourceUrl, filePath: result.filePath });
+    const completed = { ...output, url: result.mediaUrl, sourceUrl: result.sourceUrl, filePath: result.filePath };
+    await checkpoint?.save(index, output, completed).catch(() => undefined);
+    assertCurrent();
+    saved.push(completed);
   }
+  await checkpoint?.seal(outputs).catch(() => undefined);
+  assertCurrent();
   return saved;
 }
 
@@ -37,6 +57,15 @@ export function getCloudWorkflowPersistedOutput(outputs: CloudWorkflowOutput[] |
   return { mediaUrl: output.url, assetUrl: output.url, sourceUrl: output.sourceUrl ?? output.url,
     outputUrl: output.sourceUrl ?? output.url, filePath: output.filePath,
     persistence: output.filePath ? 'saved' as const : 'skipped' as const, persistError: undefined };
+}
+
+/** 只在本次输出集合内按完整地址匹配，不能跨项目或跨任务按 URL 缓存。 */
+export function savedWorkflowMedia(result: {
+  url: string;
+  workflowApiOutputs?: CloudWorkflowOutput[];
+  runninghubOutputs?: CloudWorkflowOutput[];
+}) {
+  return getCloudWorkflowPersistedOutput(result.workflowApiOutputs ?? result.runninghubOutputs, result.url);
 }
 
 export function isRunningHubWorkflow(workflow?: WorkflowDefinition): boolean {

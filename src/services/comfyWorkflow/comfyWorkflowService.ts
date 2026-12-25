@@ -7,6 +7,7 @@ import { applyAudioSpeechSettings, audioSpeechModeIssue, resolveAudioSpeechWorkf
 import { extractComfyUIIONodes } from '../comfyUIWindowService';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { useAppStore } from '../../store/useAppStore';
+import { advanceMediaReceipt } from '../ai/legacyMediaSubmission';
 import { comfyBaseUrlFor } from './comfyServers';
 import type { WorkflowDefinition, WorkflowIONode, WorkflowIONodeType } from '../../types';
 import type { AIAudioGenParams, AIGenerateParams, AIImageGenParams, AIVideoGenParams, AudioSpeechSettings, MediaTaskReceipt } from '../../types/aiTypes';
@@ -88,17 +89,17 @@ export async function cancelComfyUINodeTask(nodeId: string): Promise<'remote-end
     return 'remote-ended';
   }
   // 标记后再中止本地等待；远端取消失败时仍可重试，不能丢失任务身份。
-  updatePendingTask(nodeId, { comfyRecoveryState: 'cancel_pending' }, task.taskId, task.attemptId);
+  updatePendingTask(nodeId, { comfyRecoveryState: 'cancel_pending' }, task.taskId, task.attemptId, task.projectId);
   cancelNodePolling(nodeId, true);
 
   const baseUrl = task.baseUrl.replace(/\/+$/, '');
   const promptId = task.taskId;
   if (!await cancelComfyPrompt(baseUrl, promptId)) {
-    updatePendingTask(nodeId, { comfyRecoveryState: 'disconnected' }, promptId, task.attemptId);
+    updatePendingTask(nodeId, { comfyRecoveryState: 'disconnected' }, promptId, task.attemptId, task.projectId);
     pauseMediaTask(task, undefined, 'query_interrupted');
     return 'local-stopped';
   }
-  removePendingTask(nodeId, promptId, task.attemptId);
+  removePendingTask(nodeId, promptId, task.attemptId, task.projectId);
   return 'remote-ended';
 }
 
@@ -837,17 +838,17 @@ export async function promptComfyUIWorkflow(
   beforeSubmit?: () => void | Promise<void>,
   finalCheck?: () => void,
   receipt?: MediaTaskReceipt,
-  native?: { sending: () => void; received: (taskId: string) => Promise<void>; rejected: () => void },
+  hooks?: { sending: () => void; received: (taskId: string) => Promise<void>; rejected: () => void },
 ): Promise<string> {
   await progressSession?.waitUntilReady();
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
   if (beforeSubmit) await beforeSubmit();
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
   finalCheck?.();
-  if (receipt && !updatePendingTask(receipt.nodeId, { mediaSubmissionUncertain: true }, '', receipt.attemptId)) {
+  if (receipt && !updatePendingTask(receipt.nodeId, { mediaSubmissionUncertain: true }, '', receipt.attemptId, receipt.projectId)) {
     throw new Error('ComfyUI 提交记录已变化，请核对原任务后重新操作');
   }
-  native?.sending();
+  hooks?.sending();
   const promptRes = await comfyFetch(`${baseUrl}/prompt`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -858,43 +859,41 @@ export async function promptComfyUIWorkflow(
     signal,
   });
 
-  if (!promptRes.ok) {
-    if (promptRes.status >= 400 && promptRes.status < 500 && ![408, 429].includes(promptRes.status)) native?.rejected();
-    // 网关超时或 5xx 可能发生在后端已排队之后，不能据此解除防重。
-    if (receipt && promptRes.status >= 400 && promptRes.status < 500 && promptRes.status !== 408) {
-      updatePendingTask(receipt.nodeId, { mediaSubmissionUncertain: false }, '', receipt.attemptId);
+  const errorBody = promptRes.ok ? undefined : await promptRes.text().catch(() => '');
+  let promptResult: { prompt_id?: string; error?: unknown } | undefined;
+  if (errorBody === undefined) promptResult = await promptRes.json();
+  else {
+    try { promptResult = JSON.parse(errorBody); } catch { /* 非 JSON 的错误按 HTTP 状态处理。 */ }
+  }
+  const id = promptResult?.prompt_id;
+  if (typeof id !== 'string' || !id.trim()) {
+    // 429、超时、5xx 和残缺响应都不能证明请求没有排队。
+    if (promptRes.ok ? !!promptResult?.error : promptRes.status >= 400 && promptRes.status < 500 && ![408, 429].includes(promptRes.status)) {
+      hooks?.rejected();
+      if (receipt) updatePendingTask(receipt.nodeId, { mediaSubmissionUncertain: false }, '', receipt.attemptId, receipt.projectId);
     }
-    const errorBody = await promptRes.text().catch(() => '');
-    throw new Error(formatComfyPromptError(promptRes.status, errorBody));
-  }
-
-  const promptResult = (await promptRes.json()) as { prompt_id?: string; error?: string };
-  if (typeof promptResult.prompt_id === 'string' && promptResult.prompt_id.trim()) await native?.received(promptResult.prompt_id);
-  if (promptResult.error) {
-    if (!promptResult.prompt_id) native?.rejected();
-    if (receipt) updatePendingTask(receipt.nodeId, { mediaSubmissionUncertain: false }, '', receipt.attemptId);
-    throw new Error(`ComfyUI 错误: ${promptResult.error}`);
-  }
-  if (typeof promptResult.prompt_id !== 'string' || !promptResult.prompt_id.trim()) {
+    if (!promptRes.ok) throw new Error(formatComfyPromptError(promptRes.status, errorBody ?? ''));
+    if (promptResult?.error) throw new Error(`ComfyUI 错误: ${promptResult.error}`);
     throw new Error('ComfyUI 未返回 prompt_id');
   }
-
+  // 部分中转会同时返回错误和已受理 ID。以 ID 为准，只查这一次请求。
+  await hooks?.received(id);
   // 即使本地已经停止，已收到的远端身份也必须先落盘。不能把成功回执当作未提交丢掉。
   if (receipt) {
     const accepted = updatePendingTask(receipt.nodeId, {
-      taskId: promptResult.prompt_id, submitted: true, baseUrl, mediaSubmissionUncertain: false,
+      taskId: id, submitted: true, baseUrl, mediaSubmissionUncertain: false,
       comfyRecoveryState: signal?.aborted ? 'disconnected' : undefined,
       mediaRecoveryState: signal?.aborted ? 'query_paused' : undefined,
       mediaRecoveryReason: signal?.aborted ? 'query_interrupted' : undefined,
-    }, '', receipt.attemptId);
+    }, '', receipt.attemptId, receipt.projectId);
     if (!accepted) throw new Error('ComfyUI 回执所属记录已变化，请在服务端核对原任务');
     if (signal?.aborted) {
       cancelLateDeletedComfyTask(signal, accepted);
       pauseMediaTask(accepted, undefined, 'query_interrupted');
     }
   }
-  progressSession?.bindPrompt(promptResult.prompt_id);
-  return promptResult.prompt_id;
+  progressSession?.bindPrompt(id);
+  return id;
 }
 
 async function submitNativeComfyMedia(input: { nodeId?: string; category: 'image' | 'video' | 'audio'; workflow: WorkflowDefinition;
@@ -958,7 +957,7 @@ export async function executeComfyUITextGenerate(
     const outputNodeIds = getComfyTextOutputNodeIds(workflowObj);
     if (!outputNodeIds.length) throw new Error('ComfyUI 文本工作流缺少官方 SaveText 输出节点，请先在工作流中添加');
     if (outputNodeIds.length !== 1) throw new Error('ComfyUI 文本工作流包含多个 SaveText 输出，请仅保留一个最终文本输出节点');
-    if (pendingReceipt && !updatePendingTask(pendingReceipt.nodeId, { comfyTextOutputNodeIds: outputNodeIds }, '', pendingReceipt.attemptId)) {
+    if (pendingReceipt && !updatePendingTask(pendingReceipt.nodeId, { comfyTextOutputNodeIds: outputNodeIds }, '', pendingReceipt.attemptId, pendingReceipt.projectId)) {
       throw new Error('ComfyUI 文本提交记录已变化，请核对原任务后重新操作');
     }
     if (params.nodeId && projectId) progressSession = createComfyProgressSession({ baseUrl, projectId,
@@ -976,7 +975,7 @@ export async function executeComfyUITextGenerate(
     const text = await readComfyTextOutput(result, signal);
     if (pendingReceipt) {
       retainPending = true;
-      updatePendingTask(pendingReceipt.nodeId, { comfyRecoveryState: 'save_pending' }, submittedTaskId, pendingReceipt.attemptId);
+      advanceMediaReceipt({ ...pendingReceipt, taskId: submittedTaskId }, { comfyRecoveryState: 'save_pending' });
     }
     await applyConfiguredComfyMemoryPolicy(baseUrl);
     return { text, ...(params.nodeId && projectId ? { comfyTaskId: submittedTaskId } : {}) };
@@ -992,14 +991,14 @@ export async function executeComfyUITextGenerate(
         comfyRecoveryState: error instanceof ComfyOutputUnavailableError ? 'output_unavailable'
           : error instanceof RangeError ? 'save_pending' : 'disconnected',
         comfyQueryHttpStatus: error instanceof ComfyQueryAuthorizationError ? error.status : undefined,
-      }, submittedTaskId, pendingReceipt.attemptId);
+      }, submittedTaskId, pendingReceipt.attemptId, pendingReceipt.projectId);
     }
     if (submittedTaskId && !(error instanceof ComfyPendingError) && !signal?.aborted) await applyConfiguredComfyMemoryPolicy(comfyUrl);
     throw error;
   } finally {
     progressSession?.close();
-    if (params.nodeId && cleanupNodePolling(params.nodeId, nodeSignal) !== false && !retainPending) {
-      removePendingTask(params.nodeId, submittedTaskId, pendingReceipt?.attemptId);
+    if (params.nodeId && cleanupNodePolling(params.nodeId, nodeSignal) !== false && pendingReceipt && !retainPending) {
+      removePendingTask(params.nodeId, submittedTaskId ?? pendingReceipt.taskId, pendingReceipt.attemptId, pendingReceipt.projectId);
     }
   }
 }
@@ -1015,7 +1014,7 @@ type ComfyMediaExecution = {
   | { category: 'audio'; params: AIAudioGenParams; referenceAudioUrls: string[]; promptMedia: ComfyPromptMedia }
 );
 
-type ComfyImageResult = { url: string; width: number; height: number; comfyTaskId?: string };
+type ComfyImageResult = { url: string; width: number; height: number; comfyTaskId?: string; taskReceipt?: MediaTaskReceipt };
 type ComfyMediaResult = { url: string; width?: number; height?: number; comfyTaskId?: string; taskReceipt?: MediaTaskReceipt };
 const COMFY_MEDIA_NAMES = { image: '图片', video: '视频', audio: '音频' } as const;
 
@@ -1162,27 +1161,21 @@ async function executeComfyMedia(options: ComfyMediaExecution): Promise<ComfyMed
     const result = await pollComfyHistory(baseUrl, promptId, `ComfyUI ${COMFY_MEDIA_NAMES[category]}生成超时（1 小时）`,
       (outputs) => resolveComfyOutputUrl(baseUrl, outputs, outputKinds), signal);
 
+    // 所有媒体在保存和回填之后才确认。旧调用方仍可读取非视频的 comfyTaskId。
+    let taskReceipt: MediaTaskReceipt | undefined;
+    if (pendingReceipt) {
+      retainPending = true;
+      taskReceipt = advanceMediaReceipt({ ...pendingReceipt, taskId: promptId }, {
+        ...(category === 'video' ? { videoRecoveryState: 'paused' as const } : {}),
+        comfyRecoveryState: 'save_pending', mediaRecoveryState: 'delivery_pending', comfyOutputFile: result.file,
+      });
+    }
     if (category === 'video') {
-      // 远端完成不等于已交付：调用方保存文件并回填节点后才清理任务。
-      // 保存期间退出应用或画布变更时，仍可按原 promptId 续取视频。
-      let taskReceipt: MediaTaskReceipt | undefined;
-      if (pendingReceipt) {
-        retainPending = true;
-        taskReceipt = updatePendingTask(pendingReceipt.nodeId, {
-          videoRecoveryState: 'paused', comfyRecoveryState: 'save_pending',
-          mediaRecoveryState: 'delivery_pending', comfyOutputFile: result.file,
-        }, promptId, pendingReceipt.attemptId);
-        if (!taskReceipt) throw new Error('ComfyUI 回执所属记录已变化，请在服务端核对原任务');
-      }
       // 可选显存释放的响应不能阻塞下载和回填。
       void withComfyQueryTimeout((releaseSignal) => applyConfiguredComfyMemoryPolicy(baseUrl, releaseSignal)).catch(() => {});
       return { url: result.url, ...(taskReceipt ? { taskReceipt } : {}) };
     }
 
-    if (params.nodeId && projectId) {
-      retainPending = true;
-      updatePendingTask(params.nodeId, { comfyRecoveryState: 'save_pending', comfyOutputFile: result.file }, promptId, pendingReceipt?.attemptId);
-    }
     let dimensions = dimensionInjection?.dimensions;
     if (dimensions && hasDimensionParameters) {
       try {
@@ -1200,7 +1193,7 @@ async function executeComfyMedia(options: ComfyMediaExecution): Promise<ComfyMed
       }
     }
     await applyConfiguredComfyMemoryPolicy(baseUrl);
-    return { url: result.url, ...dimensions, ...(params.nodeId && projectId ? { comfyTaskId: promptId } : {}) };
+    return { url: result.url, ...dimensions, ...(taskReceipt ? { comfyTaskId: promptId, taskReceipt } : {}) };
   } catch (error) {
     const interrupted = interruptedComfySubmission(pendingReceipt, submittedTaskId);
     if (interrupted) {
@@ -1213,7 +1206,7 @@ async function executeComfyMedia(options: ComfyMediaExecution): Promise<ComfyMed
       if (params.nodeId && nodeSignal && isNodePollingCurrent(params.nodeId, nodeSignal)) {
         updatePendingTask(params.nodeId, { comfyRecoveryState: error instanceof ComfyOutputUnavailableError ? 'output_unavailable'
           : outputReceived ? 'save_pending' : 'disconnected',
-          comfyQueryHttpStatus: error instanceof ComfyQueryAuthorizationError ? error.status : undefined }, submittedTaskId, pendingReceipt?.attemptId);
+          comfyQueryHttpStatus: error instanceof ComfyQueryAuthorizationError ? error.status : undefined }, submittedTaskId, pendingReceipt?.attemptId, pendingReceipt?.projectId);
       }
     }
     if (category === 'video' && retainPending && params.nodeId && nodeSignal && isNodePollingCurrent(params.nodeId, nodeSignal)) {
@@ -1230,8 +1223,8 @@ async function executeComfyMedia(options: ComfyMediaExecution): Promise<ComfyMed
     throw error;
   } finally {
     progressSession?.close();
-    if (params.nodeId && cleanupNodePolling(params.nodeId, nodeSignal) !== false && !retainPending && !nativeMode) {
-      removePendingTask(params.nodeId, submittedTaskId, pendingReceipt?.attemptId);
+    if (params.nodeId && cleanupNodePolling(params.nodeId, nodeSignal) !== false && pendingReceipt && !retainPending && !nativeMode) {
+      removePendingTask(params.nodeId, submittedTaskId ?? pendingReceipt.taskId, pendingReceipt.attemptId, pendingReceipt.projectId);
     }
   }
 }
@@ -1270,6 +1263,6 @@ export async function executeComfyUIAudioGenerate(
   referenceAudioUrls: string[] = [],
   promptMedia: ComfyPromptMedia = {},
   beforeSubmit?: () => void | Promise<void>,
-): Promise<{ url: string; comfyTaskId?: string }> {
+): Promise<{ url: string; comfyTaskId?: string; taskReceipt?: MediaTaskReceipt }> {
   return executeComfyMedia({ category: 'audio', params, externalSignal, referenceAudioUrls, promptMedia, beforeSubmit });
 }

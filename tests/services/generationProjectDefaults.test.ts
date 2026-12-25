@@ -29,7 +29,7 @@ it.each(['image', 'video', 'audio'] as const)('未选择模型的 %s 节点提�
   await executeGeneration('node');
   expect(mocks[kind]).toHaveBeenCalledWith(expect.objectContaining({
     model: 'comfyui/workflow', provider: 'comfyui', workflowId: kind,
-  }));
+  }), undefined, expect.any(Function));
 });
 
 it.each(['image', 'video', 'audio'] as const)('明确选择的 %s 模型不被项目工作流覆盖', async (kind) => {
@@ -38,7 +38,7 @@ it.each(['image', 'video', 'audio'] as const)('明确选择的 %s 模型不被�
   await executeGeneration('node');
   expect(mocks[kind]).toHaveBeenCalledWith(expect.objectContaining({
     model: 'general/explicit', provider: 'general', workflowId: undefined,
-  }));
+  }), undefined, expect.any(Function));
 });
 
 it.each(['image', 'video', 'audio'] as const)('通过 Store 新建 %s 节点后生成仍使用继承的工作流', async (kind) => {
@@ -50,7 +50,7 @@ it.each(['image', 'video', 'audio'] as const)('通过 Store 新建 %s 节点后�
   await executeGeneration('node', '生成内容');
   expect(mocks[kind]).toHaveBeenCalledWith(expect.objectContaining({
     model: 'comfyui/workflow', provider: 'comfyui', workflowId: kind,
-  }));
+  }), undefined, expect.any(Function));
 });
 
 it.each([
@@ -72,5 +72,5 @@ it.each([
   await executeGeneration('node');
   expect(mocks.video).toHaveBeenCalledWith(expect.objectContaining({
     model: 'general/mini', seedanceResolution: submittedResolution, seedanceDuration: 10,
-  }));
+  }), undefined, expect.any(Function));
 });

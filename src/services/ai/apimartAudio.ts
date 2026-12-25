@@ -6,6 +6,7 @@ import type {
 } from '../../types/aiTypes';
 import { buildAuthHeaders, getHttpResponseError, parseResponseError } from './httpUtils';
 import { corsSafeFetch } from './httpTransport';
+import { assertMediaQueryIdentity, mediaSubmissionIds } from './mediaTaskReceipt';
 import { ModelProtocolHttpError, redactModelProtocolError, redactModelProtocolErrorText, throwIfDefinitiveModelResponseFailure } from './modelProtocolHttp';
 import {
   getAudioCapability,
@@ -69,15 +70,6 @@ function endpoint(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, '')}${path}`;
 }
 
-function readTaskId(payload: unknown): string {
-  if (!payload || typeof payload !== 'object') return '';
-  const data = (payload as { data?: unknown }).data;
-  if (!Array.isArray(data)) return '';
-  const taskId = (data[0] as { task_id?: unknown } | undefined)?.task_id;
-  return typeof taskId === 'string' ? taskId : '';
-}
-
-/** 通用解析器会截断纯文本错误，先脱敏，避免留下跨截断位置的 Key 前缀。 */
 async function throwApimartResponseError(response: Response, label: string, apiKey: string): Promise<never> {
   const body = await response.text().catch(() => '');
   return parseResponseError(new Response(redactModelProtocolErrorText(body, apiKey), {
@@ -113,7 +105,7 @@ async function submitFlowMusicTask(
       }
     }
     const payload: unknown = await response.json();
-    const taskId = readTaskId(payload);
+    const [taskId] = mediaSubmissionIds(payload, apiKey);
     if (!taskId) {
       const record = payload && typeof payload === 'object' && !Array.isArray(payload)
         ? payload as Record<string, unknown> : undefined;
@@ -324,6 +316,7 @@ export async function fetchFlowMusicTask(
       await throwApimartResponseError(response, `APIMart 音乐任务查询失败 (${response.status})`, apiKey);
     }
     const raw = await response.json() as { data?: FlowMusicTaskState } & FlowMusicTaskState;
+    assertMediaQueryIdentity(raw, taskId);
     const task = raw.data && typeof raw.data === 'object' ? raw.data : raw;
     // 失败详情还会进入轮询回执和消息，不能等界面显示时再移除凭据。
     return { ...task, ...(task.error ? { error: typeof task.error === 'string'

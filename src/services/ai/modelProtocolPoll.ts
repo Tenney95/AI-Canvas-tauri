@@ -6,6 +6,7 @@
  */
 import { isNativePollNetworkError, isPollTimeoutError, pollTask, PollTimeoutError, withPollRequestDeadline } from '../pollTask';
 import { isTauriEnv } from '../fs/core';
+import { assertMediaQueryIdentity } from './mediaTaskReceipt';
 import { CCCAPI_BASE_URL } from '../../constants/api';
 import { hasC0ControlCharacters } from '../../utils/controlCharacters';
 import type {
@@ -342,6 +343,11 @@ async function pollResolvedModelProtocolRequest(
   }
   const successValues = new Set(poll.successValues.map(normalizeStatus));
   const failureValues = new Set(poll.failureValues.map(normalizeStatus));
+  // 旧 CCC 轮询只有固定 Tasks 地址。首次取图、原生恢复和旧回执续查共用这一次身份核验。
+  const cccPath = poll.method === 'GET' && poll.statusPath === 'data.status'
+    && poll.resultUrlPath === 'data.result.images.*.url' && new URL(poll.url).pathname.match(/\/tasks\/([^/]+)$/);
+  const cccTaskId = cccPath ? decodeURIComponent(cccPath[1]) : undefined;
+  if (cccTaskId && expectedTaskId && cccTaskId !== expectedTaskId) throw new Error('图片查询地址与原任务 ID 不一致');
   const grsaiVideo = expectedTaskId !== undefined && isGrsaiVideoQuery(poll, expectedTaskId);
   const toapisVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'toapis');
   const relayonVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'relayonapi');
@@ -425,6 +431,11 @@ async function pollResolvedModelProtocolRequest(
       queryMayRetry = false;
       try {
         if (klingTaskId) payload = selectKlingImageQueryTask(payload, klingTaskId) as ProtocolJsonValue;
+        // 只核对明确的任务号，厂商对象和候选资源的普通 id 由各自协议解析。
+        const taskId = cccTaskId || expectedTaskId;
+        if (taskId && !klingTaskId && !predictionId && !grsaiVideo && !toapisVideo && !relayonVideo) {
+          assertMediaQueryIdentity(payload, taskId, 'envelope');
+        }
         if (grsaiVideo) assertGrsaiVideoQueryIdentity(payload, expectedTaskId);
         if (predictionId && (!isRecord(payload) || payload.id !== predictionId || !isReplicatePredictionStatus(payload.status))) {
           throw new Error('Replicate 未返回原任务的有效状态，请继续查询原任务');

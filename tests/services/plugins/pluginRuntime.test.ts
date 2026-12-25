@@ -71,7 +71,9 @@ vi.mock('../../../src/services/plugins/pluginUiSliceImageTask', () => ({ resolve
 vi.mock('../../../src/services/ai/generateVideo', () => ({ generateVideo: vi.fn() }));
 vi.mock('../../../src/services/ai/generateAudio', () => ({ generateAudio: vi.fn() }));
 vi.mock('../../../src/services/ai/generationRuntime', () => ({ resolveMediaModel: mocks.resolveMediaModel }));
-vi.mock('../../../src/services/fileService', () => ({
+vi.mock('../../../src/services/fileService', async (original) => ({
+  ...await original<typeof import('../../../src/services/fileService')>(),
+  persistMediaUrlToProjectData: vi.fn(async (url: string) => ({ mediaUrl: url, sourceUrl: url })),
   saveBinaryToProjectData: mocks.saveBinaryToProjectData,
   moveToTrash: mocks.moveToTrash,
 }));
@@ -115,6 +117,7 @@ beforeEach(() => {
   mocks.subscribers.clear();
   mocks.state = {
     currentProjectId: 'project-1',
+    config: { providers: {} },
     nodes: [{
       id: 'node-1',
       type: 'ai-text',

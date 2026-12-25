@@ -14,11 +14,12 @@ import { magiVideoGateway } from './ai/providers/magiVideoGateways';
 import { resolveModelExecutionProfile } from './ai/modelProtocol';
 import { resolveProviderCatalogId } from './ai/providerPolicies';
 import { resolveMinimaxExecutionProfile } from './ai/providers/minimaxModelManifest';
-import { getAssetUrlFromPath, getProjectDataDir, getRelativeAssetPath, joinPath, openMediaFileReader, persistMediaUrlToProjectData } from './fileService';
+import { getAssetUrlFromPath, getProjectDataDir, getRelativeAssetPath, joinPath, openMediaFileReader } from './fileService';
+import { persistMediaResult } from './ai/mediaResultPersistence';
 import type { MediaDownloadAccess, MediaReference, MediaTaskReceipt } from '../types/aiTypes';
 import { sanitizeMediaResultUrls } from './ai/mediaDownloadAccess';
 import { bindMediaTaskContext, getPendingTasksForProject, isVideoEditorTransitionTaskActive, pauseMediaTask, readVideoEditorTransitionTaskResult,
-  registerMediaNodeOperation, savePendingTask, updatePendingTask, type PendingTask } from './pollManager';
+  registerMediaNodeOperation, reserveEditorTransitionSubmission, savePendingTask, updatePendingTask, type PendingTask } from './pollManager';
 import type {
   VideoEditorAiTransitionRequest,
   VideoEditorModelOption,
@@ -93,11 +94,13 @@ async function persistTransitionResult(url: string, receipt: MediaTaskReceipt, m
   const resultUrls = sanitizeMediaResultUrls([url], providerKey);
   // 先保存已完成事实，随后任何租约/取消检查均不得丢弃唯一付费结果。
   updatePendingTask(receipt.nodeId, { ...(resultUrls ? { resultUrls } : {}),
-    ...(mediaDownloadAccess ? { mediaDownloadAccess } : {}), mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId);
+    ...(mediaDownloadAccess ? { mediaDownloadAccess } : {}), mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId, receipt.projectId);
   if (resultUrls) assertCurrent?.();
   const baseName = `AI转场-${task.attemptId ?? task.mediaContext!.editorTransition!.requestId}`;
-  const persisted = await persistMediaUrlToProjectData(url, task.projectId, 'ai-video', baseName,
-    { ...(resultUrls ? { assertCurrent, signal } : {}), mediaDownloadAccess });
+  const persisted = await persistMediaResult({ url, mediaDownloadAccess }, {
+    projectId: task.projectId, nodeType: 'ai-video', label: baseName,
+    transfer: resultUrls ? { assertCurrent, signal } : {},
+  });
   const root = persisted.filePath ? await getProjectDataDir(task.projectId) : null;
   const fileName = root && persisted.filePath ? getRelativeAssetPath(persisted.filePath, root) : undefined;
   if (persisted.filePath && (!fileName || /[\\/:]/.test(fileName))) throw new Error('转场结果不在原项目数据目录，原回执已保留');
@@ -105,7 +108,7 @@ async function persistTransitionResult(url: string, receipt: MediaTaskReceipt, m
   if (fileName) {
     const current = transitionTask(receipt);
     updatePendingTask(receipt.nodeId, { mediaContext: { ...current.mediaContext!, editorTransition: {
-      ...current.mediaContext!.editorTransition!, fileName } } }, receipt.taskId, receipt.attemptId);
+      ...current.mediaContext!.editorTransition!, fileName } } }, receipt.taskId, receipt.attemptId, receipt.projectId);
   }
   assertCurrent?.();
   signal?.throwIfAborted();
@@ -217,13 +220,17 @@ export async function runVideoEditorAiTransition(
       signal?.throwIfAborted();
       // 同步协议尚无远端 ID 时，也在真实提交边界保留 unknown，禁止重启后误当新请求。
       if (!sand && !getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId)) {
-        receipt = savePendingTask({ projectId, nodeId: trackingId, nodeType: 'ai-video', provider: request.provider,
+        receipt = reserveEditorTransitionSubmission({ projectId, nodeId: trackingId, nodeType: 'ai-video', provider: request.provider,
           taskType: 'general', taskId: '', submitted: false, mediaRecoveryState: 'submit_unknown' });
       }
     });
     completed = true;
     receipt = result.taskReceipt ?? receipt;
     const current = getPendingTasksForProject(projectId).find((task) => task.nodeId === trackingId);
+    if (receipt && (!current || receipt.attemptId !== current.attemptId || current.taskId !== receipt.taskId
+      || current.nodeId !== receipt.nodeId || current.projectId !== receipt.projectId)) {
+      throw new Error('原转场任务回执已变化，未覆盖当前结果');
+    }
     if (!current) {
       receipt = savePendingTask({ projectId, nodeId: trackingId, nodeType: 'ai-video', provider: request.provider,
         providerConfigId: result.mediaDownloadAccess?.providerConfigId, taskType: 'custom-protocol',
@@ -231,7 +238,7 @@ export async function runVideoEditorAiTransition(
     } else {
       receipt = updatePendingTask(trackingId, { taskId: current.taskId || `result-${crypto.randomUUID()}`,
         ...(!current.taskId ? { taskType: 'custom-protocol', providerConfigId: result.mediaDownloadAccess?.providerConfigId } : {}),
-        submitted: true, mediaRecoveryState: 'delivery_pending' }, current.taskId, current.attemptId);
+        submitted: true, mediaRecoveryState: 'delivery_pending' }, current.taskId, current.attemptId, current.projectId);
     }
     if (!receipt) throw new Error('转场已完成，但原任务回执保存失败，请先核对平台结果');
     return await persistTransitionResult(result.url, receipt, result.mediaDownloadAccess, signal, assertCurrent);

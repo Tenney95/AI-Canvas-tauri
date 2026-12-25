@@ -6,7 +6,8 @@ import { claimNativeMediaRecovery, failNativeMediaTask, isNativeMediaLeaseCurren
 import { comfyBaseUrlFor } from '../../comfyWorkflow/comfyServers';
 import { pollComfyHistory } from '../../comfyWorkflow/comfyPolling';
 import { resolveComfyOutputUrl } from '../../comfyWorkflow/comfyOutputs';
-import { getProjectDataDir, getRelativeAssetPath, persistMediaUrlToProjectData } from '../../fileService';
+import { getProjectDataDir, getRelativeAssetPath } from '../../fileService';
+import { persistMediaResult } from '../mediaResultPersistence';
 import { sha256BytesHex } from '../../mediaDataUrl';
 import { videoInputData } from '../../videoBatchPlanning';
 import { PollTaskFailedError } from '../../pollTask';
@@ -49,7 +50,8 @@ export async function resumeNativeComfyTask(operationId: string, externalSignal?
       (outputs) => resolveComfyOutputUrl(record.providerBase, outputs, ['video']), signal);
     assertCurrent();
     if (!await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化');
-    const saved = await persistMediaUrlToProjectData(result.url, record.canvasId, 'ai-video', 'ComfyUI 视频', { signal, assertCurrent });
+    const saved = await persistMediaResult(result, { projectId: record.canvasId, nodeType: 'ai-video',
+      label: 'ComfyUI 视频', transfer: { signal, assertCurrent } });
     assertCurrent();
     const root = await getProjectDataDir(record.canvasId), path = root && saved.filePath && getRelativeAssetPath(saved.filePath, root);
     if (!path || !await isNativeMediaLeaseCurrent(record)) throw new Error('原 ComfyUI 视频未保存或投递租约已变化');

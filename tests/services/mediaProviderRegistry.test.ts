@@ -290,6 +290,7 @@ describe('MediaProviderRegistry', () => {
         speed: 1.25,
       },
       signal,
+      expect.any(Function),
     );
   });
 
@@ -323,6 +324,7 @@ describe('MediaProviderRegistry', () => {
         speed: 1,
       },
       undefined,
+      expect.any(Function),
     );
   });
 

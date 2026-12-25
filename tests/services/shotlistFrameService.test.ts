@@ -3,11 +3,15 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), persist: vi.fn() }));
-vi.mock('../../src/services/ai/generateImage', () => ({ generateImage: mocks.generate }));
-vi.mock('../../src/services/ai/modelCatalog', () => ({
+vi.mock('../../src/services/ai/generateImage', async (original) => ({
+  ...await original<typeof import('../../src/services/ai/generateImage')>(), generateImage: mocks.generate,
+}));
+vi.mock('../../src/services/ai/modelCatalog', async (original) => ({
+  ...await original<typeof import('../../src/services/ai/modelCatalog')>(),
   findMediaModelOption: (value: string) => value === 'image/model' ? { value, provider: 'image', mediaKind: 'image' } : undefined,
 }));
-vi.mock('../../src/services/fileService', () => ({
+vi.mock('../../src/services/fileService', async (original) => ({
+  ...await original<typeof import('../../src/services/fileService')>(),
   persistMediaUrlToProjectData: mocks.persist,
   waitForPendingNodeFileDeletions: vi.fn(async () => undefined),
   resolveGroupUndoTrashPaths: vi.fn(async () => []),
@@ -59,6 +63,7 @@ describe('补空镜', () => {
     let resolve!: (value: { url: string }) => void;
     mocks.generate.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     const pending = generateShotlistFrames({ ...input, rowIds: ['r1'] });
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
     const state = useAppStore.getState();
     state.updateNodeDataTransient('sheet', { shotlistCinematography: { cameraId: 'sony-venice-2' } });
     resolve({ url: 'old-camera-result' });
@@ -172,6 +177,7 @@ describe('补空镜', () => {
       finished = true;
       return value;
     });
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
     controller.abort();
     try {
       await vi.waitFor(() => expect(finished).toBe(true), { timeout: 150 });

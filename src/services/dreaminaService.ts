@@ -7,7 +7,9 @@
  */
 import { mapImageDimensions } from './aiDimensions';
 import { queryDreaminaResult } from './dreaminaResult';
-import { savePendingTask, updatePendingTask, removePendingTask, registerNodePolling, cleanupNodePolling, getVideoEditorTransitionAnchor } from './pollManager';
+import { savePendingTask, removeFailedMediaTask, pauseMediaTask, registerNodePolling, cleanupNodePolling } from './pollManager';
+import { advanceMediaReceipt } from './ai/legacyMediaSubmission';
+import { PollTaskFailedError } from './pollTask';
 import { useAppStore } from '../store/useAppStore';
 import { logAiRequest } from './ai/httpTransport';
 import { getDreaminaImageModel, getDreaminaVideoCapability } from './ai/dreaminaModels';
@@ -40,41 +42,56 @@ function modelVersionOf(model: string): string {
   return i >= 0 ? model.slice(i + 1) : model;
 }
 
-async function invokeTauri<T>(
-  cmd: string,
-  args?: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<T> {
+/** 停止等待不会终止 CLI，迟到的任务号仍要交给原回执。 */
+function waitForSubmit<T>(original: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return original;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => { signal.removeEventListener('abort', abort); reject(new DOMException('请求已取消', 'AbortError')); };
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    original.then((result) => { signal.removeEventListener('abort', abort); resolve(result); },
+      (error) => { signal.removeEventListener('abort', abort); reject(error); });
+  });
+}
+
+async function runLegacyDreamina(
+  params: Record<string, unknown>, nodeType: 'ai-image' | 'ai-video',
+  opts: { nodeId?: string; beforeSubmit?: () => void | Promise<void> }, signal?: AbortSignal,
+): Promise<{ url: string; taskReceipt?: MediaTaskReceipt }> {
+  const projectId = useAppStore.getState().currentProjectId;
+  signal?.throwIfAborted();
+  await opts.beforeSubmit?.();
+  signal?.throwIfAborted();
+  if (useAppStore.getState().currentProjectId !== projectId) throw new Error('原项目已切换，未提交请求');
+  let receipt = opts.nodeId && projectId ? savePendingTask({
+    projectId, nodeId: opts.nodeId, nodeType, provider: 'dreamina', taskType: 'dreamina', taskId: '', submitted: false,
+  }) : undefined;
   try {
-    if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
-    logAiRequest(`tauri://${cmd}`, {
-      method: 'INVOKE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(args ?? {}),
+    logAiRequest('tauri://dreamina_generate', {
+      method: 'INVOKE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: params.kind }),
     }, 'Dreamina');
-    const invokePromise = invoke<T>(cmd, args);
-    if (!signal) return await invokePromise;
-    return await new Promise<T>((resolve, reject) => {
-      const handleAbort = () => {
-        signal.removeEventListener('abort', handleAbort);
-        reject(new DOMException('请求已取消', 'AbortError'));
-      };
-      signal.addEventListener('abort', handleAbort, { once: true });
-      invokePromise.then(
-        (result) => {
-          signal.removeEventListener('abort', handleAbort);
-          resolve(result);
-        },
-        (error) => {
-          signal.removeEventListener('abort', handleAbort);
-          reject(error);
-        },
-      );
+    const original = invoke<{ submitId: string }>('dreamina_generate', { params }).then(({ submitId }) => {
+      if (typeof submitId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(submitId)) throw new Error('即梦未返回有效任务号');
+      if (receipt) {
+        receipt = advanceMediaReceipt(receipt, { taskId: submitId, submitted: true, mediaSubmissionUncertain: false,
+          ...(signal?.aborted ? { mediaRecoveryState: 'query_paused', mediaRecoveryReason: 'query_interrupted' } : {}) });
+        if (signal?.aborted) pauseMediaTask(receipt);
+      }
+      return submitId;
     });
-  } catch (e) {
-    // Tauri 命令拒绝时抛出的是字符串，转成 Error 以便上层正确展示信息
-    if (e instanceof Error) throw e;
-    throw new Error(typeof e === 'string' ? e : JSON.stringify(e), { cause: e });
+    const submitId = await waitForSubmit(original, signal);
+    signal?.throwIfAborted();
+    const [url] = await queryDreaminaResult(submitId, { signal, firstOnly: true, logQuery: true });
+    if (!url) throw new Error('即梦未返回生成结果');
+    if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
+    return { url, ...(receipt ? { taskReceipt: receipt } : {}) };
+  } catch (cause) {
+    const error = cause instanceof Error ? cause : new Error('即梦命令执行失败', { cause });
+    if (receipt) {
+      if (error instanceof PollTaskFailedError) removeFailedMediaTask(receipt);
+      else throw pauseMediaTask(receipt, error, receipt.taskId ? 'query_interrupted' : 'submit_unknown') ?? error;
+    }
+    throw error;
   }
 }
 
@@ -90,13 +107,7 @@ async function runNativeDreamina(params: Record<string, unknown>, options: { nod
       const original = invoke<{ submitId: string }>('dreamina_generate', { params }).then(async (result) => {
         await received([result.submitId]); return { taskIds: [result.submitId] };
       });
-      if (!signal) return original;
-      return new Promise<{ taskIds: string[] }>((resolve, reject) => {
-        const abort = () => { signal.removeEventListener('abort', abort); reject(new DOMException('请求已取消', 'AbortError')); };
-        signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
-        original.then((result) => { signal.removeEventListener('abort', abort); resolve(result); },
-          (error) => { signal.removeEventListener('abort', abort); reject(error); });
-      });
+      return waitForSubmit(original, signal);
     } });
 }
 
@@ -109,14 +120,13 @@ export async function generateDreaminaImage(opts: {
   imageUrls: string[];
   nodeId?: string;
   beforeSubmit?: () => void | Promise<void>;
-}, externalSignal?: AbortSignal): Promise<{ url: string; width: number; height: number }> {
+}, externalSignal?: AbortSignal): Promise<{ url: string; width: number; height: number; taskReceipt?: MediaTaskReceipt }> {
   const native = useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(opts.beforeSubmit) || isCharacterImageTaskContext(opts.beforeSubmit);
   const dims = mapImageDimensions(opts.imageSize || '2K', opts.aspectRatio || '1:1');
   const modelVersion = modelVersionOf(opts.model);
   const kind = opts.imageUrls.length > 0 ? 'image2image' : 'text2image';
   const nodeSignal = opts.nodeId ? registerNodePolling(opts.nodeId, externalSignal) : undefined;
   const signal = nodeSignal ?? externalSignal;
-  let receipt: MediaTaskReceipt | undefined;
   try {
     const imageModel = getDreaminaImageModel(opts.model);
     if (!imageModel) throw new Error(`即梦不支持图片模型版本“${modelVersion}”`);
@@ -134,36 +144,10 @@ export async function generateDreaminaImage(opts: {
     if (kind === 'image2image') params.images = opts.imageUrls;
     if (native) return await runNativeDreamina(params, { nodeId: opts.nodeId, model: opts.model, category: 'image', beforeSubmit: opts.beforeSubmit }, signal);
 
-    // 预存待续任务（在 invoke 之前），确保关窗重启后能恢复
-    if (opts.nodeId) {
-      const projectId = useAppStore.getState().currentProjectId;
-      if (projectId) {
-        receipt = savePendingTask({
-          nodeId: opts.nodeId,
-          projectId,
-          nodeType: 'ai-image',
-          provider: 'dreamina',
-          taskId: '',
-          taskType: 'dreamina',
-          submitted: false,
-        });
-      }
-    }
-
-    const { submitId } = await invokeTauri<{ submitId: string }>('dreamina_generate', { params }, signal);
-
-    // 回填 submitId，标记为已提交
-    if (receipt) {
-      receipt = updatePendingTask(receipt.nodeId, { taskId: submitId, submitted: true }, receipt.taskId, receipt.attemptId) ?? receipt;
-    }
-
-    const [url] = await queryDreaminaResult(submitId, { signal, firstOnly: true, logQuery: true });
-    if (!url) throw new Error('即梦未返回生成结果');
-    return { url, width: dims.width, height: dims.height };
+    const result = await runLegacyDreamina(params, 'ai-image', opts, signal);
+    return { ...result, width: dims.width, height: dims.height };
   } finally {
-    if (opts.nodeId && cleanupNodePolling(opts.nodeId, nodeSignal) && receipt) {
-      removePendingTask(receipt.nodeId, receipt.taskId, receipt.attemptId);
-    }
+    if (opts.nodeId) cleanupNodePolling(opts.nodeId, nodeSignal);
   }
 }
 
@@ -258,45 +242,15 @@ export async function generateDreaminaVideo(opts: {
   duration?: number;
   resolution?: string;
   beforeSubmit?: () => void | Promise<void>;
-}, externalSignal?: AbortSignal): Promise<{ url: string }> {
+}, externalSignal?: AbortSignal): Promise<{ url: string; taskReceipt?: MediaTaskReceipt }> {
   const native = useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(opts.beforeSubmit);
   const nodeSignal = opts.nodeId ? registerNodePolling(opts.nodeId, externalSignal) : undefined;
   const signal = nodeSignal ?? externalSignal;
-  let receipt: MediaTaskReceipt | undefined;
   try {
     const params = buildDreaminaVideoParams(opts);
     if (native) return await runNativeDreamina(params, { nodeId: opts.nodeId, model: opts.model, category: 'video', beforeSubmit: opts.beforeSubmit }, signal);
-    if (opts.beforeSubmit) await opts.beforeSubmit();
-
-    // 预存待续任务（在 invoke 之前），确保关窗重启后能恢复
-    if (opts.nodeId) {
-      const projectId = useAppStore.getState().currentProjectId;
-      if (projectId) {
-        receipt = savePendingTask({
-          nodeId: opts.nodeId,
-          projectId,
-          nodeType: 'ai-video',
-          provider: 'dreamina',
-          taskId: '',
-          taskType: 'dreamina',
-          submitted: false,
-        });
-      }
-    }
-
-    const { submitId } = await invokeTauri<{ submitId: string }>('dreamina_generate', { params }, signal);
-
-    // 回填 submitId，标记为已提交
-    if (receipt) {
-      receipt = updatePendingTask(receipt.nodeId, { taskId: submitId, submitted: true }, receipt.taskId, receipt.attemptId) ?? receipt;
-    }
-
-    const [url] = await queryDreaminaResult(submitId, { signal, firstOnly: true, logQuery: true });
-    if (!url) throw new Error('即梦未返回生成结果');
-    return { url };
+    return await runLegacyDreamina(params, 'ai-video', opts, signal);
   } finally {
-    if (opts.nodeId && cleanupNodePolling(opts.nodeId, nodeSignal) && receipt && !getVideoEditorTransitionAnchor(opts.nodeId)) {
-      removePendingTask(receipt.nodeId, receipt.taskId, receipt.attemptId);
-    }
+    if (opts.nodeId) cleanupNodePolling(opts.nodeId, nodeSignal);
   }
 }

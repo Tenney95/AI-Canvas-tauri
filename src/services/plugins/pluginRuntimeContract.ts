@@ -603,8 +603,10 @@ export function addTrustedModelEffectReference(
     || !model
     || (model.category !== 'image' && model.category !== 'video' && model.category !== 'audio')
   ) return;
-  const url = recordValue(effectResult.value).url;
-  if (typeof url === 'string') addTrustedMediaString(references, url);
+  const { url, additionalUrls } = recordValue(effectResult.value);
+  for (const item of [url, ...(Array.isArray(additionalUrls) ? additionalUrls : [])]) {
+    if (typeof item === 'string') addTrustedMediaString(references, item);
+  }
 }
 
 /**

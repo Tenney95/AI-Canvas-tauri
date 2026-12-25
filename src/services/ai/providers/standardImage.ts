@@ -5,6 +5,9 @@
  * 缺省使用 /images/generations JSON；显式配置后，参考图请求使用 /images/edits multipart。
  */
 import { isLocalMediaUrl } from '../../../utils/mediaUrl';
+import { imageResultPositions, mediaSubmissionIds } from '../mediaTaskReceipt';
+import { advanceMediaReceipt, runLegacyMediaSubmission, retainLegacyMediaResults } from '../legacyMediaSubmission';
+import { createMediaDownloadAccess } from '../mediaDownloadAccess';
 import { parseResponseError, buildAuthHeaders, classifyHttpResponseFailure, getHttpResponseError, HttpResponseError } from '../httpUtils';
 import { corsSafeFetch } from '../httpTransport';
 import {
@@ -16,7 +19,7 @@ import { runBatchTasks } from '../batchUtils';
 import { useAppStore } from '../../../store/useAppStore';
 import { createCccImageResultPoll, queryCccImageResult } from '../cccImageResult';
 import { PollTaskFailedError } from '../../pollTask';
-import { cleanupNodePolling, pauseMediaTask, registerNodePolling, removeFailedMediaTask, removePendingTask, savePendingTask, updatePendingTask, VIDEO_POLL_MAX_DURATION_MS } from '../../pollManager';
+import { cleanupNodePolling, pauseMediaTask, registerNodePolling, removeFailedMediaTask, savePendingTask, VIDEO_POLL_MAX_DURATION_MS } from '../../pollManager';
 import type { ImageReferenceRequestMode } from '../../../types';
 import type { BatchImageResult, ImageGenerationResult, MediaTaskReceipt } from '../../../types/aiTypes';
 import { buildStandardImageRequestBody } from '../imageParameterMappings';
@@ -258,11 +261,13 @@ async function generateCccImagesBatch(
         taskId: '', submitted: false, batchCount: requestedCount });
     }
     signal?.throwIfAborted();
-    const response = await requestStandardImages(params, requestedCount, signal, () => { requestSent = true; });
+    const response = await requestStandardImages(params, requestedCount, signal, async () => {
+      await params.beforeSubmit?.();
+      signal?.throwIfAborted();
+      requestSent = true;
+    });
     const payload = await readStandardResponse(response);
-    const data = Array.isArray(payload.data) ? payload.data : [];
-    const taskIds = [...new Set(data.flatMap((item) => item && typeof item === 'object'
-      && typeof item.task_id === 'string' && item.task_id.trim() ? [item.task_id] : []))];
+    const taskIds = mediaSubmissionIds(payload, params.apiKey);
     if (!taskIds.length) {
       const urls = parseGeneralImageResponses(payload);
       if (!urls.length) {
@@ -271,14 +276,16 @@ async function generateCccImagesBatch(
         }
         throw new Error('CCC 图片响应未返回任务 ID 或图片结果，请先到平台确认提交状态');
       }
-      if (receipt) removePendingTask(receipt.nodeId, receipt.taskId, receipt.attemptId);
-      return { requestedCount, results: urls.slice(0, requestedCount).map((url) => ({ url, ...params.dimensions })),
+      if (receipt && params.providerConfigId) receipt = await retainLegacyMediaResults(receipt,
+        { urls: urls.slice(0, requestedCount) }, createMediaDownloadAccess(params.providerConfigId, params.baseUrl, { type: 'bearer' }));
+      return { requestedCount, results: urls.slice(0, requestedCount).map((url) => ({ url, ...params.dimensions,
+        ...(receipt ? { taskReceipt: receipt } : {}) })), allTasksSettled: true, ...(receipt ? { taskReceipt: receipt } : {}),
         failedCount: Math.max(0, requestedCount - urls.length) };
     }
     // 同一连接解析出的 ID 只用于查询该次提交，绝不按缺少的图片数量重发生成。
     const polls = taskIds.map((taskId) => createCccImageResultPoll(params.baseUrl, taskId, { maxDurationMs: VIDEO_POLL_MAX_DURATION_MS }));
-    if (params.nodeId) receipt = updatePendingTask(params.nodeId, { taskId: taskIds[0], taskIds,
-      protocolPoll: polls[0], protocolPolls: polls, submitted: true }, receipt?.taskId, receipt?.attemptId) ?? receipt;
+    if (receipt) receipt = advanceMediaReceipt(receipt, { taskId: taskIds[0], taskIds,
+      protocolPoll: polls[0], protocolPolls: polls, submitted: true });
     const failedIds = new Set<string>();
     let interrupted: unknown;
     const queryController = new AbortController();
@@ -301,14 +308,17 @@ async function generateCccImagesBatch(
     allTasksFailed = failedIds.size === taskIds.length;
     const urls = completed.results.flat().slice(0, requestedCount);
     if (!urls.length) throw new PollTaskFailedError('CCC 图片任务失败，请查看平台任务详情');
-    if (params.nodeId && failedIds.size) {
+    const imageTaskIndexes = taskIds.flatMap((id, index) => failedIds.has(id) ? [] : [index]);
+    if (receipt && failedIds.size) {
       const remainingPolls = polls.filter((_, index) => !failedIds.has(taskIds[index]));
       const remainingIds = taskIds.filter((id) => !failedIds.has(id));
-      receipt = updatePendingTask(params.nodeId, { taskId: remainingIds[0], taskIds: remainingIds,
-        protocolPoll: remainingPolls[0], protocolPolls: remainingPolls }, receipt?.taskId, receipt?.attemptId) ?? receipt;
+      receipt = advanceMediaReceipt(receipt, { taskId: remainingIds[0], taskIds: remainingIds, imageTaskIndexes,
+        protocolPoll: remainingPolls[0], protocolPolls: remainingPolls });
     }
-    if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;
-    return { requestedCount, results: urls.map((url) => ({ url, ...params.dimensions,
+    if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
+    return { requestedCount,
+      ...imageResultPositions(completed.results.map((group, i) => ({ count: group.length, index: imageTaskIndexes[i] })), requestedCount),
+      results: urls.map((url) => ({ url, ...params.dimensions,
       ...(receipt ? { taskReceipt: receipt } : {}) })), failedCount: Math.max(0, requestedCount - urls.length),
       allTasksSettled: true, ...(receipt ? { taskReceipt: receipt } : {}) };
   } catch (error) {
@@ -345,7 +355,6 @@ export async function generateImageStandardBatch(
       if (params.asyncTaskProvider) throw new Error('角色工作台当前仅支持可直接返回图片的标准接口');
       const connectionId = params.providerConfigId;
       if (!connectionId) throw new Error('角色生图缺少模型连接身份');
-      const { createMediaDownloadAccess } = await import('../mediaDownloadAccess');
       const mediaDownloadAccess = createMediaDownloadAccess(connectionId, params.baseUrl, { type: 'bearer' });
       const preparedMultipart = params.imageUrls?.length && params.imageReferenceRequestMode === 'edits-multipart'
         ? await buildImageEditsBody(params, requestedCount, formatImageSizeForModel(params.modelName, params.dimensions), signal) : undefined;
@@ -378,7 +387,6 @@ export async function generateImageStandardBatch(
     }
     if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(params.beforeSubmit) || isCharacterImageTaskContext(params.beforeSubmit)) {
       const { runNativeBuiltinImageTask } = await import('../nativeMedia/nativeBuiltinImageTask');
-      const { createMediaDownloadAccess } = await import('../mediaDownloadAccess');
       const connectionId = params.providerConfigId;
       if (!connectionId) throw new Error('原生图片缺少原连接身份');
       const preparedMultipart = params.imageUrls?.length && params.imageReferenceRequestMode === 'edits-multipart'
@@ -397,9 +405,7 @@ export async function generateImageStandardBatch(
         execute: async (beforePost) => {
           const response = await requestStandardImages(params, requestedCount, signal, beforePost, preparedMultipart, isCharacterImageTaskContext(params.beforeSubmit));
           const payload = await readStandardResponse(response);
-          const data = Array.isArray(payload.data) ? payload.data : [];
-          const taskIds = params.asyncTaskProvider === 'cccapi' ? [...new Set(data.flatMap((item) => item && typeof item === 'object'
-            && typeof item.task_id === 'string' && item.task_id.trim() ? [item.task_id] : []))] : [];
+          const taskIds = params.asyncTaskProvider === 'cccapi' ? mediaSubmissionIds(payload, params.apiKey) : [];
           if (taskIds.length) return { taskIds };
           const urls = parseGeneralImageResponses(payload);
           if (!urls.length) {
@@ -416,43 +422,21 @@ export async function generateImageStandardBatch(
         } });
     }
     if (params.asyncTaskProvider === 'cccapi') return await generateCccImagesBatch(params, requestedCount, signal);
-    const initialResponse = await requestStandardImages(params, requestedCount, signal);
-
-    // User-configured OpenAI-compatible endpoints do not always implement n.
-    if (!initialResponse.ok && requestedCount > 1 && [400, 422].includes(initialResponse.status)) {
-      const fallback = await runBatchTasks(requestedCount, 3, async () => {
-        const response = await requestStandardImages(params, 1, signal);
-        const results = await parseStandardResponse(response, params.dimensions);
-        const result = results[0];
-        if (!result) throw new Error('图片生成返回结果为空');
-        return result;
-      });
-      if (fallback.results.length === 0) {
-        throw new Error('批量图片生成失败：服务不支持批量参数，单图降级请求也全部失败');
-      }
-      return { requestedCount, ...fallback };
-    }
-
-    const initialResults = await parseStandardResponse(initialResponse, params.dimensions);
-    if (initialResults.length === 0) throw new Error('图片生成返回结果为空');
-    if (initialResults.length >= requestedCount) {
-      return { requestedCount, results: initialResults.slice(0, requestedCount), failedCount: 0 };
-    }
-
-    const missingCount = requestedCount - initialResults.length;
-    const supplement = await runBatchTasks(missingCount, 3, async () => {
-      const response = await requestStandardImages(params, 1, signal);
-      const results = await parseStandardResponse(response, params.dimensions);
-      const result = results[0];
-      if (!result) throw new Error('图片生成返回结果为空');
-      return result;
+    // 只发出计划内的一次请求。拒绝批量参数或少回图都不能推断之前的请求未计费。
+    const access = params.providerConfigId ? createMediaDownloadAccess(params.providerConfigId, params.baseUrl, { type: 'bearer' }) : undefined;
+    const { result: results, taskReceipt } = await runLegacyMediaSubmission({
+      projectId: useAppStore.getState().currentProjectId, nodeId: params.nodeId, nodeType: 'ai-image',
+      mediaDownloadAccess: access, batchCount: requestedCount, beforeSubmit: params.beforeSubmit, signal,
+      execute: async (beforePost) => {
+        const response = await requestStandardImages(params, requestedCount, signal, beforePost);
+        const images = (await parseStandardResponse(response, params.dimensions)).slice(0, requestedCount);
+        if (!images.length) throw new Error('图片生成返回结果为空');
+        return images;
+      },
+      output: (images) => ({ urls: images.map((image) => image.url) }),
     });
-
-    return {
-      requestedCount,
-      results: [...initialResults, ...supplement.results].slice(0, requestedCount),
-      failedCount: supplement.failedCount,
-    };
+    return { requestedCount, results: taskReceipt ? results.map((item) => ({ ...item, taskReceipt })) : results,
+      failedCount: requestedCount - results.length, allTasksSettled: true, ...(taskReceipt ? { taskReceipt } : {}) };
   } catch (error) {
     if (error instanceof Error && ['NativeMediaTaskPending', 'NativeMediaTaskDelivered'].includes(error.name)) throw error;
     throw redactModelProtocolError(error, apiKey);

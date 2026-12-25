@@ -59,8 +59,12 @@ export async function submitNativeApimartImageBatch(input: { baseUrl: string; mo
       record = await beginNativeImageBatchSubmission(record, submissionId, { preparation });
       input.signal?.throwIfAborted(); await input.beforeSubmit?.(); await assertNativeVideoSubmissionInput(record, context);
       input.signal?.throwIfAborted(); preparation.assertCurrent(); preparation.release(); preparation = undefined; requestSent = true;
-      const taskIds = await input.submit(body, input.signal, submissionId);
+      const taskIds = [...new Set(await input.submit(body, input.signal, submissionId))];
+      const known = new Set(record.apimartImageBatch!.tasks.map((task) => task.taskId));
+      // 已有任务号不能充当另一笔独立 POST 的受理凭据，原提交保持 unknown，后续槽位不再发送。
+      if (!taskIds.some((id) => !known.has(id))) throw new Error('新提交没有返回独立任务号，请核对原图片批次');
       record = await retainNativeImageBatchSubmission(record, submissionId, { taskIds });
+      if (taskIds.some((id) => known.has(id))) break;
     } catch (error) {
       firstError = error;
       if (!requestSent || getHttpResponseError(error)?.definitiveFailure === true) {

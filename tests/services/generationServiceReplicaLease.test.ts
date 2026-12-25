@@ -53,7 +53,7 @@ vi.mock('../../src/services/onnxService', () => ({ createCharacterDirectionGrid:
 vi.mock('../../src/services/ai/videoRequestResolver', () => ({ resolveVideoSubmissionControls: (options: { seedanceDuration?: number }) => ({ seedanceDuration: options.seedanceDuration }) }));
 vi.mock('../../src/services/shotlistService', () => ({ generateShotlistRows: mocks.shotlist }));
 vi.mock('../../src/services/director/directorPrevisService', () => ({ generateDirectorPrevis: mocks.director }));
-vi.mock('../../src/services/workflowExecutionService', () => ({ isCloudWorkflow: () => false, getCloudWorkflowPersistedOutput: () => undefined }));
+vi.mock('../../src/services/workflowExecutionService', () => ({ isCloudWorkflow: () => false, savedWorkflowMedia: () => undefined }));
 vi.mock('../../src/services/workflowApi/workflowApiAdapter', () => ({ completeWorkflowApiNodeTask: vi.fn() }));
 vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn() }));
 vi.mock('../../src/services/canvasDerivationGuard', () => ({ registerCanvasDerivation: () => ({ key: 'guard' }),
@@ -61,6 +61,8 @@ vi.mock('../../src/services/canvasDerivationGuard', () => ({ registerCanvasDeriv
 vi.mock('../../src/services/videoBatchPlanning', () => ({ videoInputFingerprint: () => 'video-fingerprint',
   videoInputFingerprintMaterial: (node: { data: BaseNodeData }) => JSON.stringify([node.data.prompt, node.data.videoReferences]) }));
 vi.mock('../../src/services/pollManager', () => ({
+  updatePendingTask: (nodeId: string, _patch: unknown, taskId: string, attemptId: string, projectId: string) =>
+    ({ projectId, nodeId, taskId, attemptId }),
   prepareMediaNodeGeneration: mocks.prepareMedia, completeMediaNodeTask: mocks.completeMedia, pauseMediaTask: mocks.pauseMedia,
   registerMediaNodeOperation: mocks.registerOperation,
   isNativeMediaNodeBusy: () => false,
@@ -125,6 +127,9 @@ beforeEach(() => {
   mocks.persist.mockReset().mockResolvedValue({ mediaUrl: 'saved.mp4', sourceUrl: 'generated.mp4', filePath: 'saved.mp4' });
   mocks.store.recordOutputHistory.mockReset().mockResolvedValue(undefined);
   mocks.store.updateNodeDataTransient.mockReset();
+  mocks.store.updateNodeData.mockReset().mockImplementation((id: string, patch: Partial<BaseNodeData>) => {
+    mocks.store.nodes = mocks.store.nodes.map((node) => node.id === id ? { ...node, data: { ...node.data, ...patch } } : node);
+  });
   mocks.registerOperation.mockReset().mockReturnValue(Object.assign(mocks.endOperation, { isCurrent: () => true }));
   mocks.prepareBatch.mockReset().mockReturnValue({ nodeIds: ['video', 'copy'], batchGroupId: 'batch' });
   mocks.applyBatch.mockReset().mockResolvedValue(true);
@@ -545,7 +550,7 @@ describe('节点视频生成的宿主任务租约', () => {
     mocks.imageBatch.mockResolvedValueOnce({ requestedCount: 1, expectedOutputCount: 4, failedCount: 0, taskReceipt: receipt,
       results: [1, 2, 3, 4].map((index) => ({ url: `https://cdn.example/${index}.png`, width: 1, height: 1, taskReceipt: receipt })) });
     expect(await run(undefined, input)).toEqual({ success: true });
-    expect(mocks.imageBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ collectCandidates: true }), 1);
+    expect(mocks.imageBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ collectCandidates: true }), 1, undefined, expect.any(Function));
     expect(mocks.prepareBatch).toHaveBeenCalledWith(expect.objectContaining({ count: 4, commitHistory: true }));
     expect(mocks.applyBatch).toHaveBeenCalledWith(expect.objectContaining({
       batch: expect.objectContaining({ requestedCount: 1, expectedOutputCount: 4 }),
@@ -881,10 +886,10 @@ describe('节点视频生成的宿主任务租约', () => {
     current = false; response.reject(new Error('upstream error'));
     expect(await pending).toEqual(cancelledAfterExecution); expectNoCommit();
   });
-  it('keeps ordinary generation behavior and the original single-argument model call without a lease', async () => {
+  it('checks the original target before ordinary model submission even without an external lease', async () => {
     expect(await run()).toEqual({ success: true });
-    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'general/video-model', seedanceDuration: 15 }));
-    expect(mocks.generate.mock.calls[0]).toHaveLength(1);
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'general/video-model', seedanceDuration: 15 }), undefined, expect.any(Function));
+    expect(mocks.generate.mock.calls[0]).toHaveLength(3);
     expect(mocks.store.updateNodeData).toHaveBeenCalledWith('video', expect.objectContaining({ videoUrl: 'saved.mp4', status: 'success' }));
     expect(mocks.store.recordOutputHistory).toHaveBeenCalledWith('video', expect.objectContaining({ status: 'success' }), true);
   });
@@ -1200,7 +1205,7 @@ describe('宿主租约覆盖所有节点生成分支', () => {
     expectNoCommit();
   });
 
-  it('旧请求取消收尾不清掉新请求拥有的 loading', async () => {
+  it('旧请求取消期间同项目拒绝重发，收尾不清掉另一项目同名节点拥有的 loading', async () => {
     const controller = new AbortController();
     const oldResponse = deferred<{ url: string }>();
     const newResponse = deferred<{ url: string }>();
@@ -1218,6 +1223,10 @@ describe('宿主租约覆盖所有节点生成分支', () => {
     const oldPending = run({ signal: controller.signal, assertFresh: vi.fn() });
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
     controller.abort();
+    expect(await run({ signal: new AbortController().signal, assertFresh: vi.fn() }))
+      .toMatchObject({ success: false, message: expect.stringContaining('已有活动调用') });
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    mocks.store.currentProjectId = 'second-project';
     const newPending = run({ signal: new AbortController().signal, assertFresh: vi.fn() });
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(2));
     mocks.store.updateNodeDataTransient.mockClear();

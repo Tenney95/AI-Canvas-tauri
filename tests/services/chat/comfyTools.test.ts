@@ -216,6 +216,24 @@ describe('ComfyUI assistant tools', () => {
     });
   });
 
+  it('同一消息并发只执行一次，等待期间更换了消息也不能回写', async () => {
+    const tool = getAgentTool('comfyui_execute_workflow')!;
+    const input = { validationId: 'validation-1', prompt: '猫', deliveryMode: 'chat' };
+    let finish!: () => void;
+    const result = await executeMock();
+    executeMock.mockClear().mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(result); }));
+    const first = tool.execute(context, input);
+    expect(await tool.execute(context, input)).toMatchObject({ status: 'error', summary: expect.stringContaining('未重复提交') });
+    useAppStore.setState((state) => ({ messages: state.messages.map((message) => ({
+      ...message, agentTaskId: 'another-task', mediaStatus: 'queued' as const,
+    })) }));
+    finish();
+    expect(await first).toMatchObject({ status: 'error' });
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().messages[0].mediaStatus).toBe('queued');
+    expect(useAppStore.getState().messages[0].mediaResult).toBeUndefined();
+  });
+
   it('prepares native canvas delivery with a recoverable ComfyUI target', async () => {
     const canvas = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'native-run',
       projectId: 'owner', projectEpoch: 1, canvasId: context.projectId, episodeId: null, canvasEpoch: 1, canvasRevision: 0 } as const;

@@ -19,6 +19,8 @@ import {
   createPluginUiFrameSession,
   type PluginUiFrameSession,
 } from '../../../../services/plugins/pluginUiSessionService';
+import PluginMediaRecovery from '../PluginMediaRecovery';
+import { pluginMediaDestination, pluginModelChoices, PLUGIN_MEDIA_TARGET_HINT } from '../../../../services/plugins/pluginMediaDestination';
 import {
   buildPluginModelCatalog,
   collectDeclaredModelCategories,
@@ -72,6 +74,10 @@ export default function NodePluginToolDialog({ pluginTool, nodeId, onClose }: No
   const showToast = useAppStore((state) => state.showToast);
   const config = useAppStore((state) => state.config);
   const workflows = useAppStore((state) => state.workflows);
+  const projectId = useAppStore((state) => state.currentProjectId);
+  const native = useAppStore((state) => state.projectExecutionContext?.modelGeneration === 1);
+  const plugin = useAppStore((state) => state.installedPlugins.find((item) => item.id === pluginTool.pluginId));
+  const target = pluginMediaDestination(plugin, pluginTool.tool);
   const dialog = pluginTool.tool.dialog;
   const supportsNativeWindow = dialog?.presentation === 'window' && Boolean(dialog.ui);
   const windowUnavailableReason = supportsNativeWindow ? pluginUiWindowUnavailableReason() : null;
@@ -81,17 +87,22 @@ export default function NodePluginToolDialog({ pluginTool, nodeId, onClose }: No
   // 只有声明 models.read 的插件才拿得到模型目录，且目录不含任何厂商凭据。
   const models = useMemo(
     () => (pluginTool.permissions.includes('models.read')
-      ? buildPluginModelCatalog(
+      ? pluginModelChoices(buildPluginModelCatalog(
         config,
         collectDeclaredModelCategories(pluginTool.tool.dialog?.fields ?? []),
         workflows,
-      )
+      ), native, target)
       : []),
-    [config, pluginTool, workflows],
+    [config, pluginTool, workflows, native, target],
   );
+  const mediaHint = native && !target && pluginTool.permissions.includes('models.invoke')
+    && collectDeclaredModelCategories(dialog?.fields ?? []).some((kind) => kind !== 'text')
+    ? <p className="ui-hint px-3 py-2">{t(PLUGIN_MEDIA_TARGET_HINT)}</p> : null;
   const [values, setValues] = useState<Record<string, FormValue>>(() => initialFormValues(pluginTool));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const recovery = !native && pluginTool.permissions.includes('models.invoke') && <PluginMediaRecovery projectId={projectId}
+    nodeId={nodeId} pluginId={pluginTool.pluginId} toolId={pluginTool.tool.id} busy={busy} />;
   const [openingWindow, setOpeningWindow] = useState(false);
   const openingWindowRef = useRef(false);
   const [frameSession, setFrameSession] = useState<PluginUiFrameSession | null>(null);
@@ -346,6 +357,8 @@ export default function NodePluginToolDialog({ pluginTool, nodeId, onClose }: No
             <PopupCloseButton onClick={close} />
           </div>
         </header>
+        {mediaHint}
+        {recovery}
         <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-canvas-surface">
           {uiLoading && (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-canvas-text-secondary">
@@ -397,6 +410,8 @@ export default function NodePluginToolDialog({ pluginTool, nodeId, onClose }: No
           </div>
           <PopupCloseButton disabled={busy} onClick={close} />
         </header>
+        {mediaHint}
+        {recovery}
 
         <div className="max-h-[min(560px,calc(100vh-180px))] space-y-4 overflow-y-auto px-4 py-4">
           {(dialog.description || pluginTool.tool.description) && (

@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
     customStyles: [] as Array<Record<string, unknown>>,
     workflows: [] as WorkflowDefinition[],
     messages: [] as ChatMessage[],
+    nodes: [] as Array<{ id: string; data: Record<string, unknown> }>,
     activeConversationId: 'conversation-1',
     chatHistoryPage: null as { conversationId: string; messages: ChatMessage[] } | null,
     updateMessage: vi.fn(),
@@ -108,11 +109,14 @@ import {
   mediaDeliveryResults,
 } from '../../src/services/ai/generationRuntime';
 import type { MediaGenerationResult } from '../../src/types/media';
+import { reserveMediaMessage } from '../../src/services/ai/mediaSubmissionGuard';
 import { imageBatchArtifactId } from '../../src/services/imageBatchService';
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.storeState.updateMessage.mockReset();
+  mocks.storeState.updateMessage.mockReset().mockImplementation((id: string, patch: Partial<ChatMessage>) => {
+    mocks.storeState.messages = mocks.storeState.messages.map((message) => message.id === id ? { ...message, ...patch } : message);
+  });
   mocks.storeState.addMessage.mockReset();
   mocks.completeMediaNodeTask.mockReset();
   mocks.persistMessage.mockReset();
@@ -128,6 +132,7 @@ beforeEach(() => {
   mocks.storeState.customStyles = [];
   mocks.storeState.workflows = [];
   mocks.storeState.messages = [];
+  mocks.storeState.nodes = [];
   mocks.storeState.chatHistoryPage = null;
   mocks.storeState.config.generalModels = [];
   mocks.storeState.config.providers = { openai: { name: 'OpenAI', apiKey: 'secret' } };
@@ -149,6 +154,31 @@ beforeEach(() => {
 });
 
 describe('media generation cancellation', () => {
+  it.each(['原消息', '删除', '换项目', '替换占位'] as const)('对话提交授权只供一次调用，发送前复核%s', async (phase) => {
+    const origin = { projectId: 'project-1', messageId: 'msg', conversationId: 'conversation-1', deliveryMode: 'both' as const };
+    const intent = { kind: 'image' as const, prompt: '猫', modelRef: 'openai/image-model', deliveryMode: origin.deliveryMode };
+    mocks.storeState.messages = [{ id: 'msg', conversationId: 'conversation-1', role: 'assistant', status: 'done',
+      timestamp: 1, content: '', canvasNodeId: 'target' }];
+    mocks.storeState.nodes = [{ id: 'target', data: {} }];
+    const submit = vi.fn();
+    mocks.generateImage.mockImplementationOnce(async (_params, _signal, beforeSubmit) => {
+      if (phase === '删除') mocks.storeState.messages = [];
+      if (phase === '换项目') mocks.storeState.currentProjectId = 'project-2';
+      if (phase === '替换占位') mocks.storeState.nodes[0].data = { imageUrl: 'asset://other.png' };
+      await beforeSubmit();
+      submit();
+      return { url: 'https://cdn.example/image.png', width: 1, height: 1 };
+    });
+    const release = reserveMediaMessage(origin)!;
+    try {
+      const run = () => runMediaGeneration(intent, origin.projectId, undefined, 'target', origin);
+      if (phase === '原消息') await expect(run()).resolves.toMatchObject({ kind: 'image' });
+      else await expect(run()).rejects.toThrow('未提交');
+      await expect(run()).rejects.toThrow('已有活动调用');
+      expect(submit).toHaveBeenCalledTimes(phase === '原消息' ? 1 : 0);
+    } finally { release(); }
+  });
+
   it('未适配的直接图片模型及缺少原目的地的新对话请求在提交前失败关闭', async () => {
     Object.assign(mocks.storeState, { projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1,
       projectId: 'p', projectEpoch: 0, canvasId: 'project-1', canvasEpoch: 0, canvasRevision: 0, episodeId: null, runtimeEpoch: 'run' } });
@@ -394,7 +424,7 @@ describe('media generation project settings', () => {
     expect(mocks.generateAudio).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'general', model: 'general/audio-libapi', nodeId: 'audio-node',
       audioVoice: 'Chinese_Female_01', audioFormat: 'mp3', audioSpeed: 1.25, runninghubTaskContext: context,
-    }), undefined);
+    }), undefined, expect.any(Function));
   });
 
   it('passes music title and literal lyrics for a message-only generation without RunningHub parameters', async () => {
@@ -425,7 +455,7 @@ describe('media generation project settings', () => {
     mocks.storeState.projects = [{ id: 'project-1', settings: { generation: { videoAspectRatio: '16:9', videoResolution: '1080p', videoDuration: 10 } } }];
     const context = { projectId: 'project-1', conversationId: 'c1', messageId: 'm1', deliveryMode: 'both' as const };
     await runMediaGeneration({ kind: 'video', prompt: '镜头移动', modelRef: 'runninghub/minimax/h3-max-turbo/image-to-video', deliveryMode: 'both', runninghubModelParameters: { duration: '15', firstFrameUrl: 'https://input.test/ref.png' } }, 'project-1', undefined, 'n1', context);
-    expect(mocks.generateVideo).toHaveBeenCalledWith(expect.objectContaining({ provider: 'runninghub', nodeId: 'n1', runninghubTaskContext: context, runninghubModelParameters: { duration: '15', firstFrameUrl: 'https://input.test/ref.png' }, seedanceDuration: undefined, seedanceResolution: undefined, seedanceRatio: undefined }), undefined);
+    expect(mocks.generateVideo).toHaveBeenCalledWith(expect.objectContaining({ provider: 'runninghub', nodeId: 'n1', runninghubTaskContext: context, runninghubModelParameters: { duration: '15', firstFrameUrl: 'https://input.test/ref.png' }, seedanceDuration: undefined, seedanceResolution: undefined, seedanceRatio: undefined }), undefined, expect.any(Function));
     await expect(runMediaGeneration({ kind: 'video', prompt: '镜头移动', modelRef: 'runninghub/minimax/h3-max-turbo/image-to-video', deliveryMode: 'chat', duration: 5, runninghubModelParameters: { duration: '15' } }, 'project-1')).rejects.toThrow('冲突');
   });
   it('applies image style, suffix, size, and aspect ratio without replacing the explicit model', async () => {
@@ -740,6 +770,7 @@ describe('retryMediaArtifactPersist', () => {
     const receipt = { projectId: 'project-1', nodeId: 'tracking', taskId: 'original', attemptId: 'attempt-1' };
     const mediaDownloadAccess = { providerConfigId: 'relay-image', origin: 'https://relayonapi.com', auth: { type: 'bearer' as const } };
     mocks.getPendingTasksForProject.mockReturnValue([
+      { ...receipt, projectId: 'other-project', mediaDownloadAccess: { ...mediaDownloadAccess, providerConfigId: 'other-project' } },
       { ...receipt, attemptId: 'other-attempt', mediaDownloadAccess: { ...mediaDownloadAccess, providerConfigId: 'other' } },
       { ...receipt, mediaDownloadAccess },
     ]);
@@ -747,6 +778,13 @@ describe('retryMediaArtifactPersist', () => {
     expect(mocks.persistMediaUrlToProjectData).toHaveBeenLastCalledWith(unsaved.sourceUrl, 'project-1', 'ai-image', '对话图片-media-1',
       { mediaDownloadAccess, signal: undefined });
     expect(mocks.generateImage).not.toHaveBeenCalled();
+  });
+
+  it('带回执的重下不向其他项目写文件或借用原任务的下载授权', async () => {
+    const receipt = { projectId: 'project-1', nodeId: 'tracking', taskId: 'original', attemptId: 'attempt' };
+    await expect(retryMediaArtifactPersist({ ...unsaved, taskReceipt: receipt }, 'other-project')).rejects.toThrow('原项目');
+    expect(mocks.getPendingTasksForProject).not.toHaveBeenCalled();
+    expect(mocks.persistMediaUrlToProjectData).not.toHaveBeenCalled();
   });
 
   it('throws with the underlying reason when the retry also fails', async () => {
@@ -864,9 +902,6 @@ describe('async media task identity', () => {
         messageId: 'mj-message', deliveryMode: 'message' } };
     mocks.getPendingTasksForProject.mockReturnValue([task]);
     mocks.storeState.messages = [{ id: 'mj-message', conversationId: 'conversation-1', role: 'assistant', content: '', timestamp: 1, status: 'done' }];
-    mocks.storeState.updateMessage.mockImplementation((id: string, patch: Partial<ChatMessage>) => {
-      mocks.storeState.messages = mocks.storeState.messages.map((message) => message.id === id ? { ...message, ...patch } : message);
-    });
     mocks.storeState.addMessage.mockImplementation((message: ChatMessage) => { mocks.storeState.messages.push(message); });
     const artifacts: MediaGenerationResult[] = Array.from({ length: 4 }, (_, index) => ({
       id: imageBatchArtifactId(receipt, index), kind: 'image', taskReceipt: receipt, deliveryMode: 'chat',
@@ -932,9 +967,6 @@ describe('async media task identity', () => {
         url: `asset://mj-${index}.png`, sourceUrl, filePath: index === 2 ? undefined : `mj-${index}.png`,
         persistence: index === 2 ? 'failed' : 'saved', prompt: '猫', modelId: 'general/mj', provider: 'general', createdAt: 1 },
     }));
-    mocks.storeState.updateMessage.mockImplementation((id: string, patch: Partial<ChatMessage>) => {
-      mocks.storeState.messages = mocks.storeState.messages.map((message) => message.id === id ? { ...message, ...patch } : message);
-    });
     mocks.storeState.addMessage.mockImplementation((message: ChatMessage) => { mocks.storeState.messages.push(message); });
     mocks.completeMediaNodeTask.mockImplementation(() => { mocks.getPendingTasksForProject.mockReturnValue([]); });
     ensureMediaMessageRecoveryHandler();
@@ -965,9 +997,6 @@ describe('async media task identity', () => {
         prompt: '', url: 'asset://old-saved.png', sourceUrl: 'https://cdn.example/old-1.png', filePath: 'old-saved.png' },
     }];
     mocks.getPendingTasksForProject.mockReturnValue([task]);
-    mocks.storeState.updateMessage.mockImplementation((id: string, patch: Partial<ChatMessage>) => {
-      mocks.storeState.messages = mocks.storeState.messages.map((message) => message.id === id ? { ...message, ...patch } : message);
-    });
     mocks.storeState.addMessage.mockImplementation((message: ChatMessage) => { mocks.storeState.messages.push(message); });
     mocks.updatePendingTask.mockImplementation((_nodeId: string, patch: Partial<PendingTask>) => { Object.assign(task, patch); });
     let saves = 0;
@@ -994,6 +1023,111 @@ describe('async media task identity', () => {
     expect(mocks.completeMediaNodeTask).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { change: { nodeId: 'other-node' }, duringSave: false },
+    { change: { projectId: 'other-project' }, duringSave: false },
+    { change: { attemptId: 'other-attempt' }, duringSave: false },
+    { change: { nodeId: 'other-node' }, duringSave: true },
+  ])(
+    '单项恢复遇到同远端 ID 的其他回执时另存，不复用或覆盖现有结果 %o', async ({ change, duringSave }) => {
+      const receipt = { projectId: 'project-1', nodeId: 'old-node', taskId: 'same-id', attemptId: 'attempt' };
+      const task: PendingTask = { ...receipt, nodeType: 'ai-video', provider: 'general', taskType: 'custom-protocol',
+        submitted: true, mediaContext: { projectId: 'project-1', conversationId: 'conversation-1',
+          messageId: 'occupied', deliveryMode: duringSave ? 'message' : 'node+message', canvasNodeId: receipt.nodeId } };
+      const occupied: MediaGenerationResult = { id: 'new-result', kind: 'video', deliveryMode: 'chat',
+        url: 'asset://new.mp4', sourceUrl: 'asset://new.mp4', persistence: 'saved', taskReceipt: { ...receipt, ...change },
+        prompt: '新提示', modelId: 'new-model', provider: 'general', createdAt: 1 };
+      const state = mocks.storeState;
+      state.messages = [{ id: 'occupied', conversationId: 'conversation-1', role: 'assistant', content: '',
+        timestamp: 1, status: 'done', mediaResult: duringSave ? undefined : occupied }];
+      state.addMessage.mockImplementation((message: ChatMessage) => state.messages.push(message));
+      mocks.getPendingTasksForProject.mockReturnValue([task]);
+      ensureMediaMessageRecoveryHandler();
+      const handler = mocks.registerMediaMessageRecoveryHandler.mock.calls.at(-1)![0] as
+        (savedTask: PendingTask, resultUrls: string[]) => Promise<void>;
+      mocks.persistMediaUrlToProjectData.mockImplementationOnce(async () => {
+        if (duringSave) state.messages = [{ ...state.messages[0], mediaResult: occupied }];
+        return { filePath: 'old.mp4', assetUrl: 'asset://old.mp4', mediaUrl: 'asset://old.mp4', sourceUrl: 'https://cdn.example/old.mp4' };
+      });
+      await handler(task, ['https://cdn.example/old.mp4']);
+      expect(state.messages[0].mediaResult).toBe(occupied);
+      expect(state.messages).toHaveLength(2);
+      expect(state.messages[1].mediaResult).toMatchObject({ taskReceipt: receipt, deliveryMode: 'chat', prompt: '' });
+      expect(state.messages[1]).toMatchObject({ canvasStatus: 'none', canvasNodeId: undefined });
+      expect(state.messages[1].mediaResult?.id).not.toBe(occupied.id);
+      expect(mocks.updatePendingTask).toHaveBeenCalledWith(receipt.nodeId,
+        { mediaContext: { ...task.mediaContext, messageId: state.messages[1].id, deliveryMode: 'message', canvasNodeId: undefined } },
+        receipt.taskId, receipt.attemptId, receipt.projectId);
+      expect(mocks.persistMessage).toHaveBeenCalledTimes(1);
+      expect(mocks.completeMediaNodeTask).toHaveBeenCalledWith(receipt);
+      expect(mocks.generateVideo).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['写入前', '写入中'])('同一媒体 ID 在消息%s换了回执，不能确认先前的任务', async (phase) => {
+    const receipt = { projectId: 'project-1', nodeId: 'node', taskId: 'same', attemptId: 'first' };
+    const artifact: MediaGenerationResult = { id: 'media', taskReceipt: receipt, kind: 'video', deliveryMode: 'chat',
+      url: 'asset://old.mp4', sourceUrl: 'asset://old.mp4', persistence: 'saved', prompt: '', modelId: 'video',
+      provider: 'general', createdAt: 1 };
+    const original: ChatMessage = { id: 'message', conversationId: 'conversation-1', role: 'assistant',
+      content: '', timestamp: 1, status: 'done', mediaResult: artifact };
+    const replacement = { ...original, mediaResult: { ...artifact, taskReceipt: { ...receipt, attemptId: 'second' } } };
+    mocks.storeState.messages = [phase === '写入前' ? replacement : original];
+    mocks.persistMessage.mockImplementationOnce(async () => { mocks.storeState.messages = [replacement]; });
+    await completeMediaMessageDelivery(original.id, artifact, true);
+    expect(mocks.persistMessage).toHaveBeenCalledTimes(phase === '写入前' ? 0 : 1);
+    expect(mocks.completeMediaNodeTask).not.toHaveBeenCalled();
+    expect(mocks.pauseMediaTask).toHaveBeenCalledWith(receipt, undefined, 'canvas_changed');
+  });
+
+  it.each(['image', 'video', 'audio'] as const)('单项 %s 已落盘后消息写入中断，续存只重试写入历史', async (kind) => {
+    const task: PendingTask = { projectId: 'project-1', nodeId: 'tracking', taskId: 'original', attemptId: 'first',
+      nodeType: `ai-${kind}`, provider: 'general', taskType: 'custom-protocol', submitted: true,
+      mediaContext: { projectId: 'project-1', conversationId: 'conversation-1', messageId: 'message', deliveryMode: 'message' } };
+    const url = 'https://cdn.example/original';
+    mocks.storeState.messages = [{ id: 'message', conversationId: 'conversation-1', role: 'assistant',
+      content: '', timestamp: 1, status: 'done' }];
+    mocks.getPendingTasksForProject.mockReturnValue([task]);
+    mocks.persistMediaUrlToProjectData.mockResolvedValueOnce({
+      mediaUrl: 'asset://saved', sourceUrl: url, filePath: 'saved', width: 100, height: 50,
+    });
+    mocks.persistMessage.mockRejectedValueOnce(new Error('history unavailable'));
+    ensureMediaMessageRecoveryHandler();
+    const handler = mocks.registerMediaMessageRecoveryHandler.mock.calls.at(-1)![0] as
+      (savedTask: PendingTask, urls: string[]) => Promise<void>;
+    await expect(handler(task, [url])).rejects.toThrow('history unavailable');
+    expect(mocks.completeMediaNodeTask).not.toHaveBeenCalled();
+    const saved = mocks.storeState.messages[0].mediaResult;
+    expect(saved).toMatchObject({ kind, filePath: 'saved', persistence: 'saved' });
+    await handler(task, [url]);
+    expect(mocks.storeState.messages[0].mediaResult).toEqual(saved);
+    expect(mocks.persistMediaUrlToProjectData).toHaveBeenCalledOnce();
+    expect(mocks.persistMessage).toHaveBeenCalledTimes(2);
+    expect(mocks.completeMediaNodeTask).toHaveBeenCalledOnce();
+  });
+
+  it('原任务的消息在历史写入期间被替换，不能把新结果当作旧任务的交付凭据', async () => {
+    const receipt = { projectId: 'project-1', nodeId: 'tracking', taskId: 'same', attemptId: 'first' };
+    const task: PendingTask = { ...receipt, nodeType: 'ai-video', provider: 'general', taskType: 'custom-protocol',
+      submitted: true, mediaContext: { projectId: 'project-1', conversationId: 'conversation-1',
+        messageId: 'message', deliveryMode: 'message' } };
+    const state = mocks.storeState;
+    state.messages = [{ id: 'message', conversationId: 'conversation-1', role: 'assistant',
+      content: '', timestamp: 1, status: 'done' }];
+    mocks.getPendingTasksForProject.mockReturnValue([task]);
+    mocks.persistMessage.mockImplementationOnce(async (message: ChatMessage) => {
+      state.messages = [{ ...message, mediaResult: { ...message.mediaResult!, taskReceipt: { ...receipt, attemptId: 'new' } } }];
+    });
+    ensureMediaMessageRecoveryHandler();
+    const handler = mocks.registerMediaMessageRecoveryHandler.mock.calls.at(-1)![0] as
+      (savedTask: PendingTask, urls: string[]) => Promise<void>;
+    await expect(handler(task, ['https://cdn.example/old.mp4'])).rejects.toThrow('任务仍保留');
+    expect(state.messages[0].mediaResult?.taskReceipt?.attemptId).toBe('new');
+    expect(mocks.persistMessage).toHaveBeenCalledOnce();
+    expect(mocks.completeMediaNodeTask).not.toHaveBeenCalled();
+    expect(mocks.generateVideo).not.toHaveBeenCalled();
+  });
+
   it('图片原任务恢复时沿用提交时的分辨率和比例，而不是当前项目默认', async () => {
     const parameters = { resolution: '2K', aspectRatio: '9:16', imageQuality: 'high', imageBackground: 'transparent' };
     const task: PendingTask = { projectId: 'project-1', nodeId: 'image-tracking', nodeType: 'ai-image',
@@ -1010,7 +1144,7 @@ describe('async media task identity', () => {
     await handler(task, ['https://cdn.example/image.png']);
     expect(mocks.storeState.updateMessage).toHaveBeenCalledWith('message-1', expect.objectContaining({
       mediaResult: expect.objectContaining({ parameters }),
-    }));
+    }), { persistence: 'manual' });
     expect(mocks.generateImage).not.toHaveBeenCalled();
   });
 
@@ -1032,7 +1166,7 @@ describe('async media task identity', () => {
       { mediaDownloadAccess, signal: undefined });
     expect(mocks.storeState.updateMessage).toHaveBeenCalledWith('message-1', expect.objectContaining({
       mediaResult: expect.objectContaining({ parameters: { aspectRatio: '9:16', duration: -1, videoFps: 24, generateAudio: false } }),
-    }));
+    }), { persistence: 'manual' });
     expect(mocks.generateVideo).not.toHaveBeenCalled();
     expect(mocks.completeMediaNodeTask).toHaveBeenCalledOnce();
   });
@@ -1081,7 +1215,7 @@ describe('async media task identity', () => {
     const result = await runMediaGeneration({ kind: 'image', prompt: '一只猫', modelRef: 'openai/image-model', deliveryMode: 'chat' },
       'project-1', undefined, undefined, { projectId: 'project-1', conversationId: 'conversation-1', messageId: 'message-1', deliveryMode: 'chat' });
     expect(mocks.bindMediaTaskContext).toHaveBeenCalledWith(expect.stringMatching(/^media-message-message-1-/), expect.objectContaining({ messageId: 'message-1', projectId: 'project-1' }), expect.any(Function));
-    expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({ nodeId: expect.stringMatching(/^media-message-message-1-/) }), undefined);
+    expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({ nodeId: expect.stringMatching(/^media-message-message-1-/) }), undefined, expect.any(Function));
     expect(result.taskReceipt).toEqual(receipt);
     expect(mocks.completeMediaNodeTask).not.toHaveBeenCalled();
   });
@@ -1109,7 +1243,9 @@ describe('async media task identity', () => {
       mediaContext: { messageId: 'message-1' } }]);
     mocks.resumeMediaNodeTask.mockResolvedValue(undefined);
     await retryMediaMessageTask('message-1');
-    expect(mocks.resumeMediaNodeTask).toHaveBeenCalledWith('tracking-1');
+    expect(mocks.resumeMediaNodeTask).toHaveBeenCalledWith('tracking-1', undefined, {
+      projectId: 'project-1', nodeId: 'tracking-1', attemptId: undefined, taskId: 'ac655c56-b537-4c04-8913-fd150fc0e92a',
+    });
     expect(mocks.generateImage).not.toHaveBeenCalled();
     expect(mocks.generateVideo).not.toHaveBeenCalled();
   });

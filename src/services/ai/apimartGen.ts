@@ -7,7 +7,8 @@ import { captureLegacyCanvasContext } from '../projectExecutionContext';
 import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
 import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from './nativeMedia/nativeVideoSubmission';
 import { PollTaskFailedError } from '../pollTask';
-import { savePendingTask, updatePendingTask, removePendingTask, removeFailedMediaTask, registerNodePolling, cleanupNodePolling, pauseMediaTask, VIDEO_POLL_MAX_DURATION_MS } from '../pollManager';
+import { advanceMediaReceipt, retainLegacyMediaResults } from './legacyMediaSubmission';
+import { savePendingTask, updatePendingTask, removeFailedMediaTask, registerNodePolling, cleanupNodePolling, pauseMediaTask, VIDEO_POLL_MAX_DURATION_MS } from '../pollManager';
 import { parseGeneralImageResponses, parseMultiPathResponse } from './helpers';
 import type { BatchImageResult, MediaDownloadAccess, MediaTaskReceipt } from '../../types/aiTypes';
 import {
@@ -24,6 +25,7 @@ import { classifyHttpResponseFailure, getHttpResponseError, HttpResponseError } 
 import { createMediaDownloadAccess } from './mediaDownloadAccess';
 import { continueNativeMediaTask, createNativeMediaPendingError } from './nativeMedia/nativeMediaTaskContinuation';
 import { isSafeNativeProtocolTaskId } from './nativeMedia/nativeProtocolContext';
+import { imageResultPositions, mediaSubmissionIds } from './mediaTaskReceipt';
 import { queryApimartImageResult } from './apimartImageResult';
 import { queryApimartVideoResult } from './apimartVideoResult';
 import { queryCompatibleMediaTask, readAsyncMediaResultUrls } from './asyncMediaResult';
@@ -105,6 +107,8 @@ export async function executeGeneralAsyncTask(
     const resource = resultField === 'audios' ? 'audio' : resultField;
     const apiUrl = `${baseUrl.replace(/\/+$/, '')}/${resource}/generations`;
     signal?.throwIfAborted();
+    if (beforeSubmit) await beforeSubmit();
+    signal?.throwIfAborted();
     requestSent = true;
     const submitResp = await corsSafeFetch(apiUrl, {
       method: 'POST',
@@ -118,8 +122,7 @@ export async function executeGeneralAsyncTask(
     }
 
     const submitResult = await submitResp.json() as Record<string, unknown>;
-    const taskId = (submitResult.data as Array<{ task_id: string }>)?.[0]?.task_id
-      || (submitResult.task_id as string);
+    const [taskId] = mediaSubmissionIds(submitResult, apiKey);
 
     // 无 task_id 时尝试直接从响应中解析结果（同步完成，无需轮询）
     if (!taskId) {
@@ -127,30 +130,23 @@ export async function executeGeneralAsyncTask(
         ? readAsyncMediaResultUrls(submitResult, resultField, true, true)[0]
         : parseMultiPathResponse(submitResult, resultField)
           ?? (resultField === 'images' ? parseGeneralImageResponses(submitResult)[0] : undefined);
-      if (url) {
-        if (receipt) removePendingTask(receipt.nodeId, receipt.taskId, receipt.attemptId);
-        return { url, mediaDownloadAccess };
-      }
-      // 尝试标准 OpenAI 图片格式
-      const dataArr = submitResult.data as Array<{ url: string }> | undefined;
-      if (dataArr?.[0]?.url) {
-        if (receipt) removePendingTask(receipt.nodeId, receipt.taskId, receipt.attemptId);
-        return { url: dataArr[0].url, mediaDownloadAccess };
+      const direct = url ?? (submitResult.data as Array<{ url: string }> | undefined)?.[0]?.url;
+      if (direct) {
+        if (receipt) receipt = await retainLegacyMediaResults(receipt, { urls: [direct] }, mediaDownloadAccess);
+        return { url: direct, mediaDownloadAccess, ...(receipt ? { taskReceipt: receipt } : {}) };
       }
       throwIfDefinitiveModelResponseFailure(submitResult, submitResp.status, undefined, apiKey);
       throw new Error('响应格式异常：未返回 task_id 或结果 URL');
     }
 
     // 回填 taskId，标记为已提交
-    if (nodeId) {
-      receipt = updatePendingTask(nodeId, { taskId, submitted: true }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-    }
+    if (receipt) receipt = advanceMediaReceipt(receipt, { taskId, submitted: true });
 
     const [url] = await queryCompatibleMediaTask(apiKey, baseUrl, taskId, resultField, {
       maxDuration: VIDEO_POLL_MAX_DURATION_MS, signal, timeoutAsPause: resultField !== 'images', allowPartial: true,
       firstOnly: resultField === 'audios',
     });
-    if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;
+    if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
     return { url, mediaDownloadAccess, ...(receipt ? { taskReceipt: receipt } : {}) };
   } catch (unsafeError) {
     const error = redactModelProtocolError(unsafeError, apiKey);
@@ -236,9 +232,7 @@ export async function generateApimartImagesBatch(
               ...(capability?.supportsIdempotency ? { 'Idempotency-Key': submissionId } : {}) }, body: JSON.stringify(body) });
           if (!response.ok) await throwSubmitResponseError(response, 'APIMart 生成提交失败', apiKey);
           const payload = await response.json() as { task_id?: string; data?: Array<{ task_id?: string }> | { task_id?: string } };
-          const ids = Array.isArray(payload.data) ? payload.data.flatMap((item) => item.task_id ? [item.task_id] : [])
-            : payload.data?.task_id ? [payload.data.task_id] : [];
-          if (payload.task_id) ids.push(payload.task_id);
+          const ids = mediaSubmissionIds(payload, apiKey);
           if (!ids.length) { throwApimartSubmissionFailure(payload, apiKey, 'APIMart 生成提交失败'); throw new Error('APIMart 未返回原任务 ID'); }
           return ids;
         } });
@@ -263,11 +257,42 @@ export async function generateApimartImagesBatch(
     }
 
     const taskIdsBySubmission: string[][] = [];
+    // 已知 ID 与仍在途的子请求必须同时保留。乱序回包按提交序号归位，不能提前把整批标为已知。
+    let outstanding = 0;
+    let stopped = false;
+    const submissionOrder = () => {
+      const positions = new Map<string, number>();
+      const separate = submitBodies.length > 1 && taskIdsBySubmission.every((ids) => !ids || ids.length === 1);
+      taskIdsBySubmission.forEach((ids, index) => {
+        for (const id of ids) if (!positions.has(id)) positions.set(id, separate ? index : positions.size);
+      });
+      return positions;
+    };
+    const recordSubmission = () => {
+      if (!receipt) return;
+      const positions = submissionOrder();
+      const ids = [...positions.keys()];
+      const indexes = [...positions.values()];
+      const current = updatePendingTask(receipt.nodeId, {
+        ...(ids.length ? { taskId: ids[0], taskIds: ids, submitted: true } : {}),
+        ...(submitBodies.length > 1 ? { imageTaskIndexes: indexes.some((index, i) => index !== i) ? indexes : undefined } : {}),
+        ...(submitBodies.length > 1 ? { mediaSubmissionUncertain: outstanding > 0 || uncertainSubmission } : {}),
+      }, receipt.taskId, receipt.attemptId, receipt.projectId);
+      if (!current) throw new Error('原批次已变化，已停止提交');
+      receipt = current;
+    };
     let firstError: unknown;
     const submitted = await runBatchTasks(submitBodies.length, 3, async (index) => {
       let sent = false;
       try {
+        if (stopped) throw firstError;
         signal?.throwIfAborted();
+        if (beforeSubmit) await beforeSubmit();
+        signal?.throwIfAborted();
+        if (stopped) throw firstError;
+        if (receipt && useAppStore.getState().currentProjectId !== receipt.projectId) throw new Error('原项目已切换，未提交请求');
+        outstanding++;
+        if (submitBodies.length > 1) recordSubmission();
         sent = requestSent = true;
         const submitResp = await corsSafeFetch(`${baseUrl}/images/generations`, {
           method: 'POST',
@@ -287,36 +312,34 @@ export async function generateApimartImagesBatch(
           task_id?: string;
           data?: Array<{ task_id?: string }> | { task_id?: string };
         };
-        const dataTaskIds = Array.isArray(submitResult.data)
-          ? submitResult.data.flatMap((item) => item.task_id ? [item.task_id] : [])
-          : submitResult.data?.task_id ? [submitResult.data.task_id] : [];
-        const taskIds = [...dataTaskIds, ...(submitResult.task_id ? [submitResult.task_id] : [])];
+        const taskIds = mediaSubmissionIds(submitResult, apiKey);
         if (taskIds.length === 0) {
           throwApimartSubmissionFailure(submitResult, apiKey, 'APIMart 生成提交失败');
           throw new Error('APIMart 生成提交失败: 未返回 task_id');
         }
+        // 同一次响应的别名已去重。不同付费请求返回同一任务号时，不能假定二者均已确认。
+        const duplicate = taskIdsBySubmission.some((known) => known?.some((id) => taskIds.includes(id)));
         taskIdsBySubmission[index] = taskIds;
-        if (nodeId) {
-          const persistedTaskIds = taskIdsBySubmission.flatMap((ids) => ids ?? []);
-          receipt = updatePendingTask(nodeId, {
-            taskId: persistedTaskIds[0],
-            taskIds: persistedTaskIds,
-            submitted: true,
-          }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-        }
+        outstanding--;
+        if (duplicate) throw new Error('多个独立提交返回相同图片任务号，请核对原批次');
+        recordSubmission();
         return taskIds;
       } catch (unsafeError) {
         const error = redactModelProtocolError(unsafeError, apiKey);
         const rejected = getHttpResponseError(error)?.definitiveFailure === true;
+        if (sent && !taskIdsBySubmission[index]) outstanding--;
         if (sent && !rejected) uncertainSubmission = true;
+        if (!sent || uncertainSubmission) stopped = true;
         firstError ??= error;
+        if (sent && submitBodies.length > 1) recordSubmission();
         throw error;
       }
     });
-    const taskIds = submitted.results.flat();
+    const positions = submissionOrder();
+    const taskIds = [...new Set(submitted.results.flat())];
     // 其他子提交可能已被上游接受，不能用部分成功掩盖没有拿到 ID 的请求。
     if (uncertainSubmission) {
-      if (receipt) updatePendingTask(receipt.nodeId, { mediaSubmissionUncertain: true }, receipt.taskId, receipt.attemptId);
+      if (receipt) updatePendingTask(receipt.nodeId, { mediaSubmissionUncertain: true }, receipt.taskId, receipt.attemptId, receipt.projectId);
       throw firstError || new Error('部分图片任务提交状态待确认');
     }
     if (taskIds.length === 0) throw firstError || new Error('APIMart 生成提交失败');
@@ -347,11 +370,12 @@ export async function generateApimartImagesBatch(
     const urls = completed.results.flat().slice(0, requestedCount);
     allTasksFailed = failedTaskIds.size === taskIds.length;
     if (urls.length === 0) throw firstError || new Error('APIMart 生成完成但未返回图片');
-    if (nodeId && failedTaskIds.size) {
-      const remaining = taskIds.filter((taskId) => !failedTaskIds.has(taskId));
-      receipt = updatePendingTask(nodeId, { taskId: remaining[0], taskIds: remaining }, receipt?.taskId, receipt?.attemptId) ?? receipt;
+    const remaining = taskIds.filter((taskId) => !failedTaskIds.has(taskId));
+    const imageTaskIndexes = remaining.map((id) => positions.get(id)!);
+    if (receipt && failedTaskIds.size) {
+      receipt = advanceMediaReceipt(receipt, { taskId: remaining[0], taskIds: remaining, imageTaskIndexes });
     }
-    if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;
+    if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
     const results = urls.map((url) => ({
       url,
       mediaDownloadAccess,
@@ -363,6 +387,7 @@ export async function generateApimartImagesBatch(
       requestedCount,
       mediaDownloadAccess,
       results,
+      ...imageResultPositions(completed.results.map((group, i) => ({ count: group.length, index: imageTaskIndexes[i] })), requestedCount),
       failedCount: Math.max(0, requestedCount - results.length),
       allTasksSettled: true,
       ...(receipt ? { taskReceipt: receipt } : {}),
@@ -467,14 +492,14 @@ export async function generateApimartVideo(
     }
 
     const submitResult = await submitResp.json() as { code: number; data: Array<{ task_id: string; status: string }> };
-    const taskId = submitResult.data?.[0]?.task_id;
+    const taskIds = mediaSubmissionIds(submitResult, apiKey);
+    const taskId = taskIds[0];
     if (!taskId) {
       throwApimartSubmissionFailure(submitResult, apiKey, 'APIMart 视频提交失败');
       throw new Error('APIMart 视频提交失败: 未返回 task_id');
     }
 
     if (nativeTask) {
-      const taskIds = [...new Set(submitResult.data.map((item) => item.task_id))];
       if (!taskIds.length || taskIds.length > 128 || taskIds.some((id) => !isSafeNativeProtocolTaskId(id, [apiKey]))) throw new Error('原视频任务集合包含不安全身份，原提交已保留供核对');
       nativeRemoteId = taskId;
       await recordNativeMediaSubmission(nativeTask, nativeTask.lease, { taskId, pollContext: { taskIds } });
@@ -482,9 +507,7 @@ export async function generateApimartVideo(
     }
 
     // 回填 taskId，标记为已提交
-    if (nodeId) {
-      receipt = updatePendingTask(nodeId, { taskId, submitted: true }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-    }
+    if (receipt) receipt = advanceMediaReceipt(receipt, { taskId, submitted: true });
 
     // 步骤 2: 限制本地等待时间，不取消上游生成。
     const [url] = await queryApimartVideoResult(apiKey, baseUrl, taskId, {
@@ -492,7 +515,7 @@ export async function generateApimartVideo(
       signal,
       allowPartial: true,
     });
-    if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;
+    if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
     return { url, mediaDownloadAccess, ...(receipt ? { taskReceipt: receipt } : {}) };
   } catch (unsafeError) {
     if (unsafeError instanceof Error && ['NativeMediaTaskPending', 'NativeMediaTaskDelivered', 'NativeMediaTaskFailed'].includes(unsafeError.name)) throw unsafeError;

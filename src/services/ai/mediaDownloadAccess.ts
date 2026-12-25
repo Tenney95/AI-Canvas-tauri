@@ -4,7 +4,8 @@
 import { APIMART_BASE_URL, GRSAI_BASE_URL, RUNNINGHUB_MODEL_BASE_URL } from '../../constants/api';
 import type { MediaDownloadAccess, ModelProtocolAuthConfig } from '../../types/aiTypes';
 import { applyQueryAuthentication, renderRequestHeaders } from './modelProtocolRequest';
-import { validateAuthentication } from './modelProtocolValidation';
+import type { WorkflowApiManifest } from '../../types/workflowApi';
+import { parseModelExecutionProtocol, validateAuthentication } from './modelProtocolValidation';
 import { resolveProviderCatalogId } from './providerPolicies';
 import { isRelayonOfficialBaseUrl } from './relayonProviderGroups';
 import { resolveRunningHubCredential, runningHubSiteId } from '../runninghubSiteCredentials';
@@ -48,6 +49,12 @@ export function createMediaDownloadAccess(providerConfigId: string, baseUrl: str
     validateImageContainer: options?.validateImageContainer });
   if (!access) throw new Error('媒体下载鉴权配置无效');
   return access;
+}
+
+/** v1 原始 Token 也由受控的 Authorization 注入器写入，协议不开放自定义此头。 */
+export function workflowDownloadAccess(manifest: WorkflowApiManifest, baseUrl: string): MediaDownloadAccess {
+  return createMediaDownloadAccess(manifest.connectionId, baseUrl, manifest.version === 1
+    ? { type: 'bearer', prefix: '' } : parseModelExecutionProtocol(manifest.protocol).auth ?? { type: 'bearer' });
 }
 
 /** 指定格式或已知无后缀的图片交付按实际容器保存，CDN 仍按原鉴权规则处理。 */

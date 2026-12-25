@@ -5,7 +5,8 @@ import { createMediaDataUrlBudget } from '../../fs/mediaDataUrlRead';
 import { captureLegacyCanvasContext } from '../../projectExecutionContext';
 import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from '../nativeMedia/nativeVideoSubmission';
 import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
-import { captureVideoTaskGeneration, cleanupNodePolling, pauseMediaTask, registerNodePolling, removeFailedMediaTask, savePendingTask, updatePendingTask } from '../../pollManager';
+import { advanceMediaReceipt } from '../legacyMediaSubmission';
+import { captureVideoTaskGeneration, cleanupNodePolling, pauseMediaTask, registerNodePolling, removeFailedMediaTask, savePendingTask } from '../../pollManager';
 import { PollTaskFailedError } from '../../pollTask';
 import { getHttpResponseError } from '../httpUtils';
 import type { MediaReferenceKind, MediaTaskReceipt, VideoGenerationReferenceInput, VideoModelCapability } from '../../../types/aiTypes';
@@ -181,13 +182,13 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
         await recordNativeMediaSubmission(nativeTask, nativeTask.lease, { taskId: nativeRemoteId });
         return await continueNativeMediaTask(nativeTask, signal);
       }
-      if (params.nodeId) receipt = updatePendingTask(params.nodeId, { taskId: submitted.taskId,
-        protocolPoll: submitted.poll, submitted: true }, receipt?.taskId, receipt?.attemptId) ?? receipt;
+      if (receipt) receipt = advanceMediaReceipt(receipt, { taskId: submitted.taskId,
+        protocolPoll: submitted.poll, submitted: true });
       const result = await pollResolvedModelProtocol(submitted.poll, provider.apiKey, signal, baseUrl,
         (payload) => assertGrsaiVideoQueryIdentity(payload, submitted.taskId!));
       const url = result.urls?.[0];
       if (!url) throw new Error(`${modelLabel} 完成但没有返回视频`);
-      if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;
+      if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
       return { url, ...(receipt ? { taskReceipt: receipt } : {}) };
     } catch (error) {
       if (error instanceof Error && ['NativeMediaTaskPending', 'NativeMediaTaskDelivered', 'NativeMediaTaskFailed'].includes(error.name)) throw error;

@@ -2,6 +2,7 @@
 import { PollTimeoutError, type PollTaskOptions } from '../pollTask';
 import { queryAsyncImageResult } from './asyncMediaResult';
 import { corsSafeFetch } from './httpTransport';
+import { assertMediaQueryIdentity } from './mediaTaskReceipt';
 import { redactModelProtocolError, redactModelProtocolErrorText } from './modelProtocolHttp';
 
 /* ── APIMart 任务轮询共享类型 ── */
@@ -34,7 +35,7 @@ export async function fetchApimartTask<TResult = Record<string, unknown>>(
   timeoutAsPause = false,
 ): Promise<ApimartTaskResult<TResult>> {
   try {
-    const resp = await corsSafeFetch(`${baseUrl}/tasks/${taskId}?language=zh`, {
+    const resp = await corsSafeFetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}?language=zh`, {
       headers: { Authorization: `Bearer ${apiKey}` },
       signal,
     });
@@ -44,6 +45,7 @@ export async function fetchApimartTask<TResult = Record<string, unknown>>(
       throw new Error(`APIMart 任务查询失败 (${resp.status}): ${redactModelProtocolErrorText(errBody, apiKey).slice(0, 200)}`);
     }
     const raw = (await resp.json()) as Record<string, unknown>;
+    assertMediaQueryIdentity(raw, taskId);
     // 恢复查询也直接调用这里，失败详情离开网络层前就移除本次凭据。
     const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
       ? raw.data as Record<string, unknown> : raw;
@@ -73,7 +75,7 @@ export function queryApimartImageResult(
   const { timeoutAsPause = true, ...pollOptions } = options;
   return queryAsyncImageResult({
     ...pollOptions,
-    fetchState: (signal) => fetchApimartTask(apiKey, baseUrl, encodeURIComponent(taskId), signal, timeoutAsPause),
+    fetchState: (signal) => fetchApimartTask(apiKey, baseUrl, taskId, signal, timeoutAsPause),
     allowPartial: true,
     missingResult: 'APIMart 生成完成但未返回图片',
     failureMessage: (task, status) => {

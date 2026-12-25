@@ -354,9 +354,9 @@ export const createHistoryRecordSlice: StateCreator<AppState, [], [], HistoryRec
       timestamp: previous?.timestamp ?? entry.timestamp,
       prompt: previous?.prompt ?? entry.prompt, model: previous?.model ?? entry.model,
       provider: previous?.provider ?? entry.provider, nodeLabel: previous?.nodeLabel ?? entry.nodeLabel,
-      ...(entry.status === 'success' ? { error: undefined, recoveryTask: previous ? receipt : undefined } : {}),
+      ...(entry.status === 'success' ? { error: undefined, recoveryTask: previous || recoveryReceipt ? receipt : undefined } : {}),
     }, projectId);
-    if (requireDurable && failed) throw new Error('视频历史素材保存失败，已停止提交');
+    if (requireDurable && failed) throw new Error('媒体历史素材保存失败，已停止提交');
     // Persist to IndexedDB first, then update store
     if (requireDurable || previous || entry.status === 'download_pending') await putHistoryEntry(record);
     else await putHistoryEntry(record).catch((e) => console.warn('Failed to persist history entry:', e));

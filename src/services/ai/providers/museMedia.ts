@@ -8,7 +8,8 @@ import { museImagePrompt, museVideoPrompt } from './musePrompt';
 import { museInvoke, assertMuseTaskId, queryMuseTask, type MuseMediaKind } from '../../museService';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../../canvasDerivationGuard';
 import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../nativeMedia/nativeWorkflowExecution';
-import { savePendingTask, updatePendingTask, getPendingTasksForProject, pauseMediaTask, removeFailedMediaTask,
+import { advanceMediaReceipt } from '../legacyMediaSubmission';
+import { savePendingTask, getPendingTasksForProject, pauseMediaTask, removeFailedMediaTask,
   registerNodePolling, cleanupNodePolling } from '../../pollManager';
 import { PollTaskFailedError } from '../../pollTask';
 
@@ -68,7 +69,7 @@ async function executeMuse(params: AIImageGenParams | AIVideoGenParams, kind: Mu
       await beforeSubmit?.(); fresh();
       sending = true;
       await museInvoke('muse_send', { taskId });
-      if (receipt) receipt = updatePendingTask(nodeId!, { submitted: true }, taskId, receipt.attemptId) ?? receipt;
+      if (receipt) receipt = advanceMediaReceipt(receipt, { submitted: true });
       return { taskId };
     } catch (error) {
       if (!registrationStarted && !sending) throw new MusePreparationError(error);
@@ -89,8 +90,8 @@ async function executeMuse(params: AIImageGenParams | AIVideoGenParams, kind: Mu
     }
     await submit();
     const url = await queryMuseTask(taskId!, kind, signal);
-    if (receipt) receipt = updatePendingTask(nodeId!, { submitted: true, mediaSubmissionUncertain: false,
-      mediaRecoveryState: 'delivery_pending' }, taskId, receipt.attemptId) ?? receipt;
+    if (receipt) receipt = advanceMediaReceipt(receipt, { submitted: true, mediaSubmissionUncertain: false,
+      mediaRecoveryState: 'delivery_pending' });
     fresh();
     return { url, ...(receipt ? { taskReceipt: receipt } : {}) };
   } catch (error) {

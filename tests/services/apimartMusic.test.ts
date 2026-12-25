@@ -197,7 +197,7 @@ describe('APIMart 音乐版本协议', () => {
       .resolves.toMatchObject({ url: 'https://cdn.example/music.mp3', title: '曲目' });
     expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(['https://api.example/v1/music/generations', 'https://api.example/v1/music/tasks/music-task?language=zh']);
     expect(mocks.savePendingTask).toHaveBeenCalledWith(expect.objectContaining({ taskType: 'apimart-flow-music', audioTaskStage: 'music', providerConfigId: 'apimart' }));
-    expect(mocks.updatePendingTask).toHaveBeenCalledWith('node', expect.objectContaining({ taskId: 'music-task', submitted: true }), '', 'attempt');
+    expect(mocks.updatePendingTask).toHaveBeenCalledWith('node', expect.objectContaining({ taskId: 'music-task', submitted: true }), '', 'attempt', 'project');
     expect(mocks.removePendingTask).not.toHaveBeenCalled();
   });
 

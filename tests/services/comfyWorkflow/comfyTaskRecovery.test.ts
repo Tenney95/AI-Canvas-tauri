@@ -257,7 +257,14 @@ describe('ComfyUI 任务恢复合同', () => {
 
   it.each([
     ['图片', executeComfyUIGenerate], ['音频', executeComfyUIAudioGenerate], ['视频', executeComfyUIVideoGenerate],
-  ] as const)('%s 提交已发送但响应丢失时保留未知记录，禁止重投', async (_kind, generate) => {
+  ] as const)('%s 提交已发送但响应丢失时保留未知记录，禁止重投', async (kind, generate) => {
+    if (kind === '视频') configureVideo();
+    if (kind === '音频') useAppStore.setState({
+      nodes: [{ id: 'n1', type: 'ai-audio', position: { x: 0, y: 0 },
+        data: { type: 'ai-audio', label: '音频', provider: 'comfyui', status: 'loading' } }],
+      workflows: [{ id: 'wf-1', name: 'test', category: 'ai-audio', createdAt: 1, fileName: 'audio.json',
+        fileContent: JSON.stringify({ '9': { class_type: 'SaveAudio', inputs: {} } }) }],
+    });
     const fetch = mocks.fetch.getMockImplementation()!;
     mocks.fetch.mockImplementation((url: string, init?: RequestInit) => String(url).endsWith('/prompt')
       ? Promise.reject(new TypeError('connection closed')) : fetch(url, init));
@@ -270,13 +277,22 @@ describe('ComfyUI 任务恢复合同', () => {
     expect(promptCalls()).toHaveLength(1);
   });
 
-  it.each([400, 504])('提交 HTTP %s 区分明确拒绝与网关结果未知', async (status) => {
+  it('同名节点改成另一种媒体后保持原输出，未知提交仍阻止再次发单', async () => {
+    savePendingTask({ ...task, nodeType: 'ai-audio', taskId: '', submitted: false, mediaSubmissionUncertain: true });
+    await resumePendingTasks('p1');
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ type: 'ai-image', status: 'loading' });
+    expect(useAppStore.getState().nodes[0].data.mediaTaskState).toBeUndefined();
+    expect(() => prepareMediaNodeGeneration('n1')).toThrow('提交状态未知');
+    expect(promptCalls()).toHaveLength(0);
+  });
+
+  it.each([400, 429, 504])('提交 HTTP %s 区分明确拒绝与网关结果未知', async (status) => {
     const fetch = mocks.fetch.getMockImplementation()!;
     mocks.fetch.mockImplementation((url: string, init?: RequestInit) => String(url).endsWith('/prompt')
       ? Promise.resolve(json({ error: { message: 'validation or gateway failure' } }, status)) : fetch(url, init));
     await expect(executeComfyUIGenerate(params)).rejects.toThrow();
     expect(pending()).toHaveLength(status === 400 ? 0 : 1);
-    if (status === 504) expect(pending()[0].mediaRecoveryState).toBe('submit_unknown');
+    if (status !== 400) expect(pending()[0].mediaRecoveryState).toBe('submit_unknown');
   });
 
   it('停止发送中的任务后，迟到的有效 ID 先保存，再响应停止，不再发生成请求', async () => {
@@ -362,6 +378,9 @@ describe('ComfyUI 任务恢复合同', () => {
     if (nodeType === 'ai-audio') mocks.history.mockImplementation(async () => completedAudio());
     const result = await (nodeType === 'ai-audio' ? executeComfyUIAudioGenerate(params) : executeComfyUIGenerate(params));
     expect(result.comfyTaskId).toBe('prompt-1');
+    expect(result.taskReceipt).toEqual({ projectId: pending()[0].projectId, nodeId: 'n1', taskId: 'prompt-1', attemptId: pending()[0].attemptId });
+    expect(result.taskReceipt?.attemptId).toBeTruthy();
+    expect(pending()[0].mediaRecoveryState).toBe('delivery_pending');
     expect(pending()[0]).toMatchObject({ taskId: 'prompt-1', comfyRecoveryState: 'save_pending',
       comfyOutputFile: { filename: nodeType === 'ai-audio' ? 'out.flac' : 'out.png' } });
     expect(result).not.toHaveProperty('file');
