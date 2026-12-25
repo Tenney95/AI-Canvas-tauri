@@ -137,6 +137,50 @@ it('AC-2 rejects a true stale revision, repeated click and edits after preparati
   await expect(assertNativeMediaPrepared(prepared)).rejects.toThrow('原媒体任务或画布已变化');
 });
 
+it('同项目并发提交、查询与接管各自的回执，不耗尽其他任务的本地版本重读次数', async () => {
+  const requests = Array.from({ length: 8 }, (_, index) => ({ ...input(), nodeId: `parallel-${index}` }));
+  canvas.nodes = requests.map(({ nodeId }) => ({ id: nodeId, data: { type: 'ai-video', status: 'idle' } }));
+  const prepared = await Promise.all(requests.map(request => prepareNativeMediaTask(request)));
+  const submitted = await Promise.all(prepared.map((record, index) =>
+    recordNativeMediaSubmission(record, record.lease, { taskId: `original-${index}` })));
+  const claimed = await Promise.all(submitted.map(async (record) => {
+    const [copy] = await listNativeMediaTasks(project.id, { canvasId: canvas.id, operationId: record.operationId });
+    expect(copy).toMatchObject({ status: 'submitted', remoteTaskId: record.remoteTaskId });
+    return claimNativeMediaRecovery(record.operationId, context);
+  }));
+  expect(claimed.map(row => row.operationId)).toEqual(requests.map(r => r.operationId));
+  expect(claimed.map(row => row.remoteTaskId)).toEqual(submitted.map(r => r.remoteTaskId));
+  expect(rows.size).toBe(8);
+  expect(ipc.commit).toHaveBeenCalledTimes(24);
+});
+
+it('同项目排队等候时可以取消，前一条事务失败不会阻断后续回执读取', async () => {
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  let acknowledge!: () => void;
+  const started = new Promise<void>((resolve) => { acknowledge = resolve; });
+  ipc.read.mockImplementationOnce(async () => {
+    acknowledge();
+    await blocked;
+    throw new Error('读取中断');
+  });
+  const first = listNativeMediaTasks(project.id);
+  await started;
+  const controller = new AbortController();
+  const cancelled = listNativeMediaTasks(project.id, { signal: controller.signal });
+  const next = listNativeMediaTasks(project.id);
+  await Promise.resolve();
+  controller.abort();
+  const results = Promise.allSettled([first, cancelled, next]);
+  release();
+  expect(await results).toMatchObject([
+    { status: 'rejected', reason: { message: '读取中断' } },
+    { status: 'rejected', reason: { name: 'AbortError' } },
+    { status: 'fulfilled', value: [] },
+  ]);
+  expect(ipc.commit).not.toHaveBeenCalled();
+});
+
 it('AC-8 a browser shim without invoke cannot enable directory storage', async () => {
   vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
   const actual = await vi.importActual<typeof import('../../src/services/projectStore/registryCache')>('../../src/services/projectStore/registryCache');

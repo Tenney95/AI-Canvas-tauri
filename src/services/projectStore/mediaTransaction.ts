@@ -303,6 +303,21 @@ export async function transactMedia<T>(db: MediaDatabase, mode: IDBTransactionMo
   }, stores, strict, onCommitted);
 
   const owner = db.owner;
+  // 同一目录的回执共享 changeRevision，交错的读改写会耗尽彼此的版本重读次数。
+  // 仅排队本窗口的本地事务。模型提交、查询、下载及文件验件均在事务外执行。
+  const previous = folderMediaTails.get(owner) ?? Promise.resolve();
+  const result = previous.then(() => transactFolderMedia(owner, mode, options, work, onCommitted));
+  const tail = result.then(() => undefined, () => undefined);
+  folderMediaTails.set(owner, tail);
+  try { return await result; }
+  finally { if (folderMediaTails.get(owner) === tail) folderMediaTails.delete(owner); }
+}
+
+// 不复用项目传输锁，目录移动等操作本身也需要读取媒体回执。
+const folderMediaTails = new Map<string, Promise<void>>();
+
+async function transactFolderMedia<T>(owner: string, mode: IDBTransactionMode, options: NativeProjectOptions,
+  work: (tx: MediaTransaction) => Promise<T>, onCommitted?: (result: T) => void): Promise<T> {
   let previous: HistorySnapshot | undefined;
   // 只重算尚未提交的本地读写，不重试网络、文件 IO 或提交后的运行时投影。
   for (let attempt = 0; attempt < 3; attempt++) {
