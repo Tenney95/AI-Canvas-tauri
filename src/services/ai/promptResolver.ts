@@ -70,6 +70,7 @@ function promptImageFields(data?: BaseNodeData) {
 }
 
 function promptNodeImageUrl(data: BaseNodeData): string | undefined {
+  if (data.type === 'ai-3d') return;
   const url = data.imageUrl || data.thumbnailUrl;
   return typeof url === 'string' && url.trim() ? url : undefined;
 }

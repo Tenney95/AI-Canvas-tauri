@@ -5,6 +5,7 @@ import ModelStudio from '../../src/components/director/ModelStudio';
 import DirectorCinemaDialog from '../../src/components/director/DirectorCinemaDialog';
 import { type CinemaEditor, useCinemaEditor } from '../../src/components/director/useCinemaEditor';
 import { useAppStore } from '../../src/store/useAppStore';
+import { isTauriEnv } from '../../src/services/fileService';
 import { cinemaExample } from '../../src/services/director/cinema/blueprints';
 import { modelPath, type CinemaModelEntry } from '../../src/types/cinemaLibrary';
 
@@ -18,6 +19,9 @@ vi.mock('../../src/store/useAppStore', async (original) => {
 });
 afterEach(() => useAppStore.setState(useAppStore.getInitialState(), true));
 
+vi.mock('../../src/services/fileService', async (original) => ({
+  ...await original<typeof import('../../src/services/fileService')>(), isTauriEnv: vi.fn(() => true),
+}));
 vi.mock('../../src/components/director/useCinemaEditor', () => ({ useCinemaEditor: vi.fn() }));
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: ({ children }: React.PropsWithChildren) => children }));
 vi.mock('../../src/components/nodes/shared/MentionEditor', () => ({ default: () => null }));
@@ -42,6 +46,12 @@ function editorWithModels(models: CinemaModelEntry[]) {
 }
 
 describe('Project 3D asset panel', () => {
+  it('explains the desktop requirement in the web demo without offering native writes', () => {
+    vi.mocked(isTauriEnv).mockReturnValueOnce(false).mockReturnValueOnce(false);
+    const html = renderToStaticMarkup(<ModelStudio request={{ projectId: 'project' }} />);
+    expect(html).toContain('仅桌面版可查看本地模型');
+    expect(html).not.toContain('导入 GLB');
+  });
   it('shows a standalone saved version and never substitutes the latest for a missing pin', () => {
     editorWithModels([entry]);
     const open = (revision: string) => renderToStaticMarkup(<ModelStudio request={{

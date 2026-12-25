@@ -922,7 +922,7 @@ export default function App() {
         {modelStudio && modelStudio.projectId === currentProjectId && projectLoadStatus === 'ready' && (
           <LazyLoadBoundary label="三维模型">
             <Suspense fallback={<LazyLoadFallback label="三维模型" />}>
-              <ModelStudio request={modelStudio} />
+              <ModelStudio key={modelStudio.nodeId ?? modelStudio.projectId} request={modelStudio} />
             </Suspense>
           </LazyLoadBoundary>
         )}

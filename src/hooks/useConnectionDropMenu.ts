@@ -48,6 +48,7 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
     { label: '生成音频', type: 'ai-audio' },
     { label: '帧动画', type: 'ai-animation' },
     { label: '生成360全景图', type: 'ai-panorama' },
+    { label: '生成 3D 模型', type: 'ai-3d' },
   ],
   'ai-image': [
     { label: '生成文本', type: 'ai-text' },
@@ -55,6 +56,7 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
     { label: '生成视频', type: 'ai-video' },
     { label: '帧动画', type: 'ai-animation' },
     { label: '生成360全景图', type: 'ai-panorama' },
+    { label: '生成 3D 模型', type: 'ai-3d' },
   ],
   // 角色/素材库参考图是 source-image，连线能力与 ai-image 相同
   'source-image': [
@@ -63,6 +65,7 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
     { label: '生成视频', type: 'ai-video' },
     { label: '帧动画', type: 'ai-animation' },
     { label: '生成360全景图', type: 'ai-panorama' },
+    { label: '生成 3D 模型', type: 'ai-3d' },
   ],
   'ai-storyboard': [
     { label: '生成文本', type: 'ai-text' },
@@ -95,6 +98,7 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
     { label: '生成文本', type: 'ai-text' },
     { label: '生成图像', type: 'ai-image' },
   ],
+  'ai-3d': [],
   'ai-markdown': [],
   'ai-shotlist': [
     { label: '生成文本', type: 'ai-text' },
@@ -293,7 +297,7 @@ export function useConnectionDropMenu(smoothLine: boolean) {
       const nodeY = flowPos.y - newHeight / 2;
 
       const newNodeId = `node-${generateId()}`;
-      const defaultModel = option.type === 'ai-director' ? null : getPreferredNodeModel(option.type, useAppStore.getState());
+      const defaultModel = option.type === 'ai-director' || option.type === 'ai-3d' ? null : getPreferredNodeModel(option.type, useAppStore.getState());
       const newNode: RFNode<BaseNodeData> = {
         id: newNodeId,
         type: option.type,

@@ -5,6 +5,7 @@
   --cinema-line: 1px solid var(--theme-border);
 }
 .model-studio .cinema-model-preview { flex: 1 0 210px; min-height: 210px; }
+.model-studio .cinema-model-preview canvas { margin: auto; outline: 1px solid var(--theme-border); }
 .model-studio .cinema-model-preview small {
   background: var(--theme-card);
   color: var(--theme-text-secondary);

@@ -105,6 +105,10 @@ function PanoramaNode(props: { id: string; data: BaseNodeData; selected?: boolea
 }
 
 // 懒加载：3D 导演台节点按需连接本地 Tauri 独立窗口
+const Model3DNodeLazy = lazy(() => import('./nodes/Model3DNode'));
+function Model3DNode(props: { id: string; data: BaseNodeData; selected?: boolean }) {
+  return <Suspense fallback={null}><Model3DNodeLazy {...props} /></Suspense>;
+}
 const WebPreviewNodeLazy = lazy(() => import('./nodes/WebPreviewNode'));
 function WebPreviewNode(props: { id: string; data: BaseNodeData; selected?: boolean }) {
   return <Suspense fallback={null}><WebPreviewNodeLazy {...props} /></Suspense>;
@@ -155,6 +159,7 @@ const nodeTypes: NodeTypes = withNodeRenderBoundaries({
   'ai-storyboard': StoryboardNode,
   'ai-shotlist': ShotlistNode,
   'ai-director': DirectorDeskNode,
+  'ai-3d': Model3DNode,
   'web-preview': WebPreviewNode,
   'source-text': TextNode,
   'source-image': ImageNode,
@@ -702,6 +707,7 @@ function CanvasInner({ onReady }: CanvasProps) {
       const isNeverDialogNode =
         liveNode.type === 'group' ||
         liveNode.type === 'canvas-note' ||
+        liveNode.data?.type === 'ai-3d' ||
         liveNode.data?.type === 'ai-markdown' ||
         isWsagentSharedImagesNode(liveNode.data);
       if (isNeverDialogNode) {

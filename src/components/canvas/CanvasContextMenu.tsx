@@ -48,6 +48,7 @@ const NODE_ITEMS: MergedNodeItem[] = [
   { label: '音频', type: 'ai-audio', role: 'source', shortcut: '4' },
   { label: 'Markdown', type: 'ai-markdown', role: 'source', shortcut: '5' },
   { label: '分镜表', type: 'ai-shotlist', role: 'source', shortcut: '6' },
+  { label: '3D 模型', type: 'ai-3d', role: 'source', shortcut: '' },
   { label: '网页预览', type: 'web-preview', role: 'source', shortcut: '' },
 ];
 

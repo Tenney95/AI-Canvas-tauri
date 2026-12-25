@@ -4,6 +4,11 @@ import { useT } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ModelStudioRequest } from '../../store/store.ui';
 import type { CinemaModelEntry, CinemaModelVersion } from '../../types/cinemaLibrary';
+import { initialModelView, readModel3D, type ModelView } from '../../types/model3d';
+import { writeModelToCanvas, type ModelOutput } from '../../services/director/cinema/modelCanvas';
+import type { ModelViewport } from '../../services/director/cinema/modelViewport';
+import { isTauriEnv } from '../../services/fileService';
+import ModelViewControls from './ModelViewControls';
 import { importProjectModel } from '../../services/director/cinema/libraryFiles';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
@@ -17,7 +22,11 @@ const empty: CinemaModelEntry[] = [];
 
 export default function ModelStudio({ request }: { request: ModelStudioRequest }) {
   const t = useT();
-  const { projectId } = request;
+  const { projectId, nodeId } = request;
+  const [saved] = useState(() => readModel3D(useAppStore.getState().nodes.find((n) => n.id === nodeId)?.data.model3d));
+  const [viewport, setViewport] = useState<ModelViewport | null>(null);
+  const [seed, setSeed] = useState(() => saved?.view ?? initialModelView());
+  const [bookmarks, setBookmarks] = useState(saved?.bookmarks ?? []);
   const models = useAppStore((s) => s.dramaAssets.cinemaModels ?? empty);
   const setModelStudio = useAppStore((s) => s.setModelStudio);
   const [pin, setPin] = useState(request.selection);
@@ -36,8 +45,10 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
   }
   function choose(item: CinemaModelEntry, selected = item.versions.at(-1)!) {
     setPin({ modelId: item.id, revision: selected.file.sha256, kind: selected.kind });
-    setGroup('');
-    setFeedback('');
+    const switching = pin?.modelId === item.id;
+    setSeed(switching ? viewport?.read() ?? seed : initialModelView());
+    if (!switching) { setGroup(''); setBookmarks([]); }
+    setFeedback(switching ? '已保留相对机位，请检查模型朝向和比例' : '');
   }
   async function run(work: (signal: AbortSignal) => Promise<void>, error: (reason: unknown) => string) {
     if (operation.current) return;
@@ -53,6 +64,27 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
       if (!controller.signal.aborted) setLocked(false);
       operation.current = null;
     }
+  }
+  function switchGroup(name: string, view?: ModelView) {
+    setSeed(view ?? initialModelView(viewport?.read().frame));
+    setGroup(name);
+  }
+  function output(target: ModelOutput, edge: 1024 | 2048) {
+    if (!pin || !viewport) return;
+    void run(async (signal) => {
+      const binding = { kind: pin.kind, modelId: pin.modelId, revision: pin.revision, ...(group && { group }) };
+      const result = await writeModelToCanvas({ projectId, nodeId, signal, target,
+        model: { binding, view: viewport.read(), bookmarks }, png: viewport.capture(target === 'save' ? 512 : edge) });
+      signal.throwIfAborted();
+      if (target === 'save' && nodeId) { setFeedback('模型版本、封面和机位已保存到节点'); return; }
+      const state = useAppStore.getState();
+      if (state.assetsPanelOpen && state.assetsPanelMode !== 'drawer') state.setAssetsPanelOpen(false);
+      if (result.fallback) state.showToast('当前视频模型未确认支持该角色，已保留视角图');
+      close();
+      requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('canvas-focus-node',
+        { detail: { nodeId: result.id, pulse: true } })));
+    }, (error) => error instanceof DOMException && error.name === 'AbortError'
+      ? '画布已变化，请重新操作' : '视角图未能保存，请检查项目存储');
   }
   function add(name: string, asVersion: boolean, done: () => void, file?: File, source?: File) {
     if (!file || (asVersion && !entry)) return;
@@ -75,12 +107,12 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
     <div className="flex items-center gap-2 border-b border-canvas-border p-3">
       <Icon icon="lucide:box" width={17} />
       <h2 className="mr-auto font-semibold">{t('三维模型')}</h2>
-      {!importing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+      {isTauriEnv() && !importing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
         disabled={locked} onClick={() => { setFeedback(''); setImporting(true); }}>{t('导入 GLB')}</button>}
       <PopupCloseButton onClick={close} />
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-      {importing ? <div className="m-auto w-full max-w-sm p-3">
+      {!isTauriEnv() ? <p className="ui-hint m-auto">{t('仅桌面版可查看本地模型')}</p> : importing ? <div className="m-auto w-full max-w-sm p-3">
         <CinemaImportForm mode="glb" library={{ add, entry, locked }}
           close={() => { setImporting(false); setFeedback(''); }} />
       </div> : <>
@@ -95,7 +127,10 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
         </div>
         {entry && version ? <>
           <CinemaModelPreview key={version.file.sha256} projectId={projectId} version={version}
-            group={group} setGroup={setGroup} locked={locked} expanded />
+            group={group} setGroup={switchGroup} locked={locked} expanded initialView={seed} onReady={setViewport} />
+          {viewport && <ModelViewControls key={version.file.sha256 + group} viewport={viewport} group={group}
+            switchGroup={switchGroup} bookmarks={bookmarks} setBookmarks={setBookmarks} locked={locked}
+            onCanvas={!!nodeId} output={output} />}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={locked}
               onClick={() => save(entry, version)}>

@@ -9,6 +9,9 @@ import { generateId } from '../store/store.utils';
 export function createUiNodeData(
   type: NodeType, label: string, role?: BaseNodeData['role'],
 ): BaseNodeData & { nodeWidth: number; nodeHeight: number } {
+  if (type === 'ai-3d') {
+    return { label, type, role: 'source', prompt: '', status: 'idle', nodeWidth: 320, nodeHeight: 240 };
+  }
   if (type === 'web-preview') {
     return { label, type, role: 'source', prompt: '', status: 'idle', nodeWidth: 800, nodeHeight: 520 };
   }

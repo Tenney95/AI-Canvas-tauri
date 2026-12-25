@@ -28,6 +28,12 @@ beforeEach(() => {
 });
 
 describe('画布右键菜单新建节点', () => {
+  it('三维模型使用静态源节点，保持空绑定', () => {
+    const data = create('ai-3d', 'source');
+    expect(data).toMatchObject({ type: 'ai-3d', role: 'source', nodeWidth: 320, nodeHeight: 240, status: 'idle' });
+    expect(data.model3d).toBeUndefined();
+    expect(data.model).toBeUndefined();
+  });
   it('文本生成节点使用最近的模型，没有偏好时保持未选', () => {
     expect(create('ai-text').model).toBeUndefined();
     localStorage.setItem('canvas-model-prefs', JSON.stringify({ 'ai-text': 'general/preferred' }));
