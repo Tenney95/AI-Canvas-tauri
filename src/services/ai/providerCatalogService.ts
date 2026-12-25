@@ -33,6 +33,7 @@ import { APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, isLegacyApimartOmni 
 import { getChatApiHeaders, normalizeGeminiModelId, resolveChatApiProtocol } from './chatApiProtocol';
 import { XAI_BASE_URL, XAI_MODEL_MANIFEST } from './providers/xaiModelManifest';
 import { IMAGINEART_BASE_URL, IMAGINEART_MODEL_MANIFEST } from './providers/imagineartModelManifest';
+import { MARTLLM_BASE_URL, MARTLLM_MODEL_MANIFEST } from './providers/martllmModelManifest';
 import { REPLICATE_BASE_URL, REPLICATE_MODEL_MANIFEST } from './providers/replicateModelManifest';
 import { GRSAI_ADDED_MODELS, GRSAI_RETIRED_CANDIDATES } from './grsaiModels';
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from './dreaminaModels';
@@ -798,6 +799,21 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
       { ...API_KEY_FIELD, placeholder: '填写 ImagineArt API Key' },
     ],
     models: IMAGINEART_MODEL_MANIFEST,
+  },
+  {
+    id: 'martllm',
+    name: 'MartLLM',
+    description: 'Nano Banana 2、Seedream 4.5 图片与 HappyWan 视频，一个 API Key 按量计费',
+    badgeText: 'ML',
+    authType: 'api-key',
+    catalogAdapter: 'local-manifest',
+    defaultBaseUrl: MARTLLM_BASE_URL,
+    allowCustomBaseUrl: false,
+    externalUrl: 'https://martllm.com/docs/media?ref=agent:ai-canvas-tauri',
+    credentials: [
+      { ...API_KEY_FIELD, placeholder: 'mart_...' },
+    ],
+    models: MARTLLM_MODEL_MANIFEST,
   },
   {
     id: 'google',

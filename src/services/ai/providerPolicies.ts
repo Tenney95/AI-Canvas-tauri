@@ -45,6 +45,7 @@ const POLICY_OVERRIDES: Record<string, PolicyOverrides> = {
   magpie: { syncGeneralModels: true, catalog: { fallback: 'deny', invalidateOnKeyChange: true, connectionTest: 'catalog' } },
   xai: { syncGeneralModels: true },
   imagineart: { syncGeneralModels: true },
+  martllm: { syncGeneralModels: true, referenceTransport: 'inline-data', publicUploadFallback: 'deny' },
   replicate: { syncGeneralModels: true, publicUploadFallback: 'deny' },
   google: { syncGeneralModels: true },
   'sand-ai': { syncGeneralModels: true, publicUploadFallback: 'deny',
