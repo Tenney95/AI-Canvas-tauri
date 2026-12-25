@@ -16,7 +16,7 @@ interface Shot {
   reference?: CinemaReference;
 }
 interface Versions {
-  current: Shot;
+  current?: Shot;
   past: CinemaScene[];
   future: CinemaScene[];
 }
@@ -39,7 +39,7 @@ export interface CinemaDialogProps {
   initialAction?: 'editor' | 'frame' | 'video';
   onClose: () => void;
 }
-const emptyHistory = (current: Shot): Versions => ({ current, past: [], future: [] });
+const emptyHistory = (current?: Shot): Versions => ({ current, past: [], future: [] });
 const firstView = (scene: CinemaScene) => Math.round(scene.duration * CINEMA_FPS * 0.184);
 const aborted = (error: unknown) => error instanceof Error && error.name === 'AbortError';
 
@@ -85,15 +85,14 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   const reference = data?.directorCinemaScene;
   const desktop = isTauriEnv();
   const [identity] = useState(() => ({ projectId, instance: data?.directorInstanceId }));
-  const [history, setHistory] = useState<Versions | undefined>(() =>
-    reference ? undefined : emptyHistory({ scene: cinemaExample() }));
+  const [history, setHistory] = useState<Versions>(emptyHistory);
   const [preview, setPreview] = useState<Preview | undefined>();
   const [target, setTarget] = useState<CinemaTarget | null>(null);
   const [instruction, setInstruction] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [display, setDisplay] = useState<CinemaDisplay>();
-  const [frame, setFrame] = useState(() => history ? firstView(history.current.scene) : 0);
+  const [frame, setFrame] = useState(0);
   const [cycles, setCycles] = useState(false);
   const [trial, setTrial] = useState<{ scene: CinemaScene; frame: number; url: string }>();
   const [playing, setPlaying] = useState(false);
@@ -105,9 +104,11 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   const sound = useRef<{ context: AudioContext; volume: GainNode } | null>(null);
   const job = useRef<AbortController | null>(null);
   const initial = useRef(initialAction);
-  const current = history?.current;
-  const dirty = !current?.reference;
-  const outdated = !current || current.reference?.sha256 !== reference?.sha256;
+  const current = history.current;
+  const dirty = !!current && !current.reference;
+  const outdated = reference
+    ? !current?.reference || current.reference.sha256 !== reference.sha256
+    : !!current?.reference;
   const scene = preview && !preview.original ? preview.scene : current?.scene;
   const count = Math.max(1, Math.round((scene?.duration ?? 0) * CINEMA_FPS));
   const ready = !!display && display.scene === scene && !outdated;
@@ -133,11 +134,11 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
     if (!outdated || busy || !projectId) return;
     const controller = new AbortController();
     void (async () => {
-      const loaded = reference ? await loadCinemaScene(projectId, reference) : await Promise.resolve(cinemaExample());
+      const loaded = await (reference && loadCinemaScene(projectId, reference));
       if (controller.signal.aborted) return;
-      setHistory(emptyHistory({ scene: loaded, reference }));
+      setHistory(emptyHistory(loaded ? { scene: loaded, reference } : undefined));
       resetSelection();
-      setFrame(firstView(loaded));
+      setFrame(loaded ? firstView(loaded) : 0);
       setError('');
     })().catch(() => {
       if (!controller.signal.aborted) setError('无法读取电影工程，请检查项目文件和摘要');
@@ -169,10 +170,10 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   }, []);
 
   const apply = useCallback((mode: 'adopt' | 'undo' | 'redo' | 'save') => {
-    if (!history || locked || outdated || !ready || (mode === 'adopt' && preview?.original)) return;
+    if (locked || outdated || !ready || (mode === 'adopt' && preview?.original)) return;
     const { current, past, future } = history;
     const next = mode === 'adopt' ? preview?.scene : mode === 'undo' ? past.at(-1)
-      : mode === 'redo' ? future.at(-1) : current.scene;
+      : mode === 'redo' ? future.at(-1) : current?.scene;
     if (!next) return;
     void run('正在保存电影工程', async (signal) => {
       const source = mode === 'adopt' ? preview?.source : undefined;
@@ -180,11 +181,11 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
         await display.snapshot(signal);
         signal.throwIfAborted();
       }
-      const saved = desktop ? await saveCinemaScene(nodeId, next, current.reference, signal, source) : { scene: next };
+      const saved = desktop ? await saveCinemaScene(nodeId, next, current?.reference, signal, source) : { scene: next };
       signal.throwIfAborted();
       const adopted = { ...saved, scene: next };
-      const before = [...past, current.scene].slice(-32);
-      if (mode === 'undo') setHistory({ past: past.slice(0, -1), current: adopted, future: [...future, current.scene] });
+      const before = current ? [...past, current.scene].slice(-32) : [];
+      if (mode === 'undo' && current) setHistory({ past: past.slice(0, -1), current: adopted, future: [...future, current.scene] });
       else if (mode === 'redo') setHistory({ past: before, current: adopted, future: future.slice(0, -1) });
       else if (mode === 'adopt') setHistory({ past: before, current: adopted, future: [] });
       else setHistory({ ...history, current: adopted });
@@ -192,7 +193,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
         resetSelection();
         // Keep the replaced actor in view, but never retain a part from its previous geometry.
         if (mode === 'adopt' && target && preview?.local) {
-          const oldPin = current.scene.actors.find((a) => a.id === target.actorId)?.model;
+          const oldPin = current?.scene.actors.find((a) => a.id === target.actorId)?.model;
           const replacement = next.actors.find((a) => a.id === target.actorId);
           if (replacement && (replacement.model || oldPin)) setTarget({ actorId: target.actorId });
         }
@@ -382,17 +383,26 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
     setPreview({ scene: candidate, original: false, local, source });
     setError('');
   };
-  const canRequest = desktop && ready && !locked && !preview && hasCinemaModel(model, provider);
+  const canCreateShot = !locked && !outdated && !preview && (!current || ready);
+  const openExample = (kind: 'tide' | 'rail') => {
+    if (!canCreateShot) return;
+    const example = cinemaExample(kind);
+    if (current) return propose(example, false);
+    setHistory(emptyHistory({ scene: example }));
+    setFrame(firstView(example));
+    setError('');
+  };
+  const canRequest = desktop && canCreateShot && hasCinemaModel(model, provider);
   const canGenerate = canRequest && !!description.trim() && description.length <= 12000;
   const pinnedMesh = !!target && scene?.actors.find((a) => a.id === target.actorId)?.model?.kind === 'glb';
-  const canRedesign = canRequest && !!target && !pinnedMesh && !!instruction.trim() && instruction.length <= 2000;
+  const canRedesign = canRequest && !!current && !!target && !pinnedMesh && !!instruction.trim() && instruction.length <= 2000;
   const generate = (local: boolean) => {
-    if (!current || !(local ? canRedesign : canGenerate)) return;
-    const edit = local && target ? { scene: current.scene, target } : undefined;
+    if (!(local ? canRedesign : canGenerate)) return;
+    const edit = local && current && target ? { scene: current.scene, target } : undefined;
     void run(edit ? '正在重设计选中造型' : '正在生成电影镜头', async (signal) => {
       const result = await requestCinemaCandidate({
         nodeId, description: edit ? instruction : description, model, provider,
-        edit, expected: current.reference, signal,
+        edit, expected: current?.reference, signal,
       });
       signal.throwIfAborted();
       result.source.assertCurrent();
@@ -407,7 +417,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   const discard = () => {
     setPlaying(false);
     setPreview(undefined);
-    if (current) setFrame((n) => Math.min(n, Math.round(current.scene.duration * CINEMA_FPS) - 1));
+    setFrame((n) => current ? Math.min(n, Math.round(current.scene.duration * CINEMA_FPS) - 1) : 0);
     setError('');
   };
   const compare = (original: boolean) => {
@@ -424,9 +434,9 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
     needsBlender: error === '未检测到唯一安装，请选择 Blender 应用' || error === 'Cycles 精渲失败，请检查 Blender、显存和项目存储',
     cycles, changeRenderer, tryFrame, chooseBlender, dismissTrial: () => setTrial(undefined),
     trial: ready && trial && trial.scene === scene && trial.frame === frame ? trial.url : undefined,
-    canUndo: !!history?.past.length && !preview && !locked && ready,
-    canRedo: !!history?.future.length && !preview && !locked && ready,
-    model, provider, setSelection, description, setDescription, canGenerate, canRedesign, generate,
+    canUndo: !!history.past.length && !preview && !locked && ready,
+    canRedo: !!history.future.length && !preview && !locked && ready,
+    model, provider, setSelection, description, setDescription, canCreateShot, openExample, canGenerate, canRedesign, generate,
     seek, play, muted, volume, rate, changeAudio, changeRate, cancel, apply, compare, discard, outputFrame, outputVideo, progress, tryExample, propose,
   };
 }

@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { Icon } from '@iconify/react';
 import { useT } from '../../i18n';
-import { cinemaExample } from '../../services/director/cinema/blueprints';
 import { CINEMA_FPS } from '../../services/director/cinema/schema';
 import { resolveAppearanceMode } from '../../services/appearance/appearanceRuntime';
 import { useAppStore } from '../../store/useAppStore';
@@ -143,7 +142,7 @@ function CinemaPrompt({ editor }: { editor: CinemaEditor }) {
         <div role="group" aria-labelledby="cinema-prompt-label" className="ui-textarea cinema-text">
           <MentionEditor ref={field} nodeId={editor.nodeId} value={editor.description} onChange={editor.setDescription}
             onSubmit={() => editor.generate(false)} canSubmit={editor.canGenerate} submitOnShiftEnter
-            placeholder={t('贴近海面穿出峡湾，跟随飞行器飞向雾中的巨环…')} />
+            placeholder={t('描述主体、场景和运镜…')} />
         </div>
         <div className="cinema-row">
           <span className="ui-hint">{t('@ 引用连线素材')}</span>
@@ -168,8 +167,7 @@ function Examples({ editor }: { editor: CinemaEditor }) {
       <div className="cinema-row">
         {(['tide', 'rail'] as const).map((kind) => (
           <button type="button" key={kind} className="ui-btn ui-btn--secondary ui-btn--sm" data-example={kind}
-            disabled={editor.locked || !editor.ready || !!editor.preview}
-            onClick={() => editor.propose(cinemaExample(kind), false)}>
+            disabled={!editor.canCreateShot} onClick={() => editor.openExample(kind)}>
             <Icon icon={kind === 'tide' ? 'lucide:waves' : 'lucide:train-front'} width={15} />
             {kind === 'tide' ? t('潮汐之门') : t('雪原列车')}
           </button>
@@ -185,13 +183,13 @@ function Compare({ editor }: { editor: CinemaEditor }) {
   if (!preview) return null;
   return (
     <div className="cinema-compare">
-      <div className="ui-segmented ui-segmented--sm" role="group" aria-label={t('版本对比')}>
+      {editor.current && <div className="ui-segmented ui-segmented--sm" role="group" aria-label={t('版本对比')}>
         {[true, false].map((original) => <button key={String(original)} type="button"
           className={`ui-segmented__item${preview.original === original ? ' is-active' : ''}`}
           disabled={locked} aria-pressed={preview.original === original} onClick={() => editor.compare(original)}>
           {original ? t('原版') : t('候选')}
         </button>)}
-      </div>
+      </div>}
       <span className="cinema-spacer" />
       <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={locked} onClick={editor.discard}>{t('放弃')}</button>
       <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={!ready || locked || preview.original}
@@ -292,7 +290,7 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
           onClick={editor.outputFrame}>
           <Icon icon="lucide:scan-line" width={15} /><span className="cinema-action-label">{t('同步当前帧')}</span>
         </button>
-        {desktop && !preview && <>
+        {desktop && scene && !preview && <>
           <Select className="cinema-engine" size="sm" aria-label={t('导出渲染器')} title={t('导出渲染器')}
             value={editor.cycles ? 'cycles' : 'three'} disabled={locked} onChange={(value) => editor.changeRenderer(value === 'cycles')}>
             <option value="three">Three.js</option>
@@ -309,16 +307,22 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
         </button>
         <PopupCloseButton ariaLabel={t('关闭电影动画')} onClick={() => { editor.cancel(); props.onClose(); }} />
       </header>
-      {scene && !editor.outdated ? <div className="cinema-body">
+      {!editor.outdated ? <div className="cinema-body">
         <div className="cinema-work">
-          <DirectorCinemaViewport editor={editor} scene={scene}>
+          {scene ? <DirectorCinemaViewport editor={editor} scene={scene}>
             {!playing && !preview && !library && (editor.pinnedMesh
               ? <button type="button" className="cinema-note cinema-pin-note ui-btn ui-btn--secondary"
                   onClick={() => setLibrary(true)}><Icon icon="lucide:boxes" width={16} />{t('在三维资产库中换型')}</button>
               : <LocalInstruction editor={editor} />)}
-          </DirectorCinemaViewport>
+          </DirectorCinemaViewport> : <div className="ui-empty">
+            <Icon className="ui-empty__icon" icon="lucide:clapperboard" width={32} aria-hidden="true" />
+            <p className="ui-empty__title">{t('还没有镜头')}</p>
+            <p className="ui-empty__desc">{desktop
+              ? t('输入描述并选择模型生成镜头，或打开本地示例。')
+              : t('选择本地示例开始预览。')}</p>
+          </div>}
           <aside className="cinema-side">
-            {desktop && <div role="group" aria-label={t('电影编辑工具')} className="cinema-side-tabs ui-segmented ui-segmented--sm">
+            {desktop && scene && <div role="group" aria-label={t('电影编辑工具')} className="cinema-side-tabs ui-segmented ui-segmented--sm">
               <button type="button" className={`ui-segmented__item${library ? '' : ' is-active'}`}
                 aria-pressed={!library} disabled={locked} onClick={() => setLibrary(false)}>{t('镜头编辑')}</button>
               <button type="button" className={`ui-segmented__item${library ? ' is-active' : ''}`}
@@ -326,17 +330,17 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
                 <Icon icon="lucide:boxes" width={15} />{t('三维资产')}{count > 0 && <small aria-hidden="true">{count}</small>}
               </button>
             </div>}
-            {desktop && library ? <Suspense fallback={<span className="ui-spinner" />}>
+            {desktop && library && scene ? <Suspense fallback={<span className="ui-spinner" />}>
               <CinemaLibraryPanel key={editor.target?.actorId ?? scene.actors[0].id} editor={editor} scene={scene} />
             </Suspense> : <>
               <CinemaPrompt editor={editor} />
-              <Objects editor={editor} scene={scene} />
+              {scene && <Objects editor={editor} scene={scene} />}
               <Examples editor={editor} />
             </>}
           </aside>
         </div>
         <footer className="cinema-row cinema-status">
-          <Backend editor={editor} />
+          {scene && <Backend editor={editor} />}
           <span className="cinema-spacer" />
           {editor.error && <span className="cinema-alert" role="alert">{t(editor.error)}</span>}
           {!busy && editor.cycles && editor.needsBlender && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
