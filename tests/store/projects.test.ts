@@ -985,6 +985,17 @@ describe('episode creative conditional writes', () => {
     expect(episode.teamProfileOverride).toBeUndefined();
   });
 
+  it('rejects a queued episode edit based on an older MCP content revision before writing', async () => {
+    const { series, ep1 } = await openNativeEpisodeSeries();
+    const revision = series.episodeContents[0].revision;
+    expect(await useAppStore.getState().updateEpisodeCreative(ep1.canvasId, { outline: '已保存的新大纲' },
+      { expectedContentRevision: revision })).toBe(true);
+    expect(await useAppStore.getState().updateEpisodeCreative(ep1.canvasId, { outline: '过期大纲' },
+      { expectedContentRevision: revision })).toBe(false);
+    expect(nativeMocks.updateEpisodeComposite).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().projects.find((item) => item.id === ep1.canvasId)?.episodeOutline).toBe('已保存的新大纲');
+  });
+
   it('rejects a stale team candidate without writing or changing another field', async () => {
     const { series, ep1 } = await openNativeEpisodeSeries();
     const expectedHash = await sha256BytesHex(new TextEncoder().encode('较早的稿件'));

@@ -95,6 +95,29 @@ export type DiscoveryFixture = typeof discoveryFixture;
 
 describe('MCP on-demand discovery', () => {
   registerToolDiscoveryTests(discoveryFixture);
+
+  it('paginates tasks without adding each list or wait audit back into the next page', async () => {
+    const state = useAppStore.getState();
+    const tasks = ['one', 'two'].map((goal) => state.createAgentTask({ projectId: 'project-mcp', conversationId: 'conv-a',
+      userMessageId: goal, goal, mode: 'autonomous' }));
+    const page = async (offset: number) => {
+      const result = await mcpCall('agent_task_list', { offset, limit: 1 }, 'tasks-' + offset);
+      if (result.content[0].type !== 'text') throw new Error('缺少任务列表');
+      return JSON.parse(result.content[0].text);
+    };
+    expect(await page(0)).toMatchObject({ total: 2, nextOffset: 1, tasks: [{ id: tasks[0].id }] });
+    expect(await mcpCall('agent_task_get', { taskId: tasks[0].id, waitMs: 1 }, 'wait')).toMatchObject({ isError: false });
+    expect(await page(1)).toMatchObject({ total: 2, nextOffset: null, tasks: [{ id: tasks[1].id }] });
+  });
+
+  it('keeps task-local result reads in the assistant instead of advertising them across MCP tasks', async () => {
+    expect((await listMcpTools('full')).some((tool) => tool.name === 'agent_result_read')).toBe(false);
+    expect((await listMcpTools('compact'))[0].description).not.toContain('agent_result_read');
+    expect(await mcpCall('tools_describe', { names: ['agent_result_read'] })).toMatchObject({ isError: true });
+    expect(await mcpCall('agent_result_read', { resultId: 'result-' + '0'.repeat(36) })).toMatchObject({ isError: true });
+    expect(buildAssistantFunctionTools({ projectId: 'project-mcp', conversationId: 'conv-assistant', taskId: 'agent',
+      mode: 'autonomous' }).some((tool) => tool.function.name === 'agent_result_read')).toBe(true);
+  });
 });
 
 describe('MCP control service', () => {
@@ -411,6 +434,82 @@ describe('MCP control service', () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).not.toContain('先检查核心冲突。');
     expect(JSON.stringify(result)).not.toContain(staleSkill.sourceId);
+  });
+
+  it.each([true, false])('binds episode reads to the content revision and rejects a saved edit (loaded=%s)', async (loaded) => {
+    const owner = { id: 'series-mcp', name: '剧集', createdAt: 1, updatedAt: 1 };
+    const episode = (version?: number) => ({ ...owner, id: 'project-mcp', parentId: owner.id, episodeNo: 1,
+      episodeScript: version === undefined ? undefined : '正文' + version,
+      nativeView: { projectId: owner.id, episodeId: 'episode-native', canvasId: 'project-mcp',
+        episodeRevision: 2, episodeContentRevision: version } });
+    const write = vi.fn(async () => {
+      useAppStore.setState({ projects: [owner, episode(7)] });
+      return true;
+    });
+    useAppStore.setState({ projects: [owner, episode(loaded ? 5 : undefined)], updateEpisodeCreative: write,
+      projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'runtime',
+        projectId: owner.id, projectEpoch: 1, canvasId: 'project-mcp', episodeId: 'episode-native', canvasEpoch: 1, canvasRevision: 0 },
+      loadEpisodeCreative: async () => {
+        useAppStore.setState({ projects: [owner, episode(5)] });
+        return episode(5);
+      },
+    });
+    const read = async () => {
+      const result = await mcpCall('tools_call', { name: 'episode_read', schemaVersion: 2,
+        arguments: { episodeId: 'episode-native', part: 'script' } }, 'episode-read');
+      expect(result).toMatchObject({ isError: false });
+      const last = result.content.at(-1)!;
+      if (last.type !== 'text') throw new Error('分集读取缺少上下文');
+      return JSON.parse(last.text).expectedContext;
+    };
+    const stale = await read();
+    expect(stale).toMatchObject({ episodeId: 'episode-native', episodeRevision: 2, episodeContentRevision: 5 });
+    useAppStore.setState({ projects: [owner, episode(6)] });
+    const input = { name: 'episode_update_script', arguments: { episodeId: 'project-mcp', script: '改稿' } };
+    for (const request of [input, { ...input, schemaVersion: 2, expectedContext: stale },
+      { ...input, schemaVersion: 2, expectedContext: captureLegacyEpisodeContext(useAppStore.getState(), 'project-mcp') }]) {
+      const result = await mcpCall('tools_call', request);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain('CONTEXT_REFRESH_REQUIRED');
+    }
+    expect(write).not.toHaveBeenCalled();
+    const current = await read();
+    const accepted = await mcpCall('tools_call', { ...input, schemaVersion: 2, expectedContext: current });
+    expect(accepted).toMatchObject({ isError: false });
+    expect(write).toHaveBeenCalledWith('project-mcp', { script: '改稿' }, expect.objectContaining({ expectedContentRevision: 6 }));
+
+    const beforeQueue = await read();
+    write.mockImplementationOnce(async () => {
+      useAppStore.setState({ projects: [owner, episode(8)] });
+      return false;
+    });
+    const queued = await mcpCall('tools_call', { ...input, schemaVersion: 2, expectedContext: beforeQueue }, 'episode-queued');
+    expect(queued.isError).toBe(true);
+    expect(JSON.stringify(queued)).toContain('CONTEXT_REFRESH_REQUIRED');
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().projects[1].episodeScript).toBe('正文8');
+  });
+
+  it('never attaches the revision of a later edit to lazily read episode text', async () => {
+    const owner = { id: 'owner-lazy', name: '剧集', createdAt: 1, updatedAt: 1 };
+    const episode = (version?: number) => ({ ...owner, id: 'project-mcp', parentId: owner.id, episodeNo: 1,
+      episodeScript: version === undefined ? undefined : '未交付的正文' + version,
+      nativeView: { projectId: owner.id, episodeId: 'ep-lazy', canvasId: 'project-mcp', episodeRevision: 1,
+        episodeContentRevision: version } });
+    useAppStore.setState({ projects: [owner, episode()],
+      projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'runtime',
+        projectId: owner.id, projectEpoch: 1, canvasId: 'project-mcp', episodeId: 'ep-lazy', canvasEpoch: 1, canvasRevision: 0 },
+      loadEpisodeCreative: async () => {
+        useAppStore.setState({ projects: [owner, episode(1)] });
+        useAppStore.setState({ projects: [owner, episode(2)] });
+        return episode(1);
+      },
+    });
+    const read = await mcpCall('tools_call', { name: 'episode_read', schemaVersion: 2,
+      arguments: { episodeId: 'ep-lazy', part: 'script' } }, 'episode-lazy-conflict');
+    expect(read.isError).toBe(true);
+    expect(JSON.stringify(read)).toContain('CONTEXT_REFRESH_REQUIRED');
+    expect(JSON.stringify(read)).not.toContain('未交付的正文');
   });
 
   it.each([

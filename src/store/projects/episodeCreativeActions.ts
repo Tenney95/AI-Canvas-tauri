@@ -90,6 +90,9 @@ export function createEpisodeCreativeActions(
         assertCurrent();
         const episode = loaded?.selection.episode, body = loaded?.episodeContent;
         if (!loaded || !episode || !body || episode.id !== native.episodeId) throw new Error('分集正文已变化');
+        if (options?.expectedContentRevision !== undefined && body.revision !== options.expectedContentRevision) {
+          throw new Error('分集正文已变化，请先重新读取');
+        }
         if (native.episodeContentRevision !== undefined && body.revision !== native.episodeContentRevision
           && ('outline' in updates || 'script' in updates || 'creative' in updates || rebuildScriptFile)) throw new Error('分集正文已变化，草稿已保留');
         const expected = options?.expected;

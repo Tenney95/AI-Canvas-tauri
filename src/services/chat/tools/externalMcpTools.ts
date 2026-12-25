@@ -1,6 +1,6 @@
 /** 内部助手使用外部 MCP；不复用外部控制会话的全局权限。 */
 import { useAppStore } from '../../../store/useAppStore';
-import { callExternalMcp, discoverMcpTools, getMcpSelectionRevision, parseMcpToolArguments, sanitizeMcpText, sanitizeMcpValue, selectedMcpConnection } from '../../mcp/mcpClientService';
+import { callExternalMcp, discoverSelectedMcpTools, getMcpSelectionRevision, parseMcpToolArguments, sanitizeMcpText, sanitizeMcpValue, selectedMcpConnection } from '../../mcp/mcpClientService';
 import { registerAgentTool, type AgentToolContext } from '../toolRegistry';
 import type { AgentToolSchema } from '../agentToolSchemas';
 
@@ -44,20 +44,24 @@ export function registerExternalMcpTools(): Array<() => void> {
       execute: async (context, input) => {
         try {
           if (!input.serverId) {
-            const servers = options(context).map((item) => ({ serverId: item.id, name: item.name, toolCount: Object.keys(item.tools).length }));
-            return { status: 'success', summary: `本会话启用 ${servers.length} 个 MCP 连接`, modelContent: JSON.stringify({ untrusted: true, servers }) };
+            const selected = options(context);
+            const selection = getMcpSelectionRevision(context.conversationId);
+            const servers = selected.map((item) => ({ serverId: item.id, name: item.name, toolCount: Object.keys(item.tools).length }));
+            return { status: 'success', summary: `本会话启用 ${servers.length} 个 MCP 连接`, modelContent: JSON.stringify({ untrusted: true, servers }),
+              resultPolicy: { storage: 'memory', authorize: () => getMcpSelectionRevision(context.conversationId) === selection
+                && selected.every((item) => selectedMcpConnection(context, item.id)?.revision === item.revision) } };
           }
-          const item = selectedMcpConnection(context, input.serverId);
-          if (!item) throw new Error('本会话未启用该 MCP 连接');
+          const { item, tools: catalog, authorize } = await discoverSelectedMcpTools(context, input.serverId);
           const query = input.query?.toLocaleLowerCase() ?? '';
-          const tools = (await discoverMcpTools(item.id, context.signal)).filter((tool) => {
+          const tools = catalog.filter((tool) => {
             const grant = item.tools[tool.name];
             return grant?.fingerprint === tool.fingerprint && (context.mode !== 'plan' || grant.access === 'read')
               && `${tool.name} ${tool.description}`.toLocaleLowerCase().includes(query);
           });
           const offset = input.offset ?? 0;
           const page = tools.slice(offset, offset + 5).map((tool) => ({ name: tool.name, description: sanitizeMcpText(tool.description, 500), access: item.tools[tool.name].access }));
-          return { status: 'success', summary: `发现 ${page.length} 个已授权工具`, modelContent: JSON.stringify({ untrusted: true, serverId: item.id, tools: page, total: tools.length, nextOffset: offset + 5 < tools.length ? offset + 5 : undefined }) };
+          return { status: 'success', summary: `发现 ${page.length} 个已授权工具`, resultPolicy: { storage: 'memory', authorize },
+            modelContent: JSON.stringify({ untrusted: true, serverId: item.id, tools: page, total: tools.length, nextOffset: offset + 5 < tools.length ? offset + 5 : undefined }) };
         } catch (error) { return fail(error); }
       },
     }),
@@ -71,11 +75,12 @@ export function registerExternalMcpTools(): Array<() => void> {
           const item = selectedMcpConnection(context, input.serverId);
           const grant = item?.tools[input.toolName];
           if (!item || !grant || (context.mode === 'plan' && grant.access !== 'read')) throw new Error('该 MCP 工具未获当前会话授权');
-          const tool = (await discoverMcpTools(item.id, context.signal)).find((candidate) => candidate.name === input.toolName);
+          const { tools, authorize } = await discoverSelectedMcpTools(context, item.id);
+          const tool = tools.find((candidate) => candidate.name === input.toolName);
           if (!tool || tool.fingerprint !== grant.fingerprint) throw new Error('MCP 工具定义已变化，请在设置中重新授权');
           const content = JSON.stringify(sanitizeMcpValue({ untrusted: true, serverId: item.id, ...tool, access: grant.access, revision: item.revision }));
           if (content.length > 16_000) throw new Error('该工具定义超过助手单次内容预算，暂不支持');
-          return { status: 'success', summary: '已读取外部工具参数', modelContent: content };
+          return { status: 'success', summary: '已读取外部工具参数', modelContent: content, resultPolicy: { storage: 'memory', authorize } };
         } catch (error) { return fail(error); }
       },
     }),

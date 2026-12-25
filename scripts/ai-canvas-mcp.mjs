@@ -3,7 +3,6 @@
  * ai-canvas-mcp — 在 MCP stdio 客户端与本机控制桥之间转发请求。
  */
 
-import net from 'node:net';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -12,11 +11,8 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-
-const LOOPBACK_HOST = '127.0.0.1';
-const PROTOCOL_VERSION = 1;
-const DEFAULT_TIMEOUT_MS = 10 * 60 * 1_000;
-const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+import { LoopbackClient, LoopbackError } from './ai-canvas-loopback.mjs';
+export { LoopbackClient };
 
 /**
  * 令牌优先取环境变量：命令行参数会出现在本机进程列表里，固定令牌长期有效时暴露面太大。
@@ -36,165 +32,6 @@ export function parseCliArgs(args, env = process.env) {
     throw new Error('必须通过 AI_CANVAS_MCP_TOKEN 环境变量提供 256 位十六进制会话令牌');
   }
   return { port, token: token.toLowerCase() };
-}
-
-export class LoopbackClient {
-  constructor({ port, token, timeoutMs = DEFAULT_TIMEOUT_MS }) {
-    this.port = port;
-    this.token = token;
-    this.timeoutMs = timeoutMs;
-    this.socket = null;
-    this.connecting = null;
-    this.buffer = '';
-    this.pending = new Map();
-    this.sequence = 0;
-  }
-
-  async connect() {
-    if (this.socket && !this.socket.destroyed) return;
-    if (this.connecting) return this.connecting;
-    this.connecting = new Promise((resolve, reject) => {
-      const socket = net.createConnection({ host: LOOPBACK_HOST, port: this.port });
-      const handleConnectError = (error) => {
-        socket.destroy();
-        reject(new Error(`无法连接 AI Canvas MCP 会话: ${error.message}`));
-      };
-      socket.once('error', handleConnectError);
-      socket.once('connect', () => {
-        socket.off('error', handleConnectError);
-        socket.setEncoding('utf8');
-        socket.setNoDelay(true);
-        socket.on('data', (chunk) => this.handleData(chunk));
-        socket.on('error', (error) => this.handleDisconnect(error));
-        socket.on('close', () => this.handleDisconnect(new Error('AI Canvas MCP 会话已断开')));
-        this.socket = socket;
-        resolve();
-      });
-    }).finally(() => {
-      this.connecting = null;
-    });
-    return this.connecting;
-  }
-
-  handleData(chunk) {
-    this.buffer += chunk;
-    if (Buffer.byteLength(this.buffer, 'utf8') > MAX_FRAME_BYTES) {
-      this.handleDisconnect(new Error('AI Canvas MCP 响应超过 1 MiB 上限'));
-      this.socket?.destroy();
-      return;
-    }
-    while (true) {
-      const newline = this.buffer.indexOf('\n');
-      if (newline < 0) return;
-      const raw = this.buffer.slice(0, newline).trim();
-      this.buffer = this.buffer.slice(newline + 1);
-      if (!raw) continue;
-      let response;
-      try {
-        response = JSON.parse(raw);
-      } catch {
-        this.handleDisconnect(new Error('AI Canvas MCP 返回了无效 JSON'));
-        this.socket?.destroy();
-        return;
-      }
-      const pending = this.pending.get(response.id);
-      if (!pending) continue;
-      this.pending.delete(response.id);
-      clearTimeout(pending.timer);
-      if (response.version !== PROTOCOL_VERSION) {
-        pending.reject(new Error('AI Canvas MCP 内部协议版本不兼容'));
-      } else if (response.ok) {
-        pending.resolve(response.result);
-      } else {
-        pending.reject(new Error(response.error?.message || 'AI Canvas MCP 请求失败'));
-      }
-    }
-  }
-
-  handleDisconnect(error) {
-    if (!this.socket && this.pending.size === 0) return;
-    this.socket = null;
-    this.buffer = '';
-    for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer);
-      pending.reject(error);
-    }
-    this.pending.clear();
-  }
-
-  async request(method, params, { signal } = {}) {
-    await this.connect();
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const id = `mcp-${Date.now().toString(36)}-${(this.sequence += 1).toString(36)}`;
-    const frame = `${JSON.stringify({
-      version: PROTOCOL_VERSION,
-      id,
-      token: this.token,
-      method,
-      params,
-    })}\n`;
-    if (Buffer.byteLength(frame, 'utf8') > MAX_FRAME_BYTES) {
-      throw new Error('AI Canvas MCP 请求超过 1 MiB 上限');
-    }
-    return new Promise((resolve, reject) => {
-      const cleanupAbort = () => signal?.removeEventListener('abort', handleAbort);
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        cleanupAbort();
-        this.sendCancellation(id);
-        reject(new Error('AI Canvas MCP 请求等待超时'));
-      }, this.timeoutMs);
-      const handleAbort = () => {
-        const pending = this.pending.get(id);
-        if (!pending) return;
-        this.pending.delete(id);
-        clearTimeout(timer);
-        cleanupAbort();
-        reject(new DOMException('Aborted', 'AbortError'));
-        this.sendCancellation(id);
-      };
-      this.pending.set(id, {
-        timer,
-        resolve: (value) => {
-          cleanupAbort();
-          resolve(value);
-        },
-        reject: (error) => {
-          cleanupAbort();
-          reject(error);
-        },
-      });
-      signal?.addEventListener('abort', handleAbort, { once: true });
-      this.socket.write(frame, (error) => {
-        if (!error) return;
-        const pending = this.pending.get(id);
-        if (!pending) return;
-        this.pending.delete(id);
-        clearTimeout(timer);
-        pending.reject(error);
-      });
-    });
-  }
-
-  sendCancellation(targetRequestId) {
-    if (!this.socket || this.socket.destroyed) return;
-    const id = `cancel-${Date.now().toString(36)}-${(this.sequence += 1).toString(36)}`;
-    const frame = `${JSON.stringify({
-      version: PROTOCOL_VERSION,
-      id,
-      token: this.token,
-      method: 'requests/cancel',
-      params: { requestId: targetRequestId },
-    })}\n`;
-    this.socket.write(frame);
-  }
-
-  close() {
-    const socket = this.socket;
-    this.socket = null;
-    socket?.destroy();
-    this.handleDisconnect(new Error('AI Canvas MCP 适配器已关闭'));
-  }
 }
 
 export function toMcpToolResult(result) {
@@ -219,9 +56,10 @@ export function createMcpServer(client) {
     { name: 'ai-canvas-local-control', version: '1.0.0' },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const result = await client.request('tools/list', {});
-    return { tools: Array.isArray(result?.tools) ? result.tools : [] };
+  server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
+    const result = await client.request('tools/list', {}, { signal: extra.signal });
+    if (!Array.isArray(result?.tools)) throw new LoopbackError('MCP_PROTOCOL_ERROR');
+    return { tools: result.tools };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     try {
@@ -229,11 +67,14 @@ export function createMcpServer(client) {
         name: request.params.name,
         arguments: request.params.arguments ?? {},
       }, { signal: extra.signal });
+      if (!Array.isArray(result?.content) && typeof result?.summary !== 'string') throw new LoopbackError('MCP_PROTOCOL_ERROR');
       return toMcpToolResult(result);
     } catch (error) {
       return toMcpToolResult({
         isError: true,
-        summary: error instanceof Error ? error.message : 'AI Canvas MCP 调用失败',
+        summary: error instanceof LoopbackError
+          ? JSON.stringify({ errorCode: error.code, stage: error.stage, summary: error.message, retryable: false })
+          : 'AI Canvas MCP 调用失败',
       });
     }
   });
@@ -247,10 +88,15 @@ async function main() {
   // request() 自带惰性连接与断线重连，连不上只让当次调用报错，不会让整个 MCP 服务失败退出。
   const server = createMcpServer(client);
   const transport = new StdioServerTransport();
-  const close = () => client.close();
-  process.once('SIGINT', close);
-  process.once('SIGTERM', close);
-  process.once('exit', close);
+  // 父客户端退出后即使回环连接还活着，也要释放 socket 和在途请求。
+  const shutdown = () => {
+    client.close();
+    void server.close().catch(() => { process.exitCode = 1; });
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+  process.stdin.once('end', shutdown);
+  process.once('exit', () => client.close());
   await server.connect(transport);
 }
 

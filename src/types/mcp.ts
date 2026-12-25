@@ -37,6 +37,14 @@ export interface McpToolCatalogEntry {
   descriptionTruncated?: boolean;
   category: string;
   effect: AgentToolEffect;
+  /** 只描述调用条件，不授予权限，也不自动读取或代填上下文。 */
+  context: {
+    accepts: ProjectExpectedContext['kind'][];
+    requiredForV2: boolean;
+    readFirst?: 'project_list' | 'app_get_state' | 'episode_read' | 'canvas_query';
+    requiresEpisodeContentRevision?: boolean;
+    supportsOperationKey: boolean;
+  };
   inputSchema?: AgentToolSchema;
 }
 

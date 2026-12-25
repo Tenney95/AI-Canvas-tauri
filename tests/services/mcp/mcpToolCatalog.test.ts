@@ -77,6 +77,22 @@ beforeEach(() => {
 });
 
 describe('MCP tool catalog', () => {
+  it('uses the dispatch requirements to explain the read preceding each V2 write', () => {
+    register('episode_update_script', { effect: 'file_write' });
+    register('project_open', { effect: 'config_write' });
+    const [episode, project, run] = describeMcpToolCatalog(context, {
+      names: ['episode_update_script', 'project_open', 'media_generate'],
+    }).tools;
+    expect(episode.context).toEqual({ accepts: ['episode'], requiredForV2: true, readFirst: 'episode_read',
+      requiresEpisodeContentRevision: true, supportsOperationKey: false });
+    expect(project.context).toMatchObject({ accepts: ['global'], readFirst: 'project_list', supportsOperationKey: false });
+    expect(run.context).toMatchObject({ accepts: ['canvas'], readFirst: 'canvas_query', supportsOperationKey: true });
+    expect(searchMcpToolCatalog(context, { query: 'episode_update_script' }).tools[0].context).toEqual(episode.context);
+    expect(toMcpToolDescriptor(getAgentTool('episode_update_script')!).description).toContain('episodeContentRevision');
+    expect(describeMcpToolCatalog(context, { names: ['canvas_query'] }).tools[0].context).toEqual({
+      accepts: ['canvas'], requiredForV2: false, supportsOperationKey: false,
+    });
+  });
   it('discovers and prepares both run tools for the matching native MCP canvas', () => {
     clearAgentToolRegistryForTests();
     registerCanvasAgentTools();

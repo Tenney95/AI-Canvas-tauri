@@ -6,6 +6,8 @@ export function registerResultAgentTools(): Array<() => void> {
     id: 'agent_result_read', title: '读取工具结果片段',
     description: '按不透明 resultId 读取本项目、本对话和本任务的工具结果片段。结果过期或原授权撤销时须用原工具重新读取，不能传路径。',
     effect: 'read',
+    // 外部请求没有可沿用的任务。内部回读仍按原任务 ID、工具白名单和授权校验。
+    isAvailable: (context) => context.mcpSessionId === undefined,
     inputSchema: { type: 'object', required: ['resultId'], additionalProperties: false, properties: {
       resultId: { type: 'string', minLength: 43, maxLength: 43 },
       offset: { type: 'integer', minimum: 0, maximum: 1000000 },

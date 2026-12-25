@@ -1,5 +1,5 @@
 /**
- * build-mcp-adapter — 打包桌面端内置的 MCP stdio 适配器。
+ * 将 MCP stdio 适配器和 CLI 分别打包为独立的 Node 脚本。
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const outfile = resolve(projectRoot, 'src-tauri', 'resources', 'ai-canvas-mcp.mjs');
+const outdir = resolve(projectRoot, 'src-tauri', 'resources');
+const names = ['ai-canvas-mcp.mjs', 'ai-canvas-cli.mjs'];
 
-await mkdir(dirname(outfile), { recursive: true });
 const result = await build({
-  entryPoints: [resolve(projectRoot, 'scripts', 'ai-canvas-mcp.mjs')],
-  outfile,
+  entryPoints: names.map((name) => resolve(projectRoot, 'scripts', name)),
+  outdir,
+  outExtension: { '.js': '.mjs' },
   bundle: true,
   platform: 'node',
   target: 'node18',
@@ -23,6 +24,11 @@ const result = await build({
   write: false,
 });
 
-const bundled = result.outputFiles[0]?.text;
-if (!bundled) throw new Error('MCP 适配器构建没有产生输出');
-await writeFile(outfile, bundled.replace(/[ \t]+$/gm, ''), 'utf8');
+const outputs = names.map((name) => {
+  const path = resolve(outdir, name);
+  const bundled = result.outputFiles.find((file) => file.path === path)?.text;
+  if (!bundled) throw new Error('缺少构建产物 ' + name);
+  return { path, text: bundled.replace(/[ \t]+$/gm, '') };
+});
+await mkdir(outdir, { recursive: true });
+await Promise.all(outputs.map(({ path, text }) => writeFile(path, text, 'utf8')));

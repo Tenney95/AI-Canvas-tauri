@@ -1,10 +1,11 @@
 /** MCP 专用会话与 AgentTask 管理工具。 */
+import { AGENT_TERMINAL_STATUSES, type AgentTask } from '../../../types/agent';
 import type { ChatConversation } from '../../../types/chat';
 import { resolveConversationProjectScope } from '../conversationProjectScope';
 import { useAppStore } from '../../../store/useAppStore';
 import { pauseAgentTask, stopAgentTask } from '../agentTaskControl';
 import { resumeAgentTaskExecution } from '../conversationExecutionController';
-import { registerAgentTool, type AgentToolExecutionResult } from '../toolRegistry';
+import { registerAgentTool, type AgentToolContext, type AgentToolExecutionResult } from '../toolRegistry';
 import { getMcpOperationReceipt } from '../../mcp/mcpOperationService';
 
 const mcpOnly = (context: { conversationId: string }) => context.conversationId.startsWith('mcp-control-');
@@ -26,8 +27,7 @@ function publicConversation(conversation: ChatConversation) {
     messageCount: conversation.messageCount, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt };
 }
 
-function publicTask(id: string, details = false) {
-  const task = useAppStore.getState().agentTasks.find((item) => item.id === id);
+function publicTask(task: AgentTask | undefined, details = false) {
   return task && {
     id: task.id, conversationId: task.conversationId, status: task.status, mode: task.mode,
     goal: task.goal.slice(0, 500), modelRounds: task.modelRounds, toolCallCount: task.toolCallCount,
@@ -36,6 +36,34 @@ function publicTask(id: string, details = false) {
     ...(task.mcpOperation ? { operationId: task.mcpOperation.bindingId } : {}),
     ...(details ? { steps: task.steps.map((step) => ({ id: step.id, index: step.index, kind: step.kind, title: step.title, status: step.status, toolId: step.toolCall?.toolId, errorCode: step.errorCode })) } : {}),
   };
+}
+
+function taskInProject(projectId: string, taskId: string) {
+  return useAppStore.getState().agentTasks.find((task) => task.id === taskId && task.projectId === projectId);
+}
+
+/** 仅等待指定任务；暂停或需要本人选择时马上返回，不代答或恢复。 */
+async function waitForTask(context: AgentToolContext, taskId: string, waitMs: number) {
+  const settled = () => {
+    const task = taskInProject(context.projectId, taskId);
+    return !task || context.signal.aborted || useAppStore.getState().currentProjectId !== context.projectId
+      || AGENT_TERMINAL_STATUSES.has(task.status) || task.status === 'paused' || task.status === 'waiting_approval';
+  };
+  if (!waitMs || settled()) return;
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      unsubscribe();
+      context.signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, waitMs);
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if ((state.agentTasks !== previous.agentTasks || state.currentProjectId !== previous.currentProjectId) && settled()) finish();
+    });
+    context.signal.addEventListener('abort', finish, { once: true });
+    if (settled()) finish();
+  });
 }
 
 export function registerConversationAgentTools(): Array<() => void> {
@@ -77,7 +105,7 @@ export function registerConversationAgentTools(): Array<() => void> {
       execute: async (context, input) => {
         const conversation = currentConversations(context.projectId).find((item) => item.id === input.conversationId);
         if (!conversation) return fail('对话不存在', 'CONVERSATION_NOT_FOUND');
-        const tasks = useAppStore.getState().agentTasks.filter((task) => task.conversationId === conversation.id && task.projectId === context.projectId).map((task) => publicTask(task.id));
+        const tasks = useAppStore.getState().agentTasks.filter((task) => task.conversationId === conversation.id && task.projectId === context.projectId).map((task) => publicTask(task));
         return { status: 'success', summary: `已读取对话“${conversation.title}”`, modelContent: JSON.stringify({ conversation: publicConversation(conversation), tasks }) };
       },
     }),
@@ -131,9 +159,42 @@ export function registerConversationAgentTools(): Array<() => void> {
         return { status: 'success', summary: `已删除对话“${existing.title}”`, modelContent: JSON.stringify({ deleted: true, conversationId: existing.id }) };
       },
     }),
-    registerAgentTool<Record<string, never>>({ id: 'agent_task_list', title: '列出 Agent 任务', description: '列出当前项目的 AgentTask 摘要。', effect: 'read', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, ...common, execute: async (context) => { const tasks = useAppStore.getState().agentTasks.filter((item) => item.projectId === context.projectId).map((item) => publicTask(item.id)); return { status: 'success', summary: `找到 ${tasks.length} 个 Agent 任务`, modelContent: JSON.stringify({ tasks }) }; } }),
-    registerAgentTool<{ taskId: string }>({ id: 'agent_task_get', title: '读取 Agent 任务', description: '读取一个 AgentTask 和脱敏步骤状态。', effect: 'read', inputSchema: { type: 'object', required: ['taskId'], additionalProperties: false, properties: { taskId: { type: 'string', minLength: 1, maxLength: 180 } } }, ...common, execute: async (context, input) => { const task = useAppStore.getState().agentTasks.find((item) => item.id === input.taskId && item.projectId === context.projectId); return task ? { status: 'success', summary: '已读取 Agent 任务', modelContent: JSON.stringify({ task: publicTask(task.id, true) }) } : fail('Agent 任务不存在', 'AGENT_TASK_NOT_FOUND'); } }),
-    registerAgentTool<{ taskId: string; action: 'pause' | 'resume' | 'stop' }>({ id: 'agent_task_control', title: '控制 Agent 任务', description: '暂停、继续或停止当前项目的另一项 AgentTask。', effect: 'config_write', inputSchema: { type: 'object', required: ['taskId', 'action'], additionalProperties: false, properties: { taskId: { type: 'string', minLength: 1, maxLength: 180 }, action: { type: 'string', enum: ['pause', 'resume', 'stop'] } } }, ...common, authorize: (context, input) => ({ allowed: mcpOnly(context) && input.taskId !== context.taskId && useAppStore.getState().agentTasks.some((task) => task.id === input.taskId && task.projectId === context.projectId), reason: '任务不存在、不属于当前项目，或不能控制当前 MCP 审计任务自身' }), execute: async (_context, input) => { try { if (input.action === 'pause') pauseAgentTask(input.taskId, 'mcp_paused'); else if (input.action === 'stop') stopAgentTask(input.taskId); else { const result = resumeAgentTaskExecution(input.taskId); if (!result.ok) return fail(result.message || '任务无法继续', result.errorCode || 'AGENT_RESUME_FAILED'); } return { status: 'success', summary: `已${input.action === 'pause' ? '暂停' : input.action === 'stop' ? '停止' : '继续'} Agent 任务`, modelContent: JSON.stringify({ task: publicTask(input.taskId) }) }; } catch (error) { return fail(error instanceof Error ? error.message : '任务控制失败', 'AGENT_TASK_CONTROL_FAILED'); } } }),
+    registerAgentTool<{ offset?: number; limit?: number }>({
+      id: 'agent_task_list', title: '列出 Agent 任务', effect: 'read', ...common,
+      description: '列出当前项目的 AgentTask 摘要。用 limit 和 offset 分页时排除 MCP 任务列表和查询自身的审计记录，每页最多 100 项。省略两者时兼容原完整列表。',
+      inputSchema: { type: 'object', properties: {
+        offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      }, additionalProperties: false },
+      execute: async (context, input) => {
+        const paged = input.offset !== undefined || input.limit !== undefined;
+        const all = useAppStore.getState().agentTasks.filter((item) => item.projectId === context.projectId
+          && (!paged || (item.id !== context.taskId && !(mcpOnly(item) && item.steps.some(
+            (step) => step.toolCall?.toolId === 'agent_task_list' || step.toolCall?.toolId === 'agent_task_get')))));
+        const offset = input.offset ?? 0;
+        const tasks = (paged ? all.slice(offset, offset + (input.limit ?? 50)) : all).map((task) => publicTask(task));
+        const next = offset + tasks.length;
+        return { status: 'success', summary: `找到 ${all.length} 个 Agent 任务`,
+          modelContent: JSON.stringify({ tasks, ...(paged ? { total: all.length, nextOffset: next < all.length ? next : null } : {}) }) };
+      },
+    }),
+    registerAgentTool<{ taskId: string; waitMs?: number }>({
+      id: 'agent_task_get', title: '读取 Agent 任务', effect: 'read', ...common,
+      description: '读取指定任务和脱敏步骤。可用 waitMs 等待至多 30 秒，完成、失败、停止、暂停或等待本人选择时提前返回。等待结束只读状态，不会改变目标任务。',
+      inputSchema: { type: 'object', required: ['taskId'], additionalProperties: false, properties: {
+        taskId: { type: 'string', minLength: 1, maxLength: 180 }, waitMs: { type: 'integer', minimum: 0, maximum: 30_000 },
+      } },
+      execute: async (context, input) => {
+        if (input.waitMs && input.taskId === context.taskId) return fail('不能等待当前查询任务自身', 'AGENT_TASK_SELF_WAIT');
+        if (input.waitMs) await waitForTask(context, input.taskId, input.waitMs);
+        context.signal.throwIfAborted();
+        if (!authorize(context).allowed) return fail('任务查询项目已切换', 'CONTEXT_REFRESH_REQUIRED');
+        const task = taskInProject(context.projectId, input.taskId);
+        return task ? { status: 'success', summary: '已读取 Agent 任务', modelContent: JSON.stringify({ task: publicTask(task, true) }) }
+          : fail('Agent 任务不存在', 'AGENT_TASK_NOT_FOUND');
+      },
+    }),
+    registerAgentTool<{ taskId: string; action: 'pause' | 'resume' | 'stop' }>({ id: 'agent_task_control', title: '控制 Agent 任务', description: '暂停、继续或停止当前项目的另一项 AgentTask。', effect: 'config_write', inputSchema: { type: 'object', required: ['taskId', 'action'], additionalProperties: false, properties: { taskId: { type: 'string', minLength: 1, maxLength: 180 }, action: { type: 'string', enum: ['pause', 'resume', 'stop'] } } }, ...common, authorize: (context, input) => ({ allowed: mcpOnly(context) && input.taskId !== context.taskId && useAppStore.getState().agentTasks.some((task) => task.id === input.taskId && task.projectId === context.projectId), reason: '任务不存在、不属于当前项目，或不能控制当前 MCP 审计任务自身' }), execute: async (context, input) => { try { if (input.action === 'pause') pauseAgentTask(input.taskId, 'mcp_paused'); else if (input.action === 'stop') stopAgentTask(input.taskId); else { const result = resumeAgentTaskExecution(input.taskId); if (!result.ok) return fail(result.message || '任务无法继续', result.errorCode || 'AGENT_RESUME_FAILED'); } return { status: 'success', summary: `已${input.action === 'pause' ? '暂停' : input.action === 'stop' ? '停止' : '继续'} Agent 任务`, modelContent: JSON.stringify({ task: publicTask(taskInProject(context.projectId, input.taskId)) }) }; } catch (error) { return fail(error instanceof Error ? error.message : '任务控制失败', 'AGENT_TASK_CONTROL_FAILED'); } } }),
     registerAgentTool<{ taskId: string }>({ id: 'agent_task_delete', title: '删除 Agent 任务', description: '永久删除一个已结束的 AgentTask。', effect: 'permanent_delete', inputSchema: { type: 'object', required: ['taskId'], additionalProperties: false, properties: { taskId: { type: 'string', minLength: 1, maxLength: 180 } } }, ...common, authorize: (context, input) => { const task = useAppStore.getState().agentTasks.find((item) => item.id === input.taskId); return { allowed: mcpOnly(context) && input.taskId !== context.taskId && task?.projectId === context.projectId && ['completed', 'failed', 'stopped'].includes(task.status), reason: '只能删除当前项目中已结束的其他任务' }; }, execute: async (_context, input) => { const task = useAppStore.getState().agentTasks.find((item) => item.id === input.taskId); if (!task) return fail('Agent 任务不存在', 'AGENT_TASK_NOT_FOUND'); useAppStore.getState().removeAgentTask(task.id); return { status: 'success', summary: '已删除 Agent 任务', modelContent: JSON.stringify({ deleted: true, taskId: task.id }) }; } }),
   ];
 }

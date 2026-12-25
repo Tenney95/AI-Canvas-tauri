@@ -1,143 +1,19 @@
 #!/usr/bin/env node
-/** AI Canvas 本机控制 CLI；传输、鉴权与取消均复用 MCP loopback client。 */
+/** AI Canvas 本机控制 CLI。只向既有控制桥发起调用，不启动或配置宿主。 */
 import { createReadStream } from 'node:fs';
 import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { LoopbackClient } from './ai-canvas-mcp.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { LoopbackClient, LoopbackError, MAX_REQUEST_BYTES } from './ai-canvas-loopback.mjs';
+import { HELP, CliInputError, callRequest, parseCli, parseEnvelope, parseJson } from './ai-canvas-cli-commands.mjs';
+import { CliOutputError, cliDiagnostic, cliOutcome, contextFromInput, readContext, readData, readOperation, readTask } from './ai-canvas-cli-output.mjs';
 
-const MAX_INPUT_BYTES = 1024 * 1024;
-const HELP = `AI Canvas CLI（只连接 127.0.0.1，令牌从 AI_CANVAS_MCP_TOKEN 读取）
-  node scripts/ai-canvas-cli.mjs --port <端口> status
-  node scripts/ai-canvas-cli.mjs --port <端口> tools search [查询词] [--category <ID>] [--offset <数值>] [--limit <数值>] [--detail summary|schema]
-  node scripts/ai-canvas-cli.mjs --port <端口> tools describe <工具名> [工具名...最多3个]
-  node scripts/ai-canvas-cli.mjs --port <端口> call [--file <UTF-8 JSON文件>]
-  node scripts/ai-canvas-cli.mjs --port <端口> operation get <原operationKey> --project-id <旧画布ID> [--audit-scope deleted-target]
-call 默认读取 stdin，旧信封：{name,arguments,expectedProjectId?,expectedRevision?,operationKey?}
-新版信封：{schemaVersion:2,name,arguments,expectedContext?,operationKey?}；expectedContext使用上次读取的global/project/episode/canvas对象。
-CLI原样传递上下文，跨连接仍有效；CONTEXT_REFRESH_REQUIRED后重新读取并判断原意图，不自动刷新或重投。
-operation get保留原旧画布ID，不改为整剧ID；同剧可跨集只读，已删除目标须显式声明deleted-target且宿主保留删除审计。
-端口也可由 AI_CANVAS_MCP_PORT 提供；--timeout-ms 范围 100–600000，默认 600000。
-超时/中断可能已经产生副作用；查询原回执，不要自动换 key 重投。`;
-
-function integer(value, name, min, max) {
-  if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new Error(`${name} 必须是有效整数`);
-  const number = Number(value);
-  if (!Number.isSafeInteger(number) || number < min || number > max) throw new Error(`${name} 超出允许范围`);
-  return number;
-}
-
-/** 只解析命令行形状；业务 schema 始终以运行中宿主发现结果为准。 */
-export function parseCli(args, env = process.env) {
-  if (args.includes('--help') || args.includes('-h')) return { help: true };
-  const positional = [];
-  const flags = {};
-  const allowed = new Set(['--port', '--timeout-ms', '--file', '--category', '--offset', '--limit', '--detail', '--project-id', '--audit-scope']);
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith('--')) { positional.push(arg); continue; }
-    if (!allowed.has(arg) || flags[arg] !== undefined || args[index + 1] === undefined || args[index + 1].startsWith('--')) {
-      throw new Error('未知、重复或缺少值的选项；使用 --help 查看用法');
-    }
-    flags[arg] = args[index += 1];
-  }
-  const port = integer(flags['--port'] ?? env.AI_CANVAS_MCP_PORT, '端口', 1, 65535);
-  const token = env.AI_CANVAS_MCP_TOKEN;
-  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token)) throw new Error('请通过 AI_CANVAS_MCP_TOKEN 注入有效的 256 位会话令牌');
-  const timeoutMs = integer(flags['--timeout-ms'] ?? '600000', '超时', 100, 600000);
-  const [command, subcommand, ...rest] = positional;
-  const checkFlags = (specific) => {
-    for (const key of Object.keys(flags)) {
-      if (!['--port', '--timeout-ms', ...specific].includes(key)) throw new Error('此命令不接受该选项；使用 --help 查看用法');
-    }
-  };
-  let request;
-  let file;
-  if (command === 'status' && positional.length === 1) {
-    checkFlags([]);
-    request = { method: 'tools/list', params: {} };
-  } else if (command === 'tools' && subcommand === 'search' && rest.length <= 1) {
-    checkFlags(['--category', '--offset', '--limit', '--detail']);
-    const input = {};
-    if (rest.length) input.query = rest[0];
-    if (flags['--category']) input.category = flags['--category'];
-    if (flags['--offset']) input.offset = integer(flags['--offset'], '偏移', 0, Number.MAX_SAFE_INTEGER);
-    if (flags['--limit']) input.limit = integer(flags['--limit'], '数量', 1, 8);
-    if (flags['--detail']) {
-      if (!['summary', 'schema'].includes(flags['--detail'])) throw new Error('detail 只能为 summary 或 schema');
-      input.detail = flags['--detail'];
-    }
-    request = { method: 'tools/call', params: { name: 'tools_search', arguments: input } };
-  } else if (command === 'tools' && subcommand === 'describe' && rest.length >= 1 && rest.length <= 3) {
-    checkFlags([]);
-    request = { method: 'tools/call', params: { name: 'tools_describe', arguments: { names: rest } } };
-  } else if (command === 'call' && positional.length === 1) {
-    checkFlags(['--file']);
-    file = flags['--file'];
-  } else if (command === 'operation' && subcommand === 'get' && rest.length === 1 && flags['--project-id']) {
-    checkFlags(['--project-id', '--audit-scope']);
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(rest[0])) throw new Error('operationKey 格式不合法');
-    if (!flags['--project-id'].trim() || flags['--project-id'].length > 180 || /[\u0000-\u001f]/.test(flags['--project-id'])) throw new Error('旧画布ID格式不合法');
-    if (flags['--audit-scope'] !== undefined && flags['--audit-scope'] !== 'deleted-target') throw new Error('audit-scope仅支持deleted-target');
-    request = { method: 'tools/call', params: { name: 'tools_call', arguments: {
-      name: 'mcp_operation_get', arguments: { operationKey: rest[0], legacyProjectId: flags['--project-id'],
-        ...(flags['--audit-scope'] ? { auditScope: flags['--audit-scope'] } : {}) },
-    } } };
-  } else {
-    throw new Error('命令格式不正确；使用 --help 查看用法');
-  }
-  return { help: false, command, port, token: token.toLowerCase(), timeoutMs, request, file };
-}
-
-export function parseEnvelope(text) {
-  if (Buffer.byteLength(text, 'utf8') > MAX_INPUT_BYTES) throw new Error('JSON 输入超过 1 MiB');
-  let input;
-  try { input = JSON.parse(text.replace(/^\uFEFF/, '')); }
-  catch (cause) { throw new Error('输入必须为有效 UTF-8 JSON 信封', { cause }); }
-  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const fields = ['name', 'arguments', 'expectedProjectId', 'expectedRevision', 'operationKey', 'schemaVersion', 'expectedContext'];
-  if (!isObject(input) || Object.keys(input).some((key) => !fields.includes(key))
-    || typeof input.name !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(input.name) || !isObject(input.arguments)) {
-    throw new Error('call 需要且仅接受完整 tools_call 信封，参数放在 arguments 中');
-  }
-  if (['tools_call', 'tools_search', 'tools_describe'].includes(input.name)) throw new Error('发现入口请使用 tools search/describe，不递归调用');
-  if (input.expectedProjectId !== undefined && (typeof input.expectedProjectId !== 'string' || !input.expectedProjectId || input.expectedProjectId.length > 180)) throw new Error('expectedProjectId 格式不合法');
-  if (input.expectedRevision !== undefined && (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0 || !input.expectedProjectId)) throw new Error('expectedRevision 需要有效项目ID及非负整数');
-  if (input.operationKey !== undefined && (typeof input.operationKey !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.operationKey))) throw new Error('operationKey 格式不合法');
-  if (input.schemaVersion !== undefined && input.schemaVersion !== 2) throw new Error('不支持的上下文信封版本');
-  if (input.expectedContext !== undefined) {
-    if (input.schemaVersion !== 2 || input.expectedProjectId !== undefined || input.expectedRevision !== undefined) throw new Error('expectedContext需要版本2信封，不能与旧上下文字段混用');
-    parseExpectedContext(input.expectedContext);
-  } else if (input.schemaVersion === 2 && (input.expectedProjectId !== undefined || input.expectedRevision !== undefined)) {
-    throw new Error('版本2信封不能把旧画布ID条件当作新版上下文');
-  }
-  return input;
-}
-
-/** 固定传输合同，不发现或刷新当前选择，也不重建任何业务工具schema。 */
-export function parseExpectedContext(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || input.schemaVersion !== 2) throw new Error('expectedContext格式或版本无效');
-  const common = ['kind', 'schemaVersion', 'modelGeneration', 'runtimeEpoch'];
-  const project = [...common, 'projectId', 'projectEpoch'];
-  const fields = input.kind === 'global' ? [...common, 'catalogRevision']
-    : input.kind === 'project' ? project
-      : input.kind === 'episode' ? [...project, 'episodeId', 'episodeRevision', 'sourceHash']
-        : input.kind === 'canvas' ? [...project, 'canvasId', 'episodeId', 'canvasEpoch', 'canvasRevision'] : null;
-  if (!fields || Object.keys(input).some((key) => !fields.includes(key))) throw new Error('expectedContext种类或字段无效');
-  const id = (value) => typeof value === 'string' && value.length > 0 && value === value.trim() && value.length <= 256
-    && ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) >= 127 && character.charCodeAt(0) <= 159);
-  const number = (value) => Number.isSafeInteger(value) && value >= 0;
-  if (!number(input.modelGeneration) || input.runtimeEpoch !== undefined && (typeof input.runtimeEpoch !== 'string' || !/^[A-Za-z0-9-]{1,128}$/.test(input.runtimeEpoch))
-    || input.kind === 'global' && !number(input.catalogRevision)
-    || input.kind !== 'global' && (!id(input.projectId) || !number(input.projectEpoch))
-    || input.kind === 'episode' && (!id(input.episodeId) || !number(input.episodeRevision)
-      || input.sourceHash !== undefined && (typeof input.sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(input.sourceHash)))
-    || input.kind === 'canvas' && (!id(input.canvasId) || input.episodeId !== null && !id(input.episodeId)
-      || !number(input.canvasEpoch) || !number(input.canvasRevision))) throw new Error('expectedContext身份或版本无效');
-  return input;
-}
+export { CliInputError, parseCli, parseEnvelope, parseExpectedContext } from './ai-canvas-cli-commands.mjs';
+export { cliOutcome, operationOutcome, readOperation } from './ai-canvas-cli-output.mjs';
 
 /** 流式限制在分配完整输入前生效；不把读文件错误中的绝对路径输出到诊断。 */
-export async function readEnvelope(stream, signal) {
+export async function readEnvelope(stream, signal, parse = parseEnvelope) {
   const chunks = [];
   let bytes = 0;
   const abort = () => stream.destroy(new DOMException('Aborted', 'AbortError'));
@@ -148,50 +24,233 @@ export async function readEnvelope(stream, signal) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       bytes += buffer.byteLength;
-      if (bytes > MAX_INPUT_BYTES) throw new Error('JSON 输入超过 1 MiB');
+      if (bytes > MAX_REQUEST_BYTES) throw new CliInputError('JSON 输入超过 1 MiB', 'REQUEST_TOO_LARGE');
       chunks.push(buffer);
     }
     let text;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
-    catch (cause) { throw new Error('输入必须使用 UTF-8 编码', { cause }); }
-    return parseEnvelope(text);
+    catch (cause) { throw new CliInputError('输入必须使用 UTF-8 编码', 'INVALID_UTF8', cause); }
+    return parse(text);
   } finally {
     signal?.removeEventListener('abort', abort);
   }
 }
 
+async function readInput(file, signal, parse) {
+  const fromFile = file && file !== '-';
+  if (!fromFile && process.stdin.isTTY) throw new CliInputError('请从 stdin 或指定文件提供 JSON 输入');
+  let stream;
+  try {
+    signal.throwIfAborted();
+    stream = fromFile ? createReadStream(file) : process.stdin;
+    return await readEnvelope(stream, signal, parse);
+  }
+  catch (cause) {
+    if (signal.reason instanceof CliInputError) throw signal.reason;
+    if (cause?.name === 'AbortError' || cause instanceof CliInputError) throw cause;
+    throw new CliInputError('无法读取 JSON 输入文件', 'INPUT_UNREADABLE', cause);
+  } finally { if (fromFile) stream?.destroy(); }
+}
+
+export function bindShortcut(options, previous, patch) {
+  const expectedContext = contextFromInput(previous, options.contextKind);
+  const envelope = { ...options.request.params.arguments, expectedContext };
+  const nodes = (previous?.data ?? readData(previous))?.nodes;
+  if (options.command === 'generate' && Array.isArray(nodes)
+    && envelope.arguments.nodeIds.some((id) => !nodes.some((node) => node?.id === id))) {
+    throw new CliInputError('本次生成包含上次读取未命中的节点，请核对目标', 'NODE_NOT_IN_SNAPSHOT');
+  }
+  if (options.nodeId) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).some((key) => key !== 'expectedNodeHash')) {
+      throw new CliInputError('node update 需要单个节点的普通补丁对象');
+    }
+    const node = Array.isArray(nodes) ? nodes.find((item) => item?.id === options.nodeId) : undefined;
+    const expectedNodeHash = node?.nodeHash ?? patch.expectedNodeHash;
+    if (typeof expectedNodeHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedNodeHash)
+      || (patch.expectedNodeHash !== undefined && patch.expectedNodeHash !== expectedNodeHash)
+      || (Array.isArray(nodes) && !node)) {
+      throw new CliInputError('请使用同一目标的 node get 详情或传入一致的 expectedNodeHash', 'NODE_HASH_REQUIRED');
+    }
+    envelope.arguments = { updates: [{ nodeId: options.nodeId, patch: { ...patch, expectedNodeHash } }] };
+  }
+  return envelope;
+}
+
+async function prepareEnvelope(options, signal) {
+  if (options.command === 'call') {
+    const envelope = await readInput(options.file, signal, parseEnvelope);
+    if (options.requireSucceeded && envelope.operationKey === undefined && envelope.name !== 'mcp_operation_get') {
+      throw new CliInputError('--require-succeeded 需要操作回执');
+    }
+    return envelope;
+  }
+  if (options.contextFile) {
+    const previous = await readInput(options.contextFile, signal, parseJson);
+    const patch = options.nodeId ? await readInput(options.file, signal, parseJson) : undefined;
+    return bindShortcut(options, previous, patch);
+  }
+  if (options.shortcut) return options.request.params.arguments;
+}
+
+function status(result) {
+  if (!Array.isArray(result?.tools) || !result.tools.every((tool) => typeof tool?.name === 'string' && tool.name)) {
+    throw new LoopbackError('MCP_PROTOCOL_ERROR');
+  }
+  const exposed = new Map(result.tools.map((tool) => [tool.name, tool]));
+  if (exposed.size !== result.tools.length) throw new LoopbackError('MCP_PROTOCOL_ERROR');
+  const missing = ['tools_search', 'tools_describe', 'tools_call'].filter((name) => !exposed.has(name));
+  const fields = exposed.get('tools_call')?.inputSchema?.properties;
+  return {
+    available: true, toolCount: result.tools.length, exposedToolCount: result.tools.length,
+    exposure: missing.length ? 'incompatible' : exposed.size === 3 ? 'compact' : 'full',
+    supportsContextV2: Boolean(fields?.expectedContext && Array.isArray(fields.schemaVersion?.enum) && fields.schemaVersion.enum.includes(2)),
+    ...(missing.length ? { missing } : {}),
+  };
+}
+
+async function doctor(request) {
+  const info = status(await request('tools/list', {}));
+  if (info.missing) return { ...info, isError: true, errorCode: 'MISSING_ENTRY_POINTS' };
+  const response = await request('tools/call', { name: 'tools_search', arguments: {} });
+  if (response?.isError) return response;
+  const catalog = readData(response);
+  if (!Number.isSafeInteger(catalog?.total) || catalog.total < 0 || !Array.isArray(catalog.categories)) {
+    throw new LoopbackError('MCP_PROTOCOL_ERROR');
+  }
+  const scope = readContext(response)?.kind;
+  return { ...info, businessToolCount: catalog.total, categoryCount: catalog.categories.length,
+    ...(['global', 'project', 'episode', 'canvas'].includes(scope) ? { scope } : {}),
+    ...(!info.supportsContextV2 ? { isError: true, errorCode: 'CONTEXT_V2_UNSUPPORTED' } : {}) };
+}
+
+async function describeBatch(names, request) {
+  const tools = [];
+  const hints = new Set();
+  let expectedContext;
+  for (let start = 0; start < names.length; start += 3) {
+    const batch = names.slice(start, start + 3);
+    const result = await request('tools/call', { name: 'tools_describe', arguments: { names: batch } });
+    if (result?.isError) return result;
+    const catalog = readData(result);
+    const page = catalog?.tools;
+    if (!Array.isArray(page) || page.length !== batch.length || page.some((tool, index) => tool?.name !== batch[index] || !tool.inputSchema)) {
+      throw new LoopbackError('MCP_PROTOCOL_ERROR');
+    }
+    const context = readContext(result);
+    if (start > 0 && !isDeepStrictEqual(expectedContext, context)) {
+      throw new CliOutputError('CONTEXT_REFRESH_REQUIRED', '分批读取期间上下文变化，请重新读取工具定义');
+    }
+    expectedContext = context;
+    if (typeof catalog.hint === 'string' && catalog.hint) hints.add(catalog.hint);
+    tools.push(...page);
+  }
+  return { data: { tools, total: tools.length, ...(hints.size ? { hint: [...hints].join('\n') } : {}) }, expectedContext };
+}
+
+async function waitForResult(options, request, remaining, signal) {
+  const task = options.command === 'task';
+  const envelope = options.request.params.arguments;
+  const taskId = envelope.arguments.taskId;
+  const pending = task ? ['queued', 'planning', 'running', 'waiting_tool'] : ['not_started', 'running'];
+  let last;
+  let lastProgress;
+  let expectedContext;
+  let operationId;
+  while (remaining() > 0) {
+    const start = performance.now();
+    const initialProgress = task && options.progress && !last;
+    const budget = remaining();
+    // 给最后一次状态回包预留时间。第一次报告进度后立即转入长等待。
+    const reserve = Math.min(100, Math.ceil(budget / 5));
+    const waitMs = initialProgress ? 1 : Math.max(1, Math.min(options.intervalMs, budget - reserve));
+    const { method, params } = task ? callRequest({ ...envelope, ...(expectedContext ? { expectedContext } : {}),
+      arguments: { taskId, waitMs } }) : options.request;
+    let result;
+    try { result = await request(method, params); }
+    catch (error) {
+      if (error?.code === 'MCP_RESPONSE_TIMEOUT' && last) break;
+      throw error;
+    }
+    if (result?.isError) return result;
+    const item = task ? readTask(result, taskId) : readOperation(result);
+    if (!item || (operationId && item.operationId !== operationId)) throw new LoopbackError('MCP_PROTOCOL_ERROR');
+    if (task) {
+      const context = readContext(result);
+      if (expectedContext && !isDeepStrictEqual(context, expectedContext)) {
+        throw new CliOutputError('CONTEXT_REFRESH_REQUIRED', '任务等待期间项目已变化，请重新核实原任务');
+      }
+      if (context?.kind === 'project') expectedContext ??= contextFromInput(result, 'project');
+    } else operationId = item.operationId;
+    if (options.progress) {
+      const entries = task ? item.steps : item.items;
+      const update = { type: options.command, status: item.status };
+      if (Array.isArray(entries) && entries.length) {
+        update.total = entries.length;
+        update.succeeded = entries.filter((entry) => entry?.status === 'succeeded').length;
+      }
+      const line = JSON.stringify(update);
+      if (line !== lastProgress) process.stderr.write(line + '\n');
+      lastProgress = line;
+    }
+    last = result;
+    if (!pending.includes(item.status)) return last;
+    if (initialProgress) continue;
+    // 宿主长等待占用的时间计入间隔，旧宿主若立即返回也不会忙轮询。
+    const elapsed = performance.now() - start;
+    const pause = Math.min(remaining(), Math.max(0, options.intervalMs - elapsed));
+    if (pause > 0) await delay(Math.ceil(pause), undefined, { signal });
+  }
+  if (!last) throw new LoopbackError('MCP_RESPONSE_TIMEOUT');
+  return { ...last, timedOut: true };
+}
+
 export async function executeCli(options, client, envelope, signal) {
-  const request = options.request ?? { method: 'tools/call', params: { name: 'tools_call', arguments: envelope } };
+  if (options.contextKind && envelope?.expectedContext?.kind !== options.contextKind) {
+    throw new CliInputError('未绑定上次读取的上下文');
+  }
+  if (options.wait || options.batch || options.command === 'doctor') {
+    const deadline = performance.now() + options.timeoutMs;
+    const remaining = () => Math.max(0, Math.ceil(deadline - performance.now()));
+    const request = (method, params) => {
+      const timeoutMs = remaining();
+      if (!timeoutMs) throw new LoopbackError('MCP_RESPONSE_TIMEOUT');
+      return client.request(method, params, { signal, timeoutMs });
+    };
+    if (options.wait) return waitForResult(options, request, remaining, signal);
+    if (options.batch) return describeBatch(options.batch, request);
+    return doctor(request);
+  }
+  const request = envelope ? callRequest(envelope) : options.request;
   const result = await client.request(request.method, request.params, { signal });
-  if (options.command === 'status') return { available: true, toolCount: Array.isArray(result?.tools) ? result.tools.length : 0 };
+  if (options.command === 'status') return status(result);
+  if (!Array.isArray(result?.content)) throw new LoopbackError('MCP_PROTOCOL_ERROR');
   return result;
 }
 
 async function main() {
   const options = parseCli(process.argv.slice(2));
-  if (options.help) { process.stdout.write(`${HELP}\n`); return; }
+  if (options.help) { process.stdout.write(HELP + '\n'); return; }
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
-  const client = new LoopbackClient(options);
+  const deadline = performance.now() + options.timeoutMs;
+  const timeout = () => new CliInputError('读取 JSON 输入超时，未发送请求', 'INPUT_TIMEOUT');
+  const timer = setTimeout(() => controller.abort(timeout()), options.timeoutMs);
+  let client;
   try {
-    let envelope;
-    if (options.command === 'call') {
-      if (!options.file && process.stdin.isTTY) throw new Error('请从 stdin 或 --file 提供完整 JSON 信封');
-      const stream = options.file ? createReadStream(options.file) : process.stdin;
-      try { envelope = await readEnvelope(stream, controller.signal); }
-      catch (cause) {
-        if (cause?.name === 'AbortError') throw cause;
-        if (cause?.code) throw new Error('无法读取 JSON 输入文件', { cause });
-        throw cause;
-      } finally { if (options.file) stream.destroy(); }
-    }
+    const envelope = await prepareEnvelope(options, controller.signal);
+    clearTimeout(timer);
+    options.timeoutMs = Math.ceil(deadline - performance.now());
+    if (options.timeoutMs <= 0) throw timeout();
+    client = new LoopbackClient(options);
     const result = await executeCli(options, client, envelope, controller.signal);
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-    if (result?.isError) process.exitCode = 2;
+    const { output, exitCode } = cliOutcome(options, result, envelope);
+    process.stdout.write(JSON.stringify(output, null, options.pretty ? 2 : 0) + '\n');
+    process.exitCode = exitCode;
   } finally {
-    client.close();
+    clearTimeout(timer);
+    client?.close();
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
   }
@@ -199,11 +258,7 @@ async function main() {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch((error) => {
-    const aborted = error?.name === 'AbortError';
-    // 远端异常可能带工具输入；诊断不转发正文/路径/令牌。详细结果只走 stdout。
-    const message = aborted ? '已请求取消；操作结果可能未知，请查询原 operationKey'
-      : '命令未完成；请核对用法、UTF-8 输入和本机控制服务。写入/生成失败后先查询原回执，不自动重投。';
-    process.stderr.write(`${JSON.stringify({ error: aborted ? 'CANCELLED' : 'CLI_FAILED', message })}\n`);
-    process.exitCode = aborted ? 130 : 1;
+    process.stderr.write(JSON.stringify(cliDiagnostic(error)) + '\n');
+    process.exitCode = error?.name === 'AbortError' ? 130 : 1;
   });
 }

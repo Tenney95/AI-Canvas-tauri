@@ -12,6 +12,20 @@ const state = (): ProjectExecutionContextState => ({ currentProjectId: 'A', proj
 ], projectLoadStatus: 'ready', getCurrentRevision: () => 8 });
 
 describe('P4 类型化执行前提', () => {
+  it('正文读写单独绑定内容版本，不改变原工作台及纯元数据判断', () => {
+    const view = { projectId: 'S', episodeId: 'ep', canvasId: 'A', episodeRevision: 3, episodeContentRevision: 0 };
+    const current: ProjectExecutionContextState = { ...state(), projects: [{ id: 'A', parentId: 'S', nativeView: view }],
+      projectExecutionContext: { ...captureLegacyCanvasContext(state())!, modelGeneration: 1, episodeId: 'ep' } };
+    const metadata = captureLegacyEpisodeContext(current, 'ep')!;
+    const read = captureLegacyEpisodeContext(current, 'A', { includeContentRevision: true })!;
+    expect(read).toEqual({ ...metadata, episodeContentRevision: 0 });
+    expect(isProjectExpectedContextCurrent(read, current)).toBe(true);
+    view.episodeContentRevision++;
+    expect(isProjectExpectedContextCurrent(read, current)).toBe(false);
+    expect(isProjectExpectedContextCurrent(metadata, current)).toBe(true);
+    expect(() => parseProjectExpectedContext({ ...read, episodeContentRevision: -1 })).toThrow();
+    expect(() => parseProjectExpectedContext({ ...current.projectExecutionContext, episodeContentRevision: 0 })).toThrow();
+  });
   it('跨连接原样可比；切集、同ID替换、进程代次变化均不能复用旧前提', () => {
     const current = state(), expected = captureLegacyCanvasContext(current)!;
     expect(expected).toMatchObject({ projectId: 'S', canvasId: 'A', episodeId: 'A', modelGeneration: 0 });

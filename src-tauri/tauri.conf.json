@@ -28,7 +28,8 @@
         "targets": "all",
         "createUpdaterArtifacts": true,
         "resources": {
-            "resources/ai-canvas-mcp.mjs": "ai-canvas-mcp.mjs"
+            "resources/ai-canvas-mcp.mjs": "ai-canvas-mcp.mjs",
+            "resources/ai-canvas-cli.mjs": "ai-canvas-cli.mjs"
         },
         "icon": [
             "icons/32x32.png",
