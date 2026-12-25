@@ -16,8 +16,8 @@ import * as fileService from '../services/fileService';
 import { getNovelWriterProjectLineage, unlinkNovelWriterProject } from '../services/projectTransfer/novelWriterProjectLink';
 import { calcAnchoredPosition, calcFixedPosition } from '../utils/popupPosition';
 import { isExternalDropCaptured } from '../utils/dropCapture';
+import { extractSafeProjectErrorReason } from '../utils/projectCreateError';
 import { projectStorePickDirectory } from '../services/projectStore/client';
-import ProjectDirectoryRulesHint from './shared/ProjectDirectoryRulesHint';
 import {
   getRegisteredFolderEntry,
   isRegisteredFolderProject,
@@ -860,8 +860,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                           try {
                             const picked = await projectStorePickDirectory(t('选择新项目存放位置'));
                             if (picked) setNewProjectParent(picked);
-                          } catch {
-                            useAppStore.getState().showToast(t('选择存放目录失败'), 'error');
+                          } catch (cause) {
+                            useAppStore.getState().showToast(extractSafeProjectErrorReason(cause) ?? t('选择存放目录失败'), 'error');
                           }
                         }}
                         className="shrink-0 text-brand hover:underline"
@@ -881,7 +881,6 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                       )}
                     </div>
                   )}
-                  {isDesktopRuntime && <ProjectDirectoryRulesHint compact />}
                 </div>
                 <div className="mt-3 flex justify-end gap-2">
                   <button

@@ -17,11 +17,11 @@ import { beginNovelWriterProjectSync, getNovelWriterProjectLineage, linkNovelWri
 import type { ProjectExchangeValue } from '../../types/projectExchange';
 import { isExternalDropCaptured, setExternalDropCaptured } from '../../utils/dropCapture';
 import { nativeDropClientPosition } from '../../utils/nativeDropPosition';
+import { extractSafeProjectErrorReason } from '../../utils/projectCreateError';
 import { projectStorePickDirectory } from '../../services/projectStore/client';
 import type { PickedCandidate } from '../../services/projectStore/types';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
-import ProjectDirectoryRulesHint from '../shared/ProjectDirectoryRulesHint';
 import Select from '../shared/Select';
 import { useT } from '../../i18n';
 
@@ -76,6 +76,7 @@ export default function ProjectImportDialog({ onClose, onImported, initialArchiv
   const sessionRef = useRef<PreparedProjectImport | null>(reviewedDelivery?.session ?? null);
   const initialArchiveLoaded = useRef(false);
   const [targetParent, setTargetParent] = useState<PickedCandidate | null>(null);
+  const [targetParentError, setTargetParentError] = useState('');
   const showDropZone = !reviewedDelivery && !session;
   const dropZoneRef = useRef<HTMLButtonElement>(null);
   const dropHintId = useId();
@@ -151,6 +152,7 @@ export default function ProjectImportDialog({ onClose, onImported, initialArchiv
       next = await prepareArchive(); if (!next) return;
       if (sessionRef.current) await cleanupSession(sessionRef.current);
       sessionRef.current = next; setSession(next); setPreview(null); setChoices({}); setIndependent(false);
+      setTargetParentError('');
       setMode('new');
       next = null;
     } catch (cause) {
@@ -222,6 +224,7 @@ export default function ProjectImportDialog({ onClose, onImported, initialArchiv
   };
   const runApply = async (confirmedDropIds?: readonly string[]) => {
     if (!session) return; setBusy(true); setError(''); setCancelNotice('');
+    setTargetParentError('');
     if (!confirmedDropIds?.length) setPendingDropWarnings([]);
     setApplying(true);
     const controller = new AbortController(); setTransferStatus('idle'); setProgress(null);
@@ -364,9 +367,11 @@ export default function ProjectImportDialog({ onClose, onImported, initialArchiv
                 onClick={async () => {
                   try {
                     const picked = await projectStorePickDirectory(t('选择导入存放目录'));
-                    if (picked) setTargetParent(picked);
+                    if (!picked) return;
+                    setTargetParent(picked);
+                    setTargetParentError('');
                   } catch (cause) {
-                    setError(cause instanceof Error ? cause.message : t('选择存放目录失败'));
+                    setTargetParentError(extractSafeProjectErrorReason(cause) ?? t('选择存放目录失败'));
                   }
                 }}
               >
@@ -377,13 +382,16 @@ export default function ProjectImportDialog({ onClose, onImported, initialArchiv
                   type="button"
                   disabled={busy}
                   className="ui-btn ui-btn--ghost ui-btn--sm shrink-0"
-                  onClick={() => setTargetParent(null)}
+                  onClick={() => {
+                    setTargetParent(null);
+                    setTargetParentError('');
+                  }}
                 >
                   {t('恢复默认')}
                 </button>
               )}
             </div>
-            <ProjectDirectoryRulesHint compact />
+            {targetParentError && <p role="alert" className="ui-error">{targetParentError}</p>}
           </div>
         )}
         {mode === 'update' && <div className="flex flex-wrap items-center gap-2">{reviewedDelivery ? (

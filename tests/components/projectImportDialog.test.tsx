@@ -8,6 +8,7 @@ import { NativeProjectImportPausedError, type NativeProjectImportProgress } from
 import { NativeUpdateDataLossConfirmationError } from '../../src/services/nativeProjectUpdatePreservation';
 import { getNovelWriterProjectLineage, getNovelWriterProjectLinkState, linkNovelWriterProject } from '../../src/services/projectTransfer/novelWriterProjectLink';
 import { isExternalDropCaptured } from '../../src/utils/dropCapture';
+import * as projectStoreClient from '../../src/services/projectStore/client';
 
 type NativeDrop = (event: { payload: { type: 'drop'; paths: string[]; position: { x: number; y: number } } }) => void;
 const driver = vi.hoisted(() => ({
@@ -108,6 +109,28 @@ it('只暂存放在上传区内的单个项目包，读取后仍需确认导入'
   expect(driver.apply).not.toHaveBeenCalled();
   expect(unlisten).toHaveBeenCalledOnce();
   expect(isExternalDropCaptured()).toBe(false);
+});
+
+it('导入选到无效目录时显示原因，改选有效目录后清除错误', async () => {
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+  driver.prepare.mockResolvedValueOnce(session('示例'));
+  const pick = vi.spyOn(projectStoreClient, 'projectStorePickDirectory')
+    .mockRejectedValueOnce(new Error('不能将操作系统保留目录作为项目目录'))
+    .mockResolvedValueOnce({ candidateId: 'work', displayName: '作品', path: 'D:/作品', isFile: false, fileKind: 'directory' });
+  try {
+    await mount();
+    await click('选择项目包');
+    expect(text(container)).not.toMatch(/不可选(?:磁盘|系统)根目录/);
+    await click('选择目录');
+    expect(text(container)).toContain('不能将操作系统保留目录作为项目目录');
+    expect(text(container)).toContain('默认保存根目录');
+    await click('选择目录');
+    expect(text(container)).toContain('D:/作品');
+    expect(text(container)).not.toContain('不能将操作系统保留目录作为项目目录');
+    expect(driver.apply).not.toHaveBeenCalled();
+  } finally {
+    pick.mockRestore();
+  }
 });
 
 it.each(['关闭', '重新选择'] as const)('旧、新暂存均清理失败后，%s会重试两个句柄', async (retry) => {

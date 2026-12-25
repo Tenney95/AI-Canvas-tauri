@@ -70,6 +70,8 @@ vi.mock('@tauri-apps/plugin-global-shortcut', () => ({
 }));
 
 import ProjectLibraryModal from '../../src/components/ProjectLibraryModal';
+import ProjectDirectoryRulesHint from '../../src/components/shared/ProjectDirectoryRulesHint';
+import * as projectStoreClient from '../../src/services/projectStore/client';
 import { rememberOpenedSeriesEpisode } from '../../src/store/store.utils';
 import Header from '../../src/components/Header';
 import { useKeyboardShortcuts } from '../../src/hooks/useKeyboardShortcuts';
@@ -267,6 +269,27 @@ describe('project startup page', () => {
     await (find(tree, (element) => element.type === 'form').props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault: vi.fn() });
     expect(driver.state.createProject).toHaveBeenCalledWith('新作品');
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('新建项目不常驻目录规则，仅选到无效目录时提示原因并保留已有选择', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    const pick = vi.spyOn(projectStoreClient, 'projectStorePickDirectory')
+      .mockResolvedValueOnce({ candidateId: 'work', displayName: '作品', path: 'D:/作品', isFile: false, fileKind: 'directory' })
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce({ code: 'invalidPath', message: '不能将磁盘根目录作为项目目录' });
+    try {
+      await click(button(render(), '新建项目'));
+      expect(findAll(render(), (element) => element.type === ProjectDirectoryRulesHint)).toHaveLength(0);
+      await click(button(render(), '更换'));
+      await click(button(render(), '更换'));
+      expect(driver.state.showToast).not.toHaveBeenCalled();
+      await click(button(render(), '更换'));
+      expect(driver.state.showToast).toHaveBeenCalledExactlyOnceWith('不能将磁盘根目录作为项目目录', 'error');
+      expect(find(render(), (element) => element.props.title === 'D:/作品').props.children).toBe('作品');
+    } finally {
+      pick.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps the page after cancelled import and closes after successful import', async () => {
