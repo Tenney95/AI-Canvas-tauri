@@ -4,6 +4,7 @@ import type { BaseNodeData } from '../../../types';
 import type { NativeMusicTrackMetadata } from '../../../types/media';
 import type { CanvasDocument } from '../../../types/project';
 import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
+import { nativeImageBatchOutputIndexes } from './nativeImageBatch';
 import { nativeMediaLocalOutputs } from './nativeMediaCollection';
 import { BATCH_NODE_GAP, BATCH_COLUMNS_RIGHT_OF_SOURCE } from '../../imageBatchLayout';
 import { configValuesEqual } from '../../configPatch';
@@ -35,7 +36,9 @@ export function buildNativeMediaCollectionCanvas(canvas: CanvasDocument, record:
   const width = typeof sourceData.nodeWidth === 'number' && sourceData.nodeWidth > 0 ? sourceData.nodeWidth : 280;
   const height = typeof sourceData.nodeHeight === 'number' && sourceData.nodeHeight > 0 ? sourceData.nodeHeight : 280;
   const firstDisplayId = getNextDisplayId(canvas.nodes as Node<BaseNodeData>[]);
+  const slots = record.apimartImageBatch && nativeImageBatchOutputIndexes(record.apimartImageBatch);
   const output = results.map((file, ordinal) => {
+    const slot = slots?.[ordinal] ?? ordinal;
     if (file.musicTrackFile && !tracks?.[ordinal]) throw new Error('原音乐音轨资料尚未读取');
     const id = ordinal === 0 ? source.id : nativeMediaOutputNodeId(record, ordinal);
     if (ordinal && ids.has(id)) throw new Error('原媒体候选身份被占用，未覆盖已有节点');
@@ -49,7 +52,8 @@ export function buildNativeMediaCollectionCanvas(canvas: CanvasDocument, record:
     const data: Record<string, unknown> = { ...inherited, type, [mediaKey]: file.relativePath, relativePath: file.relativePath, storageRootRef: resultRootRef,
       sourceUrl: file.relativePath, output: file.relativePath, ...(file.category !== 'audio' ? { thumbnailUrl: file.relativePath } : {}),
       artifactId: nativeMediaOutputArtifactId(record.operationId, ordinal), batchGroupId: `${record.apimartImageBatch ? 'native-image' : 'native-media'}-batch-${record.operationId}`,
-      ...(ordinal ? { batchCount: 1, displayId: firstDisplayId + ordinal - 1, label: `${sourceData.label || (file.category === 'image' ? '图片' : '媒体')} ${ordinal + 1}`,
+      ...(slot ? { label: `${sourceData.label || (file.category === 'image' ? '图片' : '媒体')} ${slot + 1}` } : {}),
+      ...(ordinal ? { batchCount: 1, displayId: firstDisplayId + ordinal - 1,
         ...(sameCategory ? {} : { role: 'source' }) } : {}),
       ...(isLayered ? {
         imageLayer: { index: ordinal, count: results.length },
@@ -65,8 +69,8 @@ export function buildNativeMediaCollectionCanvas(canvas: CanvasDocument, record:
     else delete data.nativeRootImage;
     if (!isLayered) delete data.imageLayer;
     return { ...(ordinal ? {} : structuredClone(source)), id, type, ...(ordinal ? { selected: false,
-      position: { x: sourcePosition.x + ((ordinal - 1) % BATCH_COLUMNS_RIGHT_OF_SOURCE + 1) * (width + BATCH_NODE_GAP),
-        y: sourcePosition.y + Math.floor((ordinal - 1) / BATCH_COLUMNS_RIGHT_OF_SOURCE) * (height + BATCH_NODE_GAP) } } : {}), data };
+      position: { x: sourcePosition.x + ((slot - 1) % BATCH_COLUMNS_RIGHT_OF_SOURCE + 1) * (width + BATCH_NODE_GAP),
+        y: sourcePosition.y + Math.floor((slot - 1) / BATCH_COLUMNS_RIGHT_OF_SOURCE) * (height + BATCH_NODE_GAP) } } : {}), data };
   });
   return { nodes: [...canvas.nodes.map((node) => (node as { id?: unknown })?.id === source.id ? output[0] : node), ...output.slice(1)], edges: canvas.edges, groups: canvas.groups };
 }

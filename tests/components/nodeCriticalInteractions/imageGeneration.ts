@@ -232,7 +232,8 @@ export function registerImageGenerationTests() {
       }], () => 1);
       store.activeNodeId = 'quality-image';
       const generateImage = vi.fn().mockResolvedValue({ url: 'https://example.com/result.png', width: 1024, height: 1024 });
-      const generateImagesBatch = vi.fn().mockResolvedValue({ results: [{ url: 'https://example.com/result.png' }] });
+      const generateImagesBatch = vi.fn().mockResolvedValue({ requestedCount: batchCount, failedCount: 0,
+        results: Array.from({ length: batchCount * outputsPerJob }, (_, i) => ({ url: `https://example.com/result${i || ''}.png` })) });
       const applyImageBatchResults = vi.fn().mockResolvedValue(true);
       const savingController = new AbortController();
       const registerNodePolling = vi.fn(() => savingController.signal);

@@ -752,6 +752,7 @@ export async function saveFolderProjectView(draft: {
   content: ProjectContent | null;
   episodeContent: EpisodeContent | null;
   changeRevision: number;
+  manifestSyncPending?: boolean;
 }> {
   // 首次等待前固定所有入参。基线不匹配时按完整图生成补丁，仍须通过下方版本校验和提交 CAS。
   const { document: graph, ...options } = draft;
@@ -874,6 +875,10 @@ export async function saveFolderProjectView(draft: {
     { allowReconnect: input.allowReconnect === true },
   );
 
+  if (receipt.manifestSyncPending && (receipt.projectId !== input.projectId || receipt.projectEpoch !== input.expectedProjectEpoch
+    || receipt.canvasId !== input.canvasId || receipt.canvasEpoch !== input.expectedCanvasEpoch || receipt.canvasRevision !== patch.nextRevision)) {
+    throw new Error('新项目仓储不可用：canvas-version-conflict');
+  }
   const savedCanvas: CanvasDocument = {
     id: canvasMeta.id,
     projectId: input.projectId,
@@ -899,6 +904,7 @@ export async function saveFolderProjectView(draft: {
 
   return {
     canvas: savedCanvasResult(savedCanvas),
+    ...(receipt.manifestSyncPending ? { manifestSyncPending: true } : {}),
     content: nextContent,
     episodeContent: nextEpisodeContent,
     changeRevision: receipt.changeRevision,

@@ -4,6 +4,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APIMART_BASE_URL, CCCAPI_BASE_URL } from '../../src/constants/api';
 
+import { verifyGeneratedImage } from '../../src/services/fs/generatedImageValidation';
+
+vi.mock('../../src/services/fs/generatedImageValidation', () => ({ verifyGeneratedImage: vi.fn(async () => {}) }));
 const mocks = vi.hoisted(() => ({
   appDataDir: vi.fn(async () => '/project/app'),
   ensureProjectDataDir: vi.fn(),
@@ -638,6 +641,11 @@ describe('downloadUrlAndSave', () => {
       category: 'image', label, missingFileMessage: 'missing', namedRootImage: true, candidate: { record, taskId, ordinal: 0 },
       assertCurrent: () => { if (interrupt && files.has(dest)) throw new Error('lease lost'); },
     });
+    vi.mocked(verifyGeneratedImage).mockRejectedValueOnce(new Error('图片原件无法解码或实际尺寸无效'));
+    await expect(save()).rejects.toThrow();
+    expect([...files.keys()]).toEqual([]);
+    expect(downloads).toBe(1);
+    downloads = 0;
     await expect(save()).rejects.toThrow();
     interrupt = false;
     expect([...files.keys()]).toEqual([dest]);

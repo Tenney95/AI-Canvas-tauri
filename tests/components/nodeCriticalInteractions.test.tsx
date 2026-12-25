@@ -925,7 +925,7 @@ describe('critical canvas node interactions', () => {
     vi.doMock('../../src/components/shared/AnimatedButton', () => ({
       default: function AnimatedButtonMock() { return null; },
     }));
-    vi.doMock('../../src/services/ai/batchExecute', () => ({ batchExecuteNodes }));
+    vi.doMock('../../src/services/ai/batchExecute', () => ({ batchExecuteNodes, previewBatchImageJobs: () => 0 }));
 
     const GroupNode = (await import('../../src/components/nodes/GroupNode')).default as unknown as (
       props: { id: string; data: Record<string, unknown>; selected: boolean },

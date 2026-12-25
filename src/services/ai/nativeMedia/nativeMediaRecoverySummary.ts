@@ -40,6 +40,18 @@ export function describeNativeEditorRecovery(record: Pick<NativeEditorMediaTask,
     maySubmitUnstartedStage: false };
 }
 
+/** 交付成功只代表已得到的产物安全入库。缺少候选时保留交付回执，但不得放行后续付费节点。 */
+export function nativeMediaDelivered(record: NativeMediaTaskRecord): Error {
+  const { partial, resultCount, expectedCount } = describeNativeMediaRecovery(record);
+  const error = new Error(partial ? '原任务已部分交付，未自动补发' : '媒体已保存并完成显示。');
+  return Object.assign(error, {
+    name: 'NativeMediaTaskDelivered',
+    nativeOperationId: record.operationId,
+    ...(partial ? { partial: true, resultCount, expectedCount } : {}),
+    ...(record.category === 'image' && (partial || record.recovery?.imageOutputCountRange) ? { imageOutputCount: resultCount } : {}),
+  });
+}
+
 export function describeNativeMediaRecovery(record: NativeMediaTaskRecord, details: NativeMediaRecoveryDetails = {}): NativeMediaRecoverySummary {
   const batch = nativeImageBatchSummary(record);
   const localCount = record.localResults?.length ?? (record.localResult ? 1 : 0);

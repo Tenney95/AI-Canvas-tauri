@@ -1,4 +1,7 @@
 /** 固定图片接口与 Dreamina 的原任务回执；真实提交不重试，完整产物先冻结后交付。 */
+import { prepareNativeSyncDownload, saveNativeSyncDownload } from './nativeSyncMediaDownload';
+import { createNativeMediaPendingError } from './nativeMediaTaskContinuation';
+import { nativeMediaDelivered } from './nativeMediaRecoverySummary';
 import type { MediaDownloadAccess } from '../../../types/aiTypes';
 import type { NativeMediaLocalOutput } from '../../../types/media';
 import { useAppStore } from '../../../store/useAppStore';
@@ -94,7 +97,6 @@ const pending = (operationId: string, cause?: unknown, retained = false): Error 
     cause === undefined ? undefined : { cause });
   error.name = 'NativeMediaTaskPending'; Object.assign(error, { nativeOperationId: operationId, localResultAvailable: retained }); return error;
 };
-function delivered(operationId: string): never { const error = new Error('原媒体完整产物已保存并交付'); error.name = 'NativeMediaTaskDelivered'; Object.assign(error, { nativeOperationId: operationId }); throw error; }
 async function saveOutputs(record: NativeMediaTaskRecord, urls: readonly string[],
   options: Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess'>, taskId?: string): Promise<NativeMediaLocalOutput[]> {
   if (!urls.length || urls.length > 128 || urls.some((url) => typeof url !== 'string' || !url)) throw new Error('原作业未返回完整的有界产物集合');
@@ -165,29 +167,43 @@ export async function runNativeBuiltinImageTask(input: { nodeId?: string; mode: 
       if (!result.urls?.length) throw new Error('原接口没有返回可确认的任务 ID 或完整结果');
       if (input.mode !== 'ccc') await assertNativeMediaResultRetention(record);
       // 同步付费结果没有原任务 ID，先保存到原根，取消只暂停后续交付。
-      const outputs = await saveOutputs(record, result.urls, { mediaDownloadAccess: input.mediaDownloadAccess });
-      ({ record } = await mutate(record, (_main, receipt) => { receipt.inlineOutputs = outputs; receipt.state = 'inline'; }));
-      hasCachedOutputs = true;
-      record = await retainNativeMediaOutputs(record, outputs, input.mode === 'ccc' ? { inlineSubmission: true } : {});
+      if (record.submissionKind === 'sync' && record.category === 'image' && input.mediaDownloadAccess) {
+        record = await prepareNativeSyncDownload(record, result.urls, input.mediaDownloadAccess, originalSecrets);
+      }
+      if (record.syncDownload) {
+        record = await saveNativeSyncDownload(record);
+        hasCachedOutputs = true;
+      } else {
+        const outputs = await saveOutputs(record, result.urls, { mediaDownloadAccess: input.mediaDownloadAccess });
+        ({ record } = await mutate(record, (_main, receipt) => { receipt.inlineOutputs = outputs; receipt.state = 'inline'; }));
+        hasCachedOutputs = true;
+        record = await retainNativeMediaOutputs(record, outputs, input.mode === 'ccc' ? { inlineSubmission: true } : {});
+      }
     }
     if (input.signal?.aborted || !isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) {
       throw pending(record.operationId, new Error('原画布上下文或取消信号在交付前已变化'), !!record.localResults);
     }
     await resumeNativeBuiltinImageTask(record.operationId, input.signal);
     const completed = await readPair(record.ownerProjectId, record.operationId);
-    if (completed.record.status === 'delivered') return delivered(record.operationId);
+    if (completed.record.status === 'delivered') throw nativeMediaDelivered(completed.record);
     throw pending(record.operationId, new Error('本机交付结束后回执仍未结算'));
   } catch (error) {
     if (error instanceof Error && error.name === 'NativeMediaTaskDelivered') throw error;
     const terminal = await readPair(record.ownerProjectId, record.operationId).catch(() => undefined);
-    if (terminal?.record.status === 'delivered') return delivered(record.operationId);
+    if (terminal?.record.status === 'delivered') throw nativeMediaDelivered(terminal.record);
     if (terminal?.record.status === 'failed') throw error;
+    // 主回执已封存可续取链接，下载或解码失败不等于提交未知，不修改旧的提交租约。
+    if (terminal?.record.syncDownload || record.syncDownload && !terminal) {
+      throw createNativeMediaPendingError(terminal?.record ?? record, error);
+    }
     const retained = !!(terminal?.receipt.inlineOutputs?.length || terminal?.record.localResults?.length || record.localResults?.length
       || terminal?.receipt.tasks.length && terminal.receipt.tasks.every((task) => task.state !== 'submitted') && terminal.receipt.tasks.some((task) => task.outputs?.length));
     hasCachedOutputs ||= retained;
     if (retained && !input.signal?.aborted && isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) {
       const { deliverNativeMediaCachedResult } = await import('./nativeMediaAutoDelivery');
-      if (await deliverNativeMediaCachedResult(record.operationId, context, input.signal).catch(() => false)) return delivered(record.operationId);
+      if (await deliverNativeMediaCachedResult(record.operationId, context, input.signal).catch(() => false)) {
+        throw nativeMediaDelivered((await readPair(record.ownerProjectId, record.operationId)).record);
+      }
     }
     if (error instanceof Error && error.name === 'NativeMediaTaskPending') throw pending(record.operationId, error, retained);
     ({ record } = await mutate(record, (main, receipt) => {
@@ -254,6 +270,10 @@ export async function resumeNativeBuiltinImageTask(operationId: string, signal?:
   if (options.retainOnly && receipt.mode !== 'ccc' || options.expectedSubmission && (record.status !== 'submitted'
     || record.lease !== options.expectedSubmission.lease || record.revision !== options.expectedSubmission.revision)) return fail();
   if (record.status === 'delivered') { const { projectNativeMediaMessages } = await import('./nativeMediaMessages'); await projectNativeMediaMessages(); return; }
+  if (record.syncDownload) {
+    record = await claimNativeMediaRecovery(operationId, context, { signal, expectedSubmission: options.expectedSubmission });
+    record = await saveNativeSyncDownload(record, { signal });
+  }
   if (!record.localResults && receipt.inlineOutputs) record = await retainNativeMediaOutputs(record, receipt.inlineOutputs, { inlineSubmission: true });
   if (!record.localResults) {
     if (!receipt.tasks.length) throw new Error('原同步调用没有已保存产物或原任务 ID，请核对原平台，不会重新生成');
@@ -329,6 +349,14 @@ async function readStoredReceipt(record: NativeMediaTaskRecord): Promise<Receipt
 export async function readNativeBuiltinImageSummary(record: NativeMediaTaskRecord) {
   const recovery = record.recovery;
   if (record.apimartImageBatch || !recovery || recovery.kind !== 'builtin-image' && recovery.serverId !== 'dreamina-cli-v1') return undefined;
+  // 加密同步下载由主回执逐项保存。旧私有提交意图不能把已确认响应降回 unknown。
+  if (record.syncDownload || record.submissionKind === 'sync' && record.localResults?.length) {
+    const resultCount = record.localResults?.length ?? record.syncDownload?.saved.length ?? 0;
+    const expectedCount = Math.max(recovery.expectedCount ?? 1, record.syncDownload?.count ?? 0);
+    return { kind: 'builtin-image' as const, taskCount: 0, failedTasks: 0, failedSubmissions: 0, unknownSubmissions: 0,
+      notStartedSubmissions: 0, expectedCount, resultCount, lateTaskCount: 0, pendingTasks: 0,
+      cachedOnly: !!record.localResults?.length, partial: resultCount < expectedCount };
+  }
   const receipt = await readStoredReceipt(record);
   const tasks = receipt?.tasks ?? [], outputs = receipt?.inlineOutputs ?? tasks.flatMap((task) => task.outputs ?? []);
   const failedTasks = tasks.filter((task) => task.state === 'failed').length;

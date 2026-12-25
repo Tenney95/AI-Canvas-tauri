@@ -2,6 +2,7 @@
  * 项目库
  */
 const project = {
+  "画布已写入工程库，项目清单尚未同步，请检查目录写入权限和磁盘空间后重试保存": "The canvas was saved to the project database. The manifest is still pending. Check folder permissions and disk space, then save again.",
   '项目库': 'Project library',
   '关闭项目库': 'Close project library',
   '项目': 'Projects',

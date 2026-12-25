@@ -33,7 +33,20 @@ export async function readMediaPreflightSelection(owner: string, canvasId: strin
 
 type InputRows = { nodes: unknown[]; edges: unknown[]; revision: number; epoch: number };
 
+const readAgain = Symbol('project-revision-advanced');
+
 export async function readMediaInputBaseline(context: CanvasContext, node: Node<BaseNodeData>, state: AppState,
+  scheme: NativeMediaTaskRecord['fingerprintScheme'], assertCurrent: () => void, expectedRevision?: number) {
+  // 并发任务登记回执也会推进项目版本。只在持有原画布保存基线时重新读完整依赖，不重试写入和生成。
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assertCurrent();
+    const snapshot = await readMediaInputSnapshot(context, node, state, scheme, assertCurrent, expectedRevision);
+    if (snapshot !== readAgain) return snapshot;
+  }
+  throw new Error('保存的画布身份已变化，未提交请求');
+}
+
+async function readMediaInputSnapshot(context: CanvasContext, node: Node<BaseNodeData>, state: AppState,
   scheme: NativeMediaTaskRecord['fingerprintScheme'], assertCurrent: () => void, expectedRevision?: number) {
   const { projectId: owner, canvasId } = context;
   const selection = await readFolderMediaSelection(owner, canvasId);
@@ -85,6 +98,10 @@ export async function readMediaInputBaseline(context: CanvasContext, node: Node<
     ? await projectStoreRead<ProjectContent | null>(owner, { op: 'projectContent' }) : { projectId: owner, dramaAssets: undefined };
   assertCurrent();
   const latest = await projectStoreRead<ProjectMetaSnapshot>(owner, { op: 'meta' });
-  if (!content || content.projectId !== owner || latest.projectId !== owner || latest.changeRevision !== changeRevision) throw changed();
+  if (!content || content.projectId !== owner || latest.projectId !== owner || latest.epoch !== context.projectEpoch) throw changed();
+  if (latest.changeRevision !== changeRevision) {
+    if (expectedRevision !== undefined && Number.isSafeInteger(latest.changeRevision) && latest.changeRevision > changeRevision) return readAgain;
+    throw changed();
+  }
   return { selection: { ...selection, canvas: { ...canvas, nodes: inputs, edges, groups: [] } }, content };
 }

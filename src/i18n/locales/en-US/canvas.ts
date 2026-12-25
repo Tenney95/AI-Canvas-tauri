@@ -2,6 +2,13 @@
  * 画布空状态 / 右键菜单
  */
 const canvas = {
+  "本批次仍有待核对或待取回的任务，请先处理原任务，未重新生成": "This batch has unresolved tasks. Check or retrieve the original results first. No new request was sent.",
+  "已保存 {count} 张图片，另有 {missing} 张未返回，未自动补发": "Saved {count} images. {missing} were missing. No requests were repeated.",
+  "部分成功，已保存 {count} 个结果，未自动补发": "Partially completed. Saved {count} results. No requests were repeated.",
+  "{count} 个部分成功": "{count} partially completed",
+  "已跳过 {count} 个，请核对原任务、上游结果和输入": "Skipped {count}. Check pending tasks, upstream results and inputs.",
+  "预计 {count} 次图片作业": "~{count} image jobs",
+  "批量生成，预计 {count} 次图片作业，已生成的批量图片每个节点执行一次": "Batch generation, about {count} image jobs. Each existing batch result runs once.",
   '已删除节点，生成视频文件仍保留在项目中；可撤销恢复节点': 'Node deleted. The generated video remains in the project. Undo to restore the node.',
   '未能核实视频归属，已保留原文件': 'Could not verify video ownership. The original file was kept.',
   '视频仍被引用或引用已变化，已保留原文件': 'The video is still in use or its references changed. The original file was kept.',

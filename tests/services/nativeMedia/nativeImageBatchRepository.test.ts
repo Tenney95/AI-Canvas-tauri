@@ -7,6 +7,7 @@ import { createNativeProject, saveNativeProjectView, readNativeProjectCapture } 
 import { prepareNativeMediaTask, claimNativeMediaRecovery, listNativeMediaTasks, reviewNativeMediaTask } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
 import { beginNativeImageBatchSubmission, retainNativeImageBatchSubmission, retainNativeImageBatchTask } from '../../../src/services/indexedDb/nativeImageBatchRepository';
 import { buildNativeImageBatchCanvas } from '../../../src/services/ai/nativeMedia/nativeImageBatchCanvas';
+import { nativeMediaDelivered } from '../../../src/services/ai/nativeMedia/nativeMediaRecoverySummary';
 import { nativeImageBatchResults, nativeImageBatchSummary } from '../../../src/services/ai/nativeMedia/nativeImageBatch';
 import { commitNativeMediaDelivery } from '../../../src/services/indexedDb/nativeMediaDelivery';
 const files = vi.hoisted(() => ({ read: vi.fn(async () => {}) }));
@@ -50,6 +51,9 @@ it('所有原POST先有意图、所有原taskID与额外候选均保留；完整
   const body = buildNativeImageBatchCanvas(saved, record);
   const extra = body.nodes.slice(saved.nodes.length) as Array<{ data: Record<string, unknown> }>;
   expect(extra.map((node) => node.data.displayId)).toEqual([16, 17]);
+  expect(extra.map((node) => node.data.label)).toEqual(['原图 2', '原图 4']);
+  expect(extra[1].data.artifactId).toBe(`native-media-${record.operationId}-2`);
+  expect(nativeMediaDelivered(record)).toMatchObject({ name: 'NativeMediaTaskDelivered', imageOutputCount: 3, partial: true });
   expect(extra.every((node) => !node.data.dramaAssetId && !node.data.characterLibraryLinks && !node.data.hiddenByCharacterLibrary && !node.data.taskReceipt && !node.data.filePath)).toBe(true);
   await expect(commitNativeMediaDelivery({ record, expectedCanvasRevision: saved.revision, expectedAssetsRevision: 0,
     document: { ...body, nodes: body.nodes.slice(0, -1) } }, { factory })).rejects.toThrow('完整');

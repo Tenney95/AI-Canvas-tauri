@@ -319,6 +319,7 @@ export interface BaseNodeData {
   aspectRatio?: string;       // 图片比例：'1:1' | '16:9' | ...
   batchCount?: number;        // 单次批量生成图片数量，默认 1
   batchGroupId?: string;      // 同一次批量生成的结果分组 ID
+  sequentialImageBatchId?: string; // 外层逐张作业分组，交付单次作业的候选时保留
   /** Back-to-front layer ordinal and total for an image decomposition batch. */
   imageLayer?: { index: number; count: number };
   cameraSettings?: CameraGenerationSettings; // 生图/生视频摄影参数；字段缺省时由模型自动决定

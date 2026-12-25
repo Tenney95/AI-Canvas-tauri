@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import PluginMediaRecovery from '../../src/components/nodes/shared/PluginMediaRecovery';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateImageStandardBatch } from '../../src/services/ai/providers/standardImage';
-import { batchExecuteNodes } from '../../src/services/ai/batchExecute';
+import { batchExecuteNodes, previewBatchImageJobs } from '../../src/services/ai/batchExecute';
 import { executeGeneration } from '../../src/services/generationService';
 import { generateShotlistFrames } from '../../src/services/shotlistFrameService';
 import { executePluginUiHostEffect } from '../../src/services/plugins/pluginRuntime';
@@ -126,6 +126,45 @@ describe('生成前占用和计划内提交', () => {
     expect(io.request).not.toHaveBeenCalled();
     expect(pending()).toEqual([]);
   });
+  it.each([true, false])('串行子项回执未知时，单击源和多选仅源均不能重新提交（有独立分组 %s）', async (grouped) => {
+    const source = img('first', 4), child = img('second');
+    const grouping = grouped ? { sequentialImageBatchId: 'image-batch-first' } : {};
+    Object.assign(source.data, grouping, { batchGroupId: 'native-media-batch-operation', imageUrl: 'asset://localhost/first.png', status: 'success' });
+    Object.assign(child.data, grouping, { batchGroupId: 'image-batch-first', label: '图片 2', mediaTaskState: 'submit_unknown' });
+    useAppStore.setState({ nodes: [source, child] });
+    const store = useAppStore.getState();
+    expect(previewBatchImageJobs(['first'], store)).toBe(0);
+    await expect(executeGeneration('first')).resolves.toMatchObject({ success: false, message: expect.stringContaining('未重新生成') });
+    await expect(batchExecuteNodes(['first'], store.nodes, [], store)).resolves.toEqual({ ok: 0, fail: 0, skipped: 1 });
+    expect(io.request).not.toHaveBeenCalled();
+    expect(useAppStore.getState().nodes).toEqual([source, child]);
+  });
+
+  it('多选四个成品只发四个单张请求，保留源数量；另一个未生成的节点按设定预估', async () => {
+    const results = Array.from({ length: 4 }, (_, i) => {
+      const node = img('result' + i, i ? 1 : 4);
+      Object.assign(node.data, { batchGroupId: 'image-batch-test', status: 'success', imageUrl: 'asset://localhost/test' + i + '.png' });
+      return node;
+    });
+    useAppStore.setState({ nodes: [...results, img('fresh', 4)] });
+    const store = useAppStore.getState();
+    const ids = results.map((node) => node.id);
+    expect(previewBatchImageJobs([...ids, 'fresh'], store)).toBe(8);
+    expect(previewBatchImageJobs([...ids, ids[0]], store)).toBe(4);
+    await expect(batchExecuteNodes([...ids, ids[0]], store.nodes, [], store)).resolves.toEqual({ ok: 4, fail: 0, skipped: 0 });
+    expect(io.request.mock.calls.map(([, init]) => JSON.parse(init.body).n ?? 1)).toEqual([1, 1, 1, 1]);
+    expect(useAppStore.getState().nodes.find((node) => node.id === ids[0])?.data.batchCount).toBe(4);
+  });
+
+  it('缺图只暂停依赖路径，独立分支完成，未补发', async () => {
+    useAppStore.setState({ nodes: [img('n', 4), img('child'), img('free')], edges: [{ id: 'e', source: 'n', target: 'child' }] });
+    const store = useAppStore.getState();
+    await expect(batchExecuteNodes(['n', 'child', 'free'], store.nodes, store.edges, store))
+      .resolves.toEqual({ ok: 1, partial: 1, fail: 0, skipped: 1 });
+    expect(io.request.mock.calls.map(([, init]) => JSON.parse(init.body).n ?? 1).sort()).toEqual([1, 4]);
+    expect(useAppStore.getState().nodes.find((node) => node.id === 'child')?.data.imageUrl).toBeUndefined();
+  });
+
   it('请求四张只返回一张，保存已有结果，明确报告缺口，不补发', async () => {
     useAppStore.setState({ nodes: [img('n', 4)] });
     const result = await executeGeneration('n');

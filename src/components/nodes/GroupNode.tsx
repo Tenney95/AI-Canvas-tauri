@@ -13,7 +13,7 @@ import { useAppStore, type AppState } from '../../store/useAppStore';
 import { GROUP_COLOR_PALETTE } from '../../types';
 import { useNodeLocked } from '../../hooks/useNodeLocked';
 import AnimatedButton from '../shared/AnimatedButton';
-import { batchExecuteNodes, type BatchContext } from '../../services/ai/batchExecute';
+import { batchExecuteNodes, previewBatchImageJobs, type BatchContext } from '../../services/ai/batchExecute';
 import { getGroupChildImageKey, type GroupCoverItem } from '../../utils/groupChildImageKey';
 import { useT } from '../../i18n';
 import ViewportImage from '../shared/ViewportImage';
@@ -84,6 +84,8 @@ function GroupNode({ id, data, selected }: NodeProps) {
   const isNodeLocked = useNodeLocked(id);
   const editingRef = useRef(false);
   const [batchRunning, setBatchRunning] = useState(false);
+  const imageJobs = useAppStore((s) => selected
+    ? previewBatchImageJobs(s.nodes.filter((node) => node.parentId === id).map((node) => node.id), s) : 0);
   const [showColors, setShowColors] = useState(false);
   const colorButtonRef = useRef<HTMLButtonElement>(null);
   const colorPaletteRef = useRef<HTMLDivElement>(null);
@@ -144,16 +146,17 @@ function GroupNode({ id, data, selected }: NodeProps) {
       commitToHistory: commitBatchToHistory,
       currentProjectId,
     };
-    const { ok, fail, skipped } = await batchExecuteNodes(childIds, allNodes, allEdges, ctx);
+    const { ok, fail, skipped, partial = 0 } = await batchExecuteNodes(childIds, allNodes, allEdges, ctx);
     setBatchRunning(false);
     if (useAppStore.getState().currentProjectId !== currentProjectId) return;
 
     const parts: string[] = [];
     if (ok > 0) parts.push(t('{count} 个成功', { count: ok }));
+    if (partial > 0) parts.push(t('{count} 个部分成功', { count: partial }));
     if (fail > 0) parts.push(t('{count} 个失败', { count: fail }));
-    if (skipped > 0) parts.push(`已跳过 ${skipped} 个（输入或画布已变化）`);
+    if (skipped > 0) parts.push(t('已跳过 {count} 个，请核对原任务、上游结果和输入', { count: skipped }));
     if (parts.length > 0) {
-      showToast(t('分组批量生成完成：{result}', { result: parts.join('，') }), fail > 0 ? 'error' : undefined);
+      showToast(t('分组批量生成完成：{result}', { result: parts.join('，') }), fail + partial > 0 ? 'error' : undefined);
     }
   }, [id, t]);
 
@@ -315,9 +318,11 @@ function GroupNode({ id, data, selected }: NodeProps) {
                 data-tooltip={t('批量生成')}
                 disabled={batchRunning}
                 onClick={executeGroupBatch}
-                className="w-5 h-5 rounded flex items-center justify-center ml-1 transition-colors hover:text-green-300 hover:bg-green-500/15 disabled:opacity-30 disabled:cursor-not-allowed"
+                aria-label={imageJobs ? t('批量生成，预计 {count} 次图片作业，已生成的批量图片每个节点执行一次', { count: imageJobs }) : t('批量生成')}
+                className="min-w-5 h-5 rounded ml-1 px-1 flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors hover:text-green-300 hover:bg-green-500/15 disabled:opacity-30 disabled:cursor-not-allowed"
               >
                 <Icon icon="material-symbols:play-arrow-rounded" width={16} height={16} />
+                {imageJobs > 0 && <span className="text-xs">{t('预计 {count} 次图片作业', { count: imageJobs })}</span>}
               </AnimatedButton>
             )}
           </div>

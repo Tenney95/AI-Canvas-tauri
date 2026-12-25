@@ -205,6 +205,17 @@ fn open_database_with_lock(
     })
 }
 
+fn is_manifest_write_failure(error: &ProjectStoreError) -> bool {
+    matches!(
+        error.code,
+        ProjectStoreErrorCode::IoError
+            | ProjectStoreErrorCode::DiskFull
+            | ProjectStoreErrorCode::ReadOnly
+            | ProjectStoreErrorCode::PermissionDenied
+            | ProjectStoreErrorCode::BusyLocked
+    )
+}
+
 fn spawn_session_worker(
     project_id: String,
     root_path: PathBuf,
@@ -255,15 +266,19 @@ fn spawn_session_worker(
                         let _ = reply.send(result);
                     }
                     Ok(WorkerRequest::Commit { batch, reply }) => {
+                        let canvas_save = batch.expected_canvas.is_some()
+                            && batch.image_move_nonce.is_none()
+                            && !manifest.materializing;
                         let sync_hint = batch.update_manifest.as_ref().map(|hint| {
                             (hint.name.clone(), hint.kind.clone(), hint.updated_at, hint.finish_materialization)
                         });
                         let result = commit_session_batch(&mut conn, &worker_project_id, batch, manifest.materializing).and_then(
-                            |receipt| {
+                            |mut receipt| {
                                 dirty_since = Some(Instant::now());
                                 let mut updated_manifest = None;
                                 if let Some((name, kind, updated_at, finish)) = sync_hint {
-                                    manifest = update_manifest(&worker_root, &worker_project_id, |current| {
+                                    let mut writing_manifest = false;
+                                    let updated = update_manifest(&worker_root, &worker_project_id, |current| {
                                         // 发布后登记同步失败时，仅回传已发布的磁盘清单，不回写旧名称或时间。
                                         if finish && !current.materializing {
                                             return Ok(());
@@ -276,8 +291,21 @@ fn spawn_session_worker(
                                         )?;
                                         next.materializing = current.materializing && !finish;
                                         *current = next;
+                                        writing_manifest = true;
                                         Ok(())
-                                    })?;
+                                    });
+                                    match updated {
+                                        Ok(next) => manifest = next,
+                                        Err(error) if canvas_save && !finish && writing_manifest
+                                            && receipt.canvas_revision.is_some()
+                                            && is_manifest_write_failure(&error) =>
+                                        {
+                                            // 仅普通画布提交后的写入错误可续存，保留读取、身份和发布校验。
+                                            receipt.manifest_sync_pending = true;
+                                            return Ok((receipt, None));
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
                                     updated_manifest = Some(manifest.clone());
                                 }
                                 Ok((receipt, updated_manifest))

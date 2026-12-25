@@ -6,6 +6,7 @@ import { copyLocalFileStreamed, ensureProjectDataDir, getProjectDataDir, getRela
   type FileTransferOptions, type NativeMediaResultStaging } from '../../fileService';
 import { exists, lstat, mkdir, readDir, remove } from '@tauri-apps/plugin-fs';
 import { safeExchangePath } from '../../projectTransfer/projectExchangeDomain';
+import { verifyGeneratedImage } from '../../fs/generatedImageValidation';
 import { resolveUniqueDestPath } from '../../fs/core';
 import { withOriginalRootLock } from '../../fs/managedOriginal';
 import { mediaFileAllocationKey, retiredMediaPaths } from '../../indexedDb/mediaRelocations';
@@ -54,6 +55,10 @@ export async function readNativeMediaLocalResult(canvasId: string, expected: Nat
   if (rows.length === 0) throw new NativeMediaResultMissingError('原同步产物缺失或已变化，原操作保留，不会重新生成');
   if (rows.length !== 1 || rows[0].path !== expected.relativePath || rows[0].bytes !== expected.bytes
     || rows[0].sha256 !== expected.sha256) throw new Error('原同步产物缺失或已变化，原操作保留，不会重新生成');
+  if (expected.storage === 'project-root-image-v1' || 'category' in expected && expected.category === 'image') {
+    await verifyGeneratedImage(joinPath(root, expected.relativePath), options.signal);
+    await options.assertCurrent?.();
+  }
 }
 
 export async function isMissingNativeMediaLocalResult(canvasId: string, expected: NativeMediaLocalResult, options: PublicationOptions = {}): Promise<boolean> {
@@ -241,10 +246,17 @@ async function publishNamedResult(
   const existing = await namedCheckpoint(canvasId, key);
   if (existing) {
     const path = await verified(existing);
-    if (path) return path;
+    if (path) {
+      if (options.namedRootImage) await verifyGeneratedImage(path, options.signal);
+      await check();
+      return path;
+    }
   }
   return withNativeMediaResultStaging(canvasId, async (stage) => {
-    const { relativePath, bytes, sha256 } = await inspectStagedNativeMediaResult(stage, await download(stage));
+    const stagedPath = await download(stage);
+    const { relativePath, bytes, sha256 } = await inspectStagedNativeMediaResult(stage, stagedPath);
+    // 校验失败不能写入不可变候选摘要，否则原任务重新取回正确字节时会被当作文件被替换。
+    if (options.namedRootImage) await verifyGeneratedImage(stagedPath, options.signal);
     await check();
     return withOriginalRootLock(root, async () => {
       await check();

@@ -375,7 +375,7 @@ it('一个原任务失败时仍保存其余全部已确认候选，并单独冻�
   driver.fetch.mockImplementation(async (url: string, init?: RequestInit) => init?.method === 'POST'
     ? Response.json({ data: [{ task_id: 'task-good' }, { task_id: 'task-bad' }] })
     : url.includes('task-bad') ? Response.json({ status: 'failed' }) : Response.json({ status: 'completed', result: { audios: [{ url: ['https://cdn.example/a.wav', 'https://cdn.example/b.wav'] }] } }));
-  await expect(executeNativeGeneralAsyncTask(input)).rejects.toMatchObject({ name: 'NativeMediaTaskDelivered' });
+  await expect(executeNativeGeneralAsyncTask(input)).rejects.toMatchObject({ name: 'NativeMediaTaskDelivered', partial: true, resultCount: 2 });
   const [record] = await listNativeMediaTasks(context.projectId);
   expect(record.localResults).toHaveLength(2); expect(record.completion).toEqual({ taskCount: 2, failedTasks: 1 });
   expect(record.pollContext).toEqual({ taskIds: ['task-good', 'task-bad'] });
