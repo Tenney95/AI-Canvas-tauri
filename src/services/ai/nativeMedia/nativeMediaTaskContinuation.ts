@@ -1,4 +1,5 @@
 /** 正常生成也沿原回执继续查询／交付；中断只保留原操作，不要求用户每次手动恢复。 */
+import { nativeMediaDelivered } from './nativeMediaRecoverySummary';
 import { listNativeMediaTasks, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 
 /** 操作身份留给内部回执，用户无需复制 ID 或进入设置才能显示本机结果。 */
@@ -23,8 +24,5 @@ export async function continueNativeMediaTask(record: NativeMediaTaskRecord, sig
     error.name = 'NativeMediaTaskFailed'; throw error;
   }
   if (current?.status !== 'delivered') throw createNativeMediaPendingError(current ?? record, failure);
-  const error = new Error('媒体已保存并完成显示。');
-  error.name = 'NativeMediaTaskDelivered';
-  const imageOutputCount = current.recovery?.imageOutputCountRange ? current.localResults?.length : undefined;
-  Object.assign(error, { nativeOperationId: record.operationId, imageOutputCount }); throw error;
+  throw nativeMediaDelivered(current);
 }

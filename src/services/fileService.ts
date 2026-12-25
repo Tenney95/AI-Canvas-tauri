@@ -18,6 +18,7 @@ import { downloadGithubBytes, githubMirrorUrl } from './githubDownloadService';
 import { identifyAsset, getRelativeAssetPath } from './fs/assetIndex';
 import { readAssetTextFile } from './fs/assetTextFiles';
 import { canReuseProjectFile, type ProjectFileStaging } from './fs/projectFileStaging';
+import { verifyGeneratedImage } from './fs/generatedImageValidation';
 import { originalDirectory, withManagedOriginal } from './fs/managedOriginal';
 import { walkDirectoryFiles, type AssetScanOptions } from './fs/assetLibrary';
 import { isNativeNamedImagePath, isNativeNamedVideoPath, isNativeProjectMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
@@ -832,7 +833,7 @@ function describeMediaPersistenceFailure(error: unknown): MediaPersistenceFailur
   const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
   if (/视频下载返回空文件/.test(message)) return { kind: 'invalid_media', message: '视频下载返回空文件，可重试下载原任务' };
   if (/下载结果不是有效视频/.test(message)) return { kind: 'invalid_media', message: '下载结果不是有效视频，请检查输出格式或下载服务' };
-  if (/下载结果不是受支持的图片|图片文件头或实际尺寸无效|图片文件头读取失败/.test(message)) {
+  if (/下载结果不是受支持的图片|图片文件头或实际尺寸无效|图片文件头读取失败|图片原件无法解码/.test(message)) {
     return { kind: 'invalid_media', message: '图片原件格式或实际尺寸无效，请检查输出格式或下载服务' };
   }
   if (/下载返回不完整的分段内容/.test(message)) return { kind: 'invalid_media', message: '下载返回了不完整的视频或媒体，可重试下载原任务' };
@@ -929,6 +930,12 @@ export async function persistMediaUrlToProjectData(
   let dimensions: { width: number; height: number } | undefined;
   try {
     saved = await downloadUrlAndSave(url, projectId, fallbackPrefix, baseName, { ...options, throwOnError: true });
+    // 具名候选在预留文件名之前校验。其余入口在把本地文件交给画布或历史之前统一校验。
+    if (saved?.filePath && !options?.nativePublicationKey && /image|panorama|animation/.test(fallbackPrefix)) {
+      await verifyGeneratedImage(saved.filePath, options?.signal);
+      await options?.assertCurrent?.();
+      throwIfMediaReadAborted(options?.signal);
+    }
     if (saved?.filePath && /\.(?:gif|svg)$/i.test(saved.filePath)) {
       dimensions = await readPersistedImageDimensions(saved.filePath, options);
     } else if (saved?.filePath && fallbackPrefix === 'ai-image' && !options?.nativeResultStaging && !options?.namedRootImage) {

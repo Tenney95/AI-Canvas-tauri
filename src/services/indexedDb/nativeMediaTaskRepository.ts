@@ -95,7 +95,9 @@ function isAlternateMediaTarget(type: unknown, category: NativeMediaTaskRecord['
 export function validateNativeMediaTaskRecord(value: NativeMediaTaskRecord): NativeMediaTaskRecord {
   if (value?.syncDownload !== undefined) {
     const pending = value.syncDownload;
-    if (!pending || value.submissionKind !== 'sync' || value.recovery?.kind !== 'general-protocol'
+    const syncImage = value.category === 'image' && value.recovery?.kind === 'builtin-image'
+      && !value.apimartImageBatch && !value.recovery.serverId;
+    if (!pending || value.submissionKind !== 'sync' || (!syncImage && value.recovery?.kind !== 'general-protocol')
       || !['submitted', 'reviewed'].includes(value.status) || value.localResult || value.localResults || value.resultRelativePath
       || Object.keys(pending).some((field) => !['sealed', 'count', 'saved'].includes(field))
       || typeof pending.sealed !== 'string' || pending.sealed.length > 12_000_000 || !/^[A-Za-z0-9+/]{16}\.[A-Za-z0-9+/]+={0,2}$/.test(pending.sealed)

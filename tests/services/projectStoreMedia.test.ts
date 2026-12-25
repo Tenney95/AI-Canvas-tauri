@@ -950,6 +950,21 @@ describe('media submission baseline', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it.each(['receipt', 'canvas', 'busy'] as const)('重新核实提交前的保存基线 %s，不跨画布版本或重试写入', async cause => {
+    let metadataReads = 0;
+    ipc.read.mockImplementation(async (owner: string, query: ProjectReadQuery) => {
+      if (query.op === 'meta' && (++metadataReads === 1 || cause === 'busy')) {
+        version++;
+        if (cause === 'canvas') canvas.revision++;
+      }
+      return structuredClone(read(owner, query));
+    });
+    if (cause === 'receipt') await expect(capture(nonce)).resolves.toMatchObject({ canvasRevision: canvas.revision });
+    else await expect(capture(nonce)).rejects.toThrow('保存的画布身份已变化');
+    expect(metadataReads).toBe(cause === 'receipt' ? 2 : cause === 'busy' ? 3 : 1);
+    expect(ipc.commit).not.toHaveBeenCalled();
+  });
+
   it('AC-3 reads exactly the saved graph dependencies including script images and character sources', async () => {
     await expect(capture(nonce)).resolves.toMatchObject({ canvasRevision: canvas.revision });
     expect([...requested].sort()).toEqual([nonce, 'script', 'direct', 'source', 'board', 'avatar'].sort());

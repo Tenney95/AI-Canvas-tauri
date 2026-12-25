@@ -166,8 +166,10 @@ describe('imageBatchService', () => {
 
   it('reserves separate candidate space for three sequential jobs without overlapping any of the twelve nodes', async () => {
     const { prepareImageBatchNodes } = await import('../../src/services/imageBatchService');
-    const jobs = prepareImageBatchNodes({ nodeId: 'source', count: 3, projectId: 'project-a', slotStride: 4 });
+    const jobs = prepareImageBatchNodes({ nodeId: 'source', count: 3, projectId: 'project-a', slotStride: 4, sequential: true });
     for (const nodeId of jobs.nodeIds) prepareImageBatchNodes({ nodeId, count: 4, projectId: 'project-a', commitHistory: false });
+    expect(new Set(store.nodes.map((node) => node.data.sequentialImageBatchId))).toEqual(new Set([jobs.batchGroupId]));
+    expect(new Set(store.nodes.map((node) => node.data.batchGroupId)).size).toBe(3);
     expect(store.nodes).toHaveLength(12);
     expect(new Set(store.nodes.map((node) => `${node.position.x},${node.position.y}`)).size).toBe(12);
     expect(store.commitToHistory).toHaveBeenCalledOnce();

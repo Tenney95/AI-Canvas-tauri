@@ -36,7 +36,7 @@ const NORMALIZED_MEDIA_FIELDS = [
   'directorCaptureUrls', 'directorCaptureFilePaths', 'directorCaptureRelativePaths', '__nativeUnavailableMediaFields',
 ] as const satisfies readonly (keyof BaseNodeData)[];
 
-/** 其他节点的轮询状态不参与本次成片回填。位置、输入、产物和节点增删仍须核对。 */
+/** 其他节点的轮询状态不参与本次媒体回填。位置、输入、产物和节点增删仍须核对。 */
 function onlyOtherNodeProgressChanged(before: Node<BaseNodeData>[], current: Node<BaseNodeData>[], targetId: string): boolean {
   return before.length === current.length && current.every((node, index) => {
     const previous = before[index];
@@ -236,7 +236,7 @@ export function createNativeMediaActions(
           controller.signal.throwIfAborted();
           const current = get(), node = current.nodes.find((item) => item.id === record.nodeId);
           if (nativeRuntime.get(get) !== runtime || !node || current.nodes !== acceptedNodes
-            && !(adoptVideo && onlyOtherNodeProgressChanged(acceptedNodes, current.nodes, record.nodeId)) || current.edges !== before.edges
+            && !onlyOtherNodeProgressChanged(acceptedNodes, current.nodes, record.nodeId) || current.edges !== before.edges
             || current.groups !== before.groups || (scheme !== 'media-input-v3' && current.dramaAssets !== before.dramaAssets)
             || nativeCanvasMediaInputMaterial(node, current, scheme) !== material
             || !isProjectExpectedContextCurrent(expected, current, { checkCanvasRevision: false })) throw new Error('原画布在媒体交付期间变化，产物已保留');

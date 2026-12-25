@@ -64,6 +64,30 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); clearPersistedFolderCanvasCache(); });
 
+it('清单失败回执与画布身份不符时不能推进保存基线', async () => {
+  const commit = ipc.commit.getMockImplementation()!;
+  ipc.commit.mockImplementationOnce(async (...args) => ({
+    ...await commit(...args), canvasId: 'other', canvasEpoch: meta.epoch, manifestSyncPending: true,
+  }));
+  await expect(saveNativeProjectView(input())).rejects.toThrow('canvas-version-conflict');
+});
+
+it('画布已提交但清单同步失败时保留新版本，老版本重试仍被拒绝', async () => {
+  const commit = ipc.commit.getMockImplementation()!;
+  ipc.commit.mockImplementationOnce(async (...args) => ({ ...await commit(...args), canvasId, canvasEpoch: meta.epoch, manifestSyncPending: true }));
+  const original = input();
+  const saved = await saveNativeProjectView(original);
+  expect(saved).toMatchObject({ manifestSyncPending: true, canvas: { revision: 6 } });
+  await expect(saveNativeProjectView(original)).rejects.toThrow('canvas-version-conflict');
+  const next = doc();
+  next.nodes[0].data.nested.label = '清单失败后继续编辑';
+  const retry = await saveNativeProjectView({ ...input(next), expectedCanvasRevision: saved.canvas.revision });
+  expect(retry.manifestSyncPending).toBeUndefined();
+  expect(retry.canvas.revision).toBe(7);
+  expect(lastPatch().upsertedNodes?.map(n => n.id)).toEqual(['node-0']);
+  expect(ipc.commit).toHaveBeenCalledTimes(2);
+});
+
 function countClonedNodes(value: unknown): number {
   if (!value || typeof value !== 'object') return 0;
   if ('id' in value && typeof value.id === 'string' && value.id.startsWith('node-')) return 1;

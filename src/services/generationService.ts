@@ -10,7 +10,8 @@ import { buildAnimationSpritePrompt, resolveAnimationSheetAspectRatio } from './
 import { animationProcessing, animationResultPatch } from './animationService';
 import { resolveGenerationSelection } from './generationInput';
 import type { AppConfig, BaseNodeData, ImagePostProcess } from '../types';
-import { MAX_IMAGE_BATCH_COUNT, type GenerationRecovery, type MediaTaskReceipt, type TextGenerationResult } from '../types/aiTypes';
+import type { GenerationRecovery, MediaTaskReceipt, TextGenerationResult } from '../types/aiTypes';
+import { imageJobCount, unresolvedImageSiblings } from './ai/imageBatchSafety';
 import { generateText, generateTextResult, generateImage, generateImagesBatch, generateVideo, generateAudio, buildPanoramaPrompt } from './aiService';
 import { isCodexTextRef } from './ai/codexTextModel';
 import { persistAudioGenerationResult } from './ai/generateAudio';
@@ -63,6 +64,8 @@ export interface GenerationResult {
   success: boolean;
   message?: string;
   imageOutputCount?: number;
+  /** 已交付部分结果，批量执行必须暂停依赖而非把这次交付当作完整成功。 */
+  partial?: true;
   recovery?: GenerationRecovery;
 }
 
@@ -201,7 +204,7 @@ export function usesSequentialImageBatch(
 export function resolveSequentialImageBatch(nodeId: string, data: BaseNodeData,
   state: Pick<AppState, 'projectExecutionContext' | 'config' | 'edges'>, provider: string, model: string, workflowId?: string,
 ): { count: number; assistantInputIssue?: string } {
-  const count = Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(Number(data.batchCount) || 1)));
+  const count = imageJobCount(data);
   if (getGenerationNodeType(data.type) !== 'ai-image' || count === 1) return { count: 0 };
   const native = state.projectExecutionContext?.modelGeneration === 1;
   const nativeSplit = native && !workflowId && !['apimart', 'runninghub'].includes(provider);
@@ -274,7 +277,7 @@ async function runSequentialImageBatch(
     const outputsPerJob = resolveImageOutputsPerJob(data.model ?? '', data.provider ?? '', state.config);
     const outputRange = resolveImageParameterCapability(data.model, data.provider, state.config)?.outputCountRange;
     const slotStride = outputRange?.max ?? outputsPerJob;
-    const nodeIds = prepareImageBatchNodes({ nodeId, count, projectId, commitHistory: options?.history !== 'transient',
+    const nodeIds = prepareImageBatchNodes({ nodeId, count, projectId, sequential: true, commitHistory: options?.history !== 'transient',
       ...(slotStride > 1 ? { slotStride } : {}) }).nodeIds;
     releaseChildren = claimMediaSubmission(projectId, nodeIds.filter((id) => id !== nodeId));
     if (!releaseChildren) throw new Error('此媒体节点已有活动调用，未重新提交');
@@ -312,7 +315,9 @@ async function runSequentialImageBatch(
       try {
         result = await executeClaimedGeneration(targetId, rawPrompt, undefined, { ...data, label: target.data.label, batchCount: 1 }, lease, options);
       } finally { imageBatchLeases.delete(lease); }
-      if (!result.success) return result;
+      if (!result.success) return completed
+        ? { ...result, partial: true, imageOutputCount: deliveredImages + (result.imageOutputCount ?? 0) }
+        : result;
       activeOwner.currentNodeId = undefined;
       completed += 1;
       deliveredImages += result.imageOutputCount ?? outputsPerJob;
@@ -563,6 +568,19 @@ async function executeClaimedGeneration(
   let effectivePrompt = resolveProjectGenerationPrompt({
     prompt: rawPrompt, data, settings: projectSettings, customStyles: store.customStyles,
   });
+  if (nodeType === 'ai-image' && !existingImageBatch) {
+    const liveData = store.nodes.find((node) => node.id === nodeId)?.data;
+    if (liveData?.sequentialImageBatchId || liveData?.batchGroupId) {
+      const retained = !nativeCanvas && store.currentProjectId
+        ? new Set(getPendingTasksForProject(store.currentProjectId).filter((task) => !task.terminalFailure).map((task) => task.nodeId))
+        : undefined;
+      if (unresolvedImageSiblings(store.nodes, retained).has(nodeId)) {
+        const message = t('本批次仍有待核对或待取回的任务，请先处理原任务，未重新生成');
+        notify(message, 'error');
+        return { success: false, message };
+      }
+    }
+  }
   const batchPlan = resolveSequentialImageBatch(nodeId, originalData, store, nodeProvider, nodeModel, workflowId);
   if (batchPlan.count) {
     if (onPrepared && batchPlan.assistantInputIssue) return { success: false, message: batchPlan.assistantInputIssue };
@@ -699,7 +717,7 @@ async function executeClaimedGeneration(
         : (data.aspectRatio as string) || '1:1';
       const spriteProcessing = isAnimation ? animationProcessing({ ...data, animationSheet: undefined }) : undefined;
       if (isAnimation) effectivePrompt = buildAnimationSpritePrompt(effectivePrompt, animationAction, animationFrames, aspectRatio, spriteProcessing);
-      const batchCount = cloudWorkflow || isAnimation ? 1 : Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(Number(data.batchCount) || 1)));
+      const batchCount = cloudWorkflow || isAnimation ? 1 : imageJobCount(data);
       const outputsPerJob = workflowId || isAnimation ? 1 : resolveImageOutputsPerJob(nodeModel, nodeProvider, store.config);
       const outpaintReferences = data.outpaintInput?.url ? { image_urls: [data.outpaintInput.url] } : {};
       if (postProcess && (batchCount > 1 || outputsPerJob > 1)) throw new Error(outputsPerJob > 1
@@ -764,8 +782,13 @@ async function executeClaimedGeneration(
           ...imageOutput,
           aspectRatio,
         });
-        if (mediaDelivered && batch.failedCount > 0) return { success: false,
-          message: `已保存 ${batch.results.length} 张图片，另有 ${batch.failedCount} 张未返回，未自动补发` };
+        const minimum = outputRange ? outputRange.min * batchCount : batch.expectedOutputCount ?? outputCount;
+        if (mediaDelivered && (batch.failedCount > 0 || batch.results.length < minimum)) {
+          return { success: false, partial: true, imageOutputCount: batch.results.length,
+            message: t('已保存 {count} 张图片，另有 {missing} 张未返回，未自动补发', {
+              count: batch.results.length, missing: Math.max(batch.failedCount || 0, minimum - batch.results.length),
+            }) };
+        }
         return mediaDelivered ? { success: true, ...(outputRange ? { imageOutputCount: batch.results.length } : {}) } : { success: false, message: taskReceipt
           ? '部分图片仍待保存或取回，原任务已保留' : '部分图片未能保存或生成，请核对已返回结果' };
       }
@@ -1098,6 +1121,15 @@ async function executeClaimedGeneration(
           }
           batchOptions?.onNativeResultCommitted?.(operationId, revision);
         }
+      }
+      if ('partial' in err && err.partial === true) {
+        const count = 'resultCount' in err && typeof err.resultCount === 'number' ? err.resultCount : 0;
+        const missing = 'expectedCount' in err && typeof err.expectedCount === 'number' ? err.expectedCount - count : 0;
+        const message = nodeType === 'ai-image' && missing > 0
+          ? t('已保存 {count} 张图片，另有 {missing} 张未返回，未自动补发', { count, missing })
+          : t('部分成功，已保存 {count} 个结果，未自动补发', { count });
+        notify(message, 'error');
+        return { success: false, partial: true, message, ...(nodeType === 'ai-image' ? { imageOutputCount: count } : {}) };
       }
       if (postProcess === 'character-8-direction-grid' && nodeType === 'ai-image' && executionContext?.kind === 'canvas') {
         const ownsDeliveredImage = (state: AppState) => ownsGeneration(state)

@@ -9,14 +9,23 @@ import { nativeImageBatchSettled } from './nativeImageBatch';
 import { readNativeMediaLocalResult } from './nativeMediaLocalResult';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { localMediaUrlToPath } from '../../../utils/mediaUrl';
-import { readNativeMediaRecoverySummary } from './nativeMediaRecoverySummary';
+import { describeNativeMediaRecovery, readNativeMediaRecoverySummary } from './nativeMediaRecoverySummary';
+import { nativeMediaOutputArtifactId } from './nativeMediaCollectionCanvas';
 
 const deliveries = new Map<string, Promise<boolean>>();
 const autoDeliveryStates = [...ACTIVE_NATIVE_MEDIA_STATES, 'failed'] as const;
 type BoundQuery = (record: NativeMediaTaskRecord, context: CanvasContext, signal: AbortSignal) => Promise<boolean>;
 type OriginalQuery = 'ccc' | 'retained-comfy-video' | 'protocol-auto';
 type ShowPausedProtocol = (record: NativeMediaTaskRecord, context: CanvasContext, saving: boolean, error?: unknown) => void;
-interface DeliveryQueue { repeat: boolean; nodes: Set<string> | null; allowOriginalCccTaskQuery: boolean; queryProtocol?: BoundQuery; promise: Promise<void> }
+interface DeliveryQueue {
+  repeat: boolean;
+  nodes: Set<string> | null;
+  allowOriginalCccTaskQuery: boolean;
+  queryProtocol?: BoundQuery;
+  promise: Promise<void>;
+  readingLocal: boolean;
+  localWaiters: Set<() => void>;
+}
 const queues = new Map<string, DeliveryQueue>();
 export interface NativeMediaAutoDeliveryOptions {
   nodeId?: string;
@@ -256,6 +265,23 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
   deliveries.set(key, work); return work;
 }
 
+/** 只等待释放操作时已排队的本机投递。统计不启动补存、远端查询或生成，也不采用旧节点上的成功图。 */
+export async function readSettledBatchDelivery(context: CanvasContext, nodeId: string, operationId: string) {
+  const queue = queues.get(`${context.projectId}/${context.canvasId}/${context.runtimeEpoch}`);
+  if (queue && (queue.readingLocal || queue.repeat)) {
+    await new Promise<void>((resolve) => queue.localWaiters.add(resolve));
+  }
+  current(context);
+  const record = await readAvailableNativeMediaTask(context.projectId, context.canvasId, operationId);
+  current(context);
+  if (!record || record.operationId !== operationId || !sameCanvas(record, context) || record.nodeId !== nodeId
+    || record.status !== 'delivered' || record.origin?.deliveryMode === 'chat') return;
+  const state = useAppStore.getState();
+  const target = state.nodes.find((node) => node.id === nodeId)?.data;
+  if (target?.status !== 'success' || target.artifactId !== nativeMediaOutputArtifactId(operationId, 0)) return;
+  return { partial: describeNativeMediaRecovery(record).partial, revision: state.getCurrentRevision() };
+}
+
 /** 事件驱动、同画布串行；Store普通更新不会触发扫描，忙节点只等真实释放事件再试。 */
 export function resumeNativeMediaLocalResults(canvasId: string, options: NativeMediaAutoDeliveryOptions = {}): Promise<void> {
   const context = captureLegacyCanvasContext(useAppStore.getState());
@@ -270,7 +296,12 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
     return existing.promise;
   }
   const queue: DeliveryQueue = { repeat: false, nodes: options.nodeId ? new Set([options.nodeId]) : null,
-    allowOriginalCccTaskQuery: options.allowOriginalCccTaskQuery === true, queryProtocol: options.queryProtocol, promise: Promise.resolve() };
+    allowOriginalCccTaskQuery: options.allowOriginalCccTaskQuery === true, queryProtocol: options.queryProtocol,
+    readingLocal: true, localWaiters: new Set(), promise: Promise.resolve() };
+  const finishLocal = () => {
+    for (const resolve of queue.localWaiters) resolve();
+    queue.localWaiters.clear();
+  };
   const controller = new AbortController();
   const unsubscribe = useAppStore.subscribe(() => { if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) controller.abort(); });
   const attemptedProtocols = new Set<string>();
@@ -291,6 +322,7 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
   queue.promise = (async () => {
     do {
       queue.repeat = false;
+      queue.readingLocal = true;
       const nodes = queue.nodes; queue.nodes = new Set();
       current(context, controller.signal);
       const records = await listNativeMediaTasks(context.projectId, { canvasId, statuses: autoDeliveryStates,
@@ -328,6 +360,8 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
         } else if (queue.allowOriginalCccTaskQuery && record.status === 'submitted' && record.remoteTaskId) originalQueries.push(record);
         else await projectStopped(record);
       }
+      queue.readingLocal = false;
+      if (!queue.repeat) finishLocal();
       for (const [ordinal, query] of originalQueries.entries()) {
         current(context, controller.signal);
         if (queue.repeat) {
@@ -348,6 +382,6 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
         await projectStopped(query, queryError);
       }
     } while (queue.repeat && !controller.signal.aborted);
-  })().finally(() => { unsubscribe(); controller.abort(); if (queues.get(key) === queue) queues.delete(key); });
+  })().finally(() => { finishLocal(); unsubscribe(); controller.abort(); if (queues.get(key) === queue) queues.delete(key); });
   queues.set(key, queue); return queue.promise;
 }

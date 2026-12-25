@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+vi.mock('../../src/services/fs/generatedImageValidation', () => ({ verifyGeneratedImage: vi.fn(async () => {}) }));
 import { mediaResolution } from '../../src/components/canvas/mediaResolution';
 import { buildNativeMediaCollectionCanvas } from '../../src/services/ai/nativeMedia/nativeMediaCollectionCanvas';
 import { persistMediaUrlToProjectData } from '../../src/services/fileService';

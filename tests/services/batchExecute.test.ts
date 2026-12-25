@@ -172,6 +172,25 @@ beforeEach(() => {
 });
 
 describe('batchExecuteNodes', () => {
+  it('部分交付修订获承认，暂停依赖节点并继续独立工作流', async () => {
+    const nodes = [createNode('first', 'ai-image', { batchCount: 4, provider: 'apimart' }), createNode('next'), createNode('free')];
+    const ctx = createContext();
+    const canvas = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'first-open',
+      projectId: 'owner', projectEpoch: 1, canvasId: 'default', episodeId: null, canvasEpoch: 1, canvasRevision: 0 } as const;
+    mocks.nativeContext = canvas;
+    mocks.generateImagesBatch.mockImplementation(async ({ nodeId }: { nodeId: string }, _count: number, _signal: unknown, guard: () => Promise<void>) => {
+      await guard();
+      const operationId = 'op-' + nodeId;
+      ctx.updateNodeDataTransient(nodeId, { status: 'success', artifactId: 'native-media-' + operationId });
+      mocks.nativeContext = { ...canvas, canvasRevision: ++mocks.liveState.revision };
+      throw Object.assign(new Error('已交付'), { name: 'NativeMediaTaskDelivered', nativeOperationId: operationId,
+        ...(nodeId === 'first' ? { partial: true, resultCount: 1, expectedCount: 4 } : {}) });
+    });
+    const summary = await batchExecuteNodes(['first', 'next', 'free'], nodes, [{ id: 'link', source: 'first', target: 'next' }], ctx);
+    expect(summary).toEqual({ ok: 1, fail: 0, partial: 1, skipped: 1 });
+    expect(mocks.generateImagesBatch.mock.calls.map(([params]) => params.nodeId).sort()).toEqual(['first', 'free']);
+  });
+
   it.each(['回填', '额外修订', '重开画布'])('新结构批量按原任务回执处理%s后的后继节点', async (change) => {
     const nodes = [createNode('first'), createNode('next')];
     const edges = [{ id: 'link', source: 'first', target: 'next' }];

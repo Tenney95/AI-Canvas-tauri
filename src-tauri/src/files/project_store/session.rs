@@ -204,6 +204,17 @@ fn open_database_with_lock(
     })
 }
 
+fn is_manifest_write_failure(error: &ProjectStoreError) -> bool {
+    matches!(
+        error.code,
+        ProjectStoreErrorCode::IoError
+            | ProjectStoreErrorCode::DiskFull
+            | ProjectStoreErrorCode::ReadOnly
+            | ProjectStoreErrorCode::PermissionDenied
+            | ProjectStoreErrorCode::BusyLocked
+    )
+}
+
 fn spawn_session_worker(
     project_id: String,
     root_path: PathBuf,
@@ -254,11 +265,13 @@ fn spawn_session_worker(
                         let _ = reply.send(result);
                     }
                     Ok(WorkerRequest::Commit { batch, reply }) => {
+                        let canvas_save =
+                            batch.expected_canvas.is_some() && batch.image_move_nonce.is_none();
                         let sync_hint = batch.update_manifest.as_ref().map(|hint| {
                             (hint.name.clone(), hint.kind.clone(), hint.updated_at)
                         });
                         let result = commit_batch(&mut conn, &worker_project_id, batch).and_then(
-                            |receipt| {
+                            |mut receipt| {
                                 dirty_since = Some(Instant::now());
                                 let mut updated_manifest = None;
                                 if let Some((name, kind, updated_at)) = sync_hint {
@@ -269,7 +282,19 @@ fn spawn_session_worker(
                                         updated_at,
                                         manifest.cover.is_some(),
                                     )?;
-                                    write_manifest_atomic(&worker_root, &next_manifest)?;
+                                    if let Err(error) =
+                                        write_manifest_atomic(&worker_root, &next_manifest)
+                                    {
+                                        // 保留 SQLite 已提交的版本；重试清单时仍需按新版执行画布 CAS。
+                                        if canvas_save
+                                            && receipt.canvas_revision.is_some()
+                                            && is_manifest_write_failure(&error)
+                                        {
+                                            receipt.manifest_sync_pending = true;
+                                            return Ok((receipt, None));
+                                        }
+                                        return Err(error);
+                                    }
                                     manifest = next_manifest.clone();
                                     updated_manifest = Some(next_manifest);
                                 }

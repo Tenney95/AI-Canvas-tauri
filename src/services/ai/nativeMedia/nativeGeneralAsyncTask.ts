@@ -1,4 +1,5 @@
 /** 无声明式 profile 的既有通用任务合同；新项目保留原 ID，恢复绝不重发生成。 */
+import { nativeMediaDelivered } from './nativeMediaRecoverySummary';
 import type { MediaKind, NativeMediaLocalOutput } from '../../../types/media';
 import type { CanvasContext } from '../../../types/project';
 import { useAppStore } from '../../../store/useAppStore';
@@ -47,10 +48,10 @@ function contextFor(record?: NativeMediaTaskRecord): CanvasContext {
     || context.episodeId !== record.episodeId || context.projectEpoch !== record.projectEpoch || context.canvasEpoch !== record.canvasEpoch)) throw new Error('请返回原通用媒体任务画布');
   return context;
 }
-function receiptError(record: NativeMediaTaskRecord, delivered = false, cause?: unknown): Error {
-  const error = new Error(delivered ? `原通用媒体已保存并交付（${record.operationId}）` : `原通用媒体操作 ${record.operationId} 已保留，请续查原任务，不要重新生成。`,
+function receiptError(record: NativeMediaTaskRecord, cause?: unknown): Error {
+  const error = new Error(`原通用媒体操作 ${record.operationId} 已保留，请续查原任务，不要重新生成。`,
     cause === undefined ? undefined : { cause });
-  error.name = delivered ? 'NativeMediaTaskDelivered' : 'NativeMediaTaskPending';
+  error.name = 'NativeMediaTaskPending';
   return Object.assign(error, { nativeOperationId: record.operationId,
     localResultAvailable: !!(record.localResults?.length || record.localResult),
     remoteTaskKnown: record.status === 'submitted' && !!record.remoteTaskId });
@@ -138,7 +139,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
     if (taskIds.length) {
       if (input.apiKey && taskIds.some((id) => id.includes(input.apiKey))) throw new Error('提交响应任务身份包含凭据，不能保存或重投');
       record = await recordNativeMediaSubmission(record, record.lease, { taskId: taskIds[0], pollContext: { taskIds } }); acknowledged = true;
-      await resumeNativeGeneralAsyncTask(record.operationId, input.signal);
+      record = await resumeGeneralTaskAndReadOutputs(record.operationId, input.signal);
     } else {
       const urls = nativeGeneralTaskUrls(payload, input.resultField);
       if (!urls.length) { throwIfDefinitiveModelResponseFailure(payload, response.status, undefined, input.apiKey); throw new Error('原通用响应没有任务或完整产物'); }
@@ -148,7 +149,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
       if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) throw receiptError(record);
       await deliver(record, input.signal);
     }
-    throw receiptError(record, true);
+    throw nativeMediaDelivered(record);
   } catch (error) {
     if (error instanceof Error && error.name === 'NativeMediaTaskDelivered') throw error;
     if (!retained && !acknowledged) {
@@ -156,11 +157,11 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
         !sent || getHttpResponseError(error)?.definitiveFailure ? { notStarted: true } : { unknown: true }).catch(() => record);
     }
     const latest = (await listNativeMediaTasks(record.ownerProjectId, { canvasId: record.canvasId, operationId: record.operationId })).find((row) => row.operationId === record.operationId);
-    if (latest?.status === 'delivered') throw receiptError(latest, true);
+    if (latest?.status === 'delivered') throw nativeMediaDelivered(latest);
     // 只有已登记原 ID 后的查询错误可以参与续查判定。原因仅在内存中传递，不拼到提示或回执里。
     if (acknowledged && latest?.category === 'video' && latest.remoteTaskId && latest.remoteTaskId === record.remoteTaskId) {
       if (latest.status === 'failed') throw new PollTaskFailedError('原通用媒体任务已确认失败，回执保留', { cause: error });
-      if (latest.status === 'submitted') throw receiptError(latest, false, error);
+      if (latest.status === 'submitted') throw receiptError(latest, error);
     }
     if (latest?.status === 'failed') throw new Error('原通用媒体任务已确认失败，回执保留', { cause: error });
     throw receiptError(record);
@@ -168,11 +169,18 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
   } finally { preparation.release(); }
 }
 export async function resumeNativeGeneralAsyncTask(operationId: string, signal?: AbortSignal): Promise<void> {
+  await resumeGeneralTaskAndReadOutputs(operationId, signal);
+}
+
+async function resumeGeneralTaskAndReadOutputs(operationId: string, signal?: AbortSignal): Promise<NativeMediaTaskRecord> {
   const context = contextFor();
   let record = (await listNativeMediaTasks(context.projectId, { canvasId: context.canvasId, operationId, signal })).find((row) => row.operationId === operationId);
   if (!record || record.recovery?.kind !== 'general-protocol' || record.recovery.serverId !== NATIVE_GENERAL_ASYNC_KIND) throw new Error('没有此原通用异步操作');
   contextFor(record);
-  if (record.status === 'delivered' || nativeMediaLocalOutputs(record).length) return deliver(record, signal);
+  if (record.status === 'delivered' || nativeMediaLocalOutputs(record).length) {
+    await deliver(record, signal);
+    return record;
+  }
   const field = fieldFor(record.category), selected = originalConnection(record);
   if (record.recovery.digest !== record.protocolDigest || record.protocolDigest !== await digest(selected.model.modelId, field)) throw new Error('原通用任务合同摘要已变化');
   const taskIds = record.pollContext?.taskIds;
@@ -201,6 +209,7 @@ export async function resumeNativeGeneralAsyncTask(operationId: string, signal?:
     if (!candidates.length && failedTasks === taskIds.length) { await failNativeMediaTask(record); throw new Error('原通用任务均已确认失败，完整原ID回执保留'); }
     record = await retainUrls(record, candidates, selected.baseUrl, { signal: controller.signal, assertCurrent: current, completion: { taskCount: taskIds.length, failedTasks } });
     current(); await deliver(record, controller.signal);
+    return record;
   } catch (error) {
     if (error instanceof PollTaskFailedError && taskIds.length === 1) await failNativeMediaTask(record).catch(() => undefined);
     throw error;

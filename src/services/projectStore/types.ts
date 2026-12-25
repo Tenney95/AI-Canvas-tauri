@@ -232,6 +232,7 @@ export interface ProjectMetaSnapshot {
 }
 
 export interface CommitReceipt {
+  manifestSyncPending?: boolean;
   projectId: string;
   changeRevision: number;
   projectEpoch: number;

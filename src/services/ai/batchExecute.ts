@@ -4,6 +4,7 @@ import type { BaseNodeData } from '../../types';
 import { useAppStore, type AppState } from '../../store/useAppStore';
 import { resolveGenerationNodeData } from '../../utils/nodeGeneration';
 import { resolveGenerationSelection } from '../generationInput';
+import { imageJobCount, selectedImageJobCount, unresolvedImageSiblings } from './imageBatchSafety';
 import { runBatchTasks } from './batchUtils';
 import { getPendingTaskCoveredNodeIds, getPendingTasksForProject } from '../pollManager';
 import { registerCanvasImport, isCanvasDerivationFresh, isCanvasDerivationTargetCurrent, completeCanvasDerivation } from '../canvasDerivationGuard';
@@ -134,17 +135,9 @@ function topologicalSort(
   return order;
 }
 
-// ── 主入口 ──
-export async function batchExecuteNodes(
-  nodeIds: string[],
-  nodes: Node<BaseNodeData>[],
-  edges: Edge[],
-  ctx: BatchContext,
-): Promise<{ ok: number; fail: number; skipped: number }> {
-  let initial = useAppStore.getState();
-  if (initial.currentProjectId !== ctx.currentProjectId) return { ok: 0, fail: 0, skipped: nodeIds.length };
+function batchEligibility(nodeIds: string[], nodes: Node<BaseNodeData>[], edges: Edge[], initial: AppState, retained: ReadonlySet<string>) {
   const selectedIds = new Set(nodeIds);
-  let executable = nodes.filter((node) => isExecutableNode(node, selectedIds, initial));
+  const executable = nodes.filter((node) => isExecutableNode(node, selectedIds, initial));
   // 仅沿实际画布连线传播阻塞。工作流编号只限制调度顺序，不能令互不依赖的作业一起停下。
   const downstream = new Map<string, string[]>();
   for (const { source, target } of edges) {
@@ -163,16 +156,46 @@ export async function batchExecuteNodes(
     }
   };
   const nativeContext = initial.projectExecutionContext?.modelGeneration === 1 ? initial.projectExecutionContext : undefined;
-  const pending = !nativeContext && ctx.currentProjectId
-    ? getPendingTasksForProject(ctx.currentProjectId).filter((task) => !task.terminalFailure) : [];
-  if (pending.length) for (const id of getPendingTaskCoveredNodeIds(initial.nodes, pending)) {
+  for (const id of unresolvedImageSiblings(initial.nodes, retained)) {
+    if (selectedIds.has(id)) blockBranch(id);
+  }
+  for (const id of retained) {
     if (selectedIds.has(id)) blockBranch(id);
   }
   for (const node of nodes) {
     if (selectedIds.has(node.id) && (node.data.status === 'loading' || (nativeContext && node.data.mediaTaskState))) blockBranch(node.id);
   }
-  const initialCount = executable.length;
-  executable = executable.filter((node) => !blocked.has(node.id));
+  return { candidates: executable, blocked, blockBranch };
+}
+
+/** 只读预览。显示图片作业单位（一次作业可能返回多张候选），真正提交前仍会核对旧队列、输入和修订。 */
+export function previewBatchImageJobs(nodeIds: string[], state: AppState): number {
+  const { candidates, blocked } = batchEligibility(nodeIds, state.nodes, state.edges, state, new Set());
+  let jobs = 0;
+  for (const node of candidates) {
+    const data = resolveGenerationNodeData(node.data);
+    if (data?.type !== 'ai-image' || blocked.has(node.id)) continue;
+    jobs += resolveGenerationSelection(data, state).cloudWorkflow ? 1 : selectedImageJobCount(data);
+  }
+  return jobs;
+}
+
+// ── 主入口 ──
+export async function batchExecuteNodes(
+  nodeIds: string[],
+  nodes: Node<BaseNodeData>[],
+  edges: Edge[],
+  ctx: BatchContext,
+): Promise<{ ok: number; fail: number; skipped: number; partial?: number }> {
+  let initial = useAppStore.getState();
+  if (initial.currentProjectId !== ctx.currentProjectId) return { ok: 0, fail: 0, skipped: nodeIds.length };
+  const nativeContext = initial.projectExecutionContext?.modelGeneration === 1 ? initial.projectExecutionContext : undefined;
+  const pending = !nativeContext && ctx.currentProjectId
+    ? getPendingTasksForProject(ctx.currentProjectId).filter((task) => !task.terminalFailure) : [];
+  const retained = pending.length ? getPendingTaskCoveredNodeIds(initial.nodes, pending) : new Set<string>();
+  const { candidates, blocked, blockBranch } = batchEligibility(nodeIds, nodes, edges, initial, retained);
+  const initialCount = candidates.length;
+  let executable = candidates.filter((node) => !blocked.has(node.id));
   let preparationSkipped = initialCount - executable.length;
   if (nativeContext) {
     const revision = initial.getCurrentRevision(), originalContext = queueContext(initial);
@@ -279,7 +302,7 @@ export async function batchExecuteNodes(
   );
   const orderedConnected = order.map((id) => queuedById.get(id)!);
 
-  let ok = 0, fail = 0, skipped = preparationSkipped;
+  let ok = 0, fail = 0, partial = 0, skipped = preparationSkipped;
   try {
     const { executeGeneration } = await import('../generationService');
     const runNode = async (queued: Node<BaseNodeData>) => {
@@ -297,13 +320,29 @@ export async function batchExecuteNodes(
         skipped++;
         return;
       }
-      const task = executeGeneration(node.id, undefined, undefined, undefined, undefined,
-        { history: 'transient', silent: true, ...(nativeContext ? { onNativeResultCommitted } : {}) });
+      // 只覆盖这一次的作业数，不能改动源节点配置和恢复指纹。
+      const passData = imageJobCount(node.data) > 1 && selectedImageJobCount(node.data) === 1
+        && resolveGenerationNodeData(node.data)?.type === 'ai-image' ? { ...node.data, batchCount: 1 } : undefined;
+      const task = executeGeneration(node.id, undefined, undefined, passData, undefined,
+        { history: 'transient', silent: true, ...(nativeContext ? { onNativeResultCommitted } : {}) }).then(async (result) => {
+        const operationId = result.recovery?.nativeOperationId;
+        if (nativeContext?.kind !== 'canvas' || !operationId || result.success || result.partial
+          || result.recovery?.state !== 'delivery_pending') return result;
+        const { readSettledBatchDelivery } = await import('./nativeMedia/nativeMediaAutoDelivery');
+        const committed = await readSettledBatchDelivery(nativeContext, node.id, operationId);
+        if (!committed) return result;
+        onNativeResultCommitted(operationId, committed.revision);
+        return committed.partial ? { success: false, partial: true as const } : { success: true };
+      });
       if (nativeContext) active.add(task);
       try {
         const result = await task;
         if (result.success) ok++;
-        else { blockBranch(node.id); fail++; }
+        else {
+          blockBranch(node.id);
+          if (result.partial) partial++;
+          else fail++;
+        }
       } catch { blockBranch(node.id); fail++; } finally { active.delete(task); }
     };
     // 依赖链占一个 worker，其余独立节点共用同一并发上限，不重试付费请求。
@@ -312,8 +351,8 @@ export async function batchExecuteNodes(
       ...isolatedNodes.map((node) => () => runNode(node)),
     ];
     await runBatchTasks(jobs.length, 3, (index) => jobs[index]());
-    return { ok, fail, skipped };
+    return { ok, fail, skipped, ...(partial ? { partial } : {}) };
   } catch {
-    return { ok, fail: toRun.length - ok - (skipped - preparationSkipped), skipped };
+    return { ok, fail: toRun.length - ok - partial - (skipped - preparationSkipped), skipped, ...(partial ? { partial } : {}) };
   } finally { if (guard) completeCanvasDerivation(guard); }
 }

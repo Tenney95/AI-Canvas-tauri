@@ -41,6 +41,26 @@ export function nativeImageBatchResults(record: Pick<NativeMediaTaskRecord, 'api
   validateNativeImageBatch(record.apimartImageBatch);
   return record.apimartImageBatch.tasks.flatMap((task) => task.results ?? []).map((file) => ({ ...file }));
 }
+/** 返回去重后每个已存产物在原批次中的展示位置。失败任务或未发出的拆分项都占一位。
+ * 产物 ID 继续按原始回执的紧凑序号生成，避免改变历史、续存及目录中的文件身份。 */
+export function nativeImageBatchOutputIndexes(batch: NativeApimartImageBatch): number[] {
+  validateNativeImageBatch(batch);
+  const sizes = new Map(batch.tasks.map((task) => [task.taskId, task.results?.length ?? 0]));
+  const slots: number[] = [];
+  let index = 0;
+  for (const { taskIds } of batch.submissions) {
+    if (!taskIds.length) index++;
+    for (const id of taskIds) {
+      const size = sizes.get(id);
+      if (size === undefined) continue;
+      sizes.delete(id);
+      if (!size) index++;
+      for (let i = 0; i < size; i++) slots.push(index++);
+    }
+  }
+  return slots;
+}
+
 export function nativeImageBatchSettled(batch: NativeApimartImageBatch): boolean {
   validateNativeImageBatch(batch);
   return batch.tasks.length > 0 && batch.tasks.every((task) => task.state !== 'submitted')

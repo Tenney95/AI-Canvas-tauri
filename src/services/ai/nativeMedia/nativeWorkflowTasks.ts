@@ -1,4 +1,5 @@
 /** 新项目工作流始终续取原任务；适配器提供真实提交，回执、查询与完整产物交付由此统一。 */
+import { nativeMediaDelivered } from './nativeMediaRecoverySummary';
 import { useAppStore, type AppState } from '../../../store/useAppStore';
 import { isCharacterImageTaskContext } from '../../characterImageTaskContext';
 import type { MediaKind, NativeMediaLocalOutput, NativeMediaSubmissionPreparation } from '../../../types/media';
@@ -40,10 +41,6 @@ function pending(record: NativeMediaTaskRecord, queryError?: unknown): Error {
   error.name = 'NativeMediaTaskPending';
   return Object.assign(error, { nativeOperationId: operationId, localResultAvailable: !!localResults?.length,
     remoteTaskKnown: status === 'submitted' && !!remoteTaskId });
-}
-function delivered(operationId: string): never {
-  const error = new Error('原工作流全部已确认产物已保存并交付'); error.name = 'NativeMediaTaskDelivered';
-  Object.assign(error, { nativeOperationId: operationId }); throw error;
 }
 function releaseTerminalComfyMemory(baseUrl: string): void {
   const policy = useAppStore.getState().config.comfyMemoryPolicy;
@@ -242,7 +239,7 @@ export async function submitNativeWorkflowTask(input: {
       preparation?.release(); preparation = undefined;
     }
   }
-  if (record.status === 'delivered') return delivered(record.operationId);
+  if (record.status === 'delivered') throw nativeMediaDelivered(record);
   if (record.status === 'reviewed' || record.lease !== submissionLease) throw pending(record);
   if (record.status !== 'submitted' || !input.synchronous) {
     ({ record, receipt } = await sealNativeWorkflowSubmissions(record, context));
@@ -252,7 +249,7 @@ export async function submitNativeWorkflowTask(input: {
     try { await resumeNativeWorkflowTask(record.operationId, input.signal); }
     catch (error) { firstError = error; }
     record = await currentRecord(record.ownerProjectId, record.operationId);
-    if (record.status === 'delivered') return delivered(record.operationId);
+    if (record.status === 'delivered') throw nativeMediaDelivered(record);
     if (record.status === 'failed') throw firstError ?? new Error('原工作流任务均已失败');
   }
   throw pending(record, firstError);

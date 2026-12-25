@@ -351,6 +351,7 @@ export function prepareDuplicateNodeData(
   includeContent: boolean,
 ): BaseNodeData {
   const duplicate = clearGroupLayoutData(structuredClone(data));
+  delete duplicate.sequentialImageBatchId;
   // A copied layer is an ordinary standalone image, not another ordinal in the original stack.
   if (duplicate.imageLayer) {
     delete duplicate.imageLayer;

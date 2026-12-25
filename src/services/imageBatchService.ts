@@ -55,6 +55,7 @@ interface PrepareImageBatchParams {
   batchGroupId?: string;
   /** 串行作业预留每次返回的候选槽位宽度，内层候选仍使用紧凑布局。 */
   slotStride?: number;
+  sequential?: boolean;
 }
 
 export interface PreparedImageBatchNodes {
@@ -112,6 +113,7 @@ function prepareOutputNodes({
   existingNodeIds,
   batchGroupId: requestedGroupId,
   slotStride = 1,
+  sequential = false,
 }: PrepareImageBatchParams, limit: number): PreparedImageBatchNodes {
   const store = useAppStore.getState();
   const sourceNode = store.nodes.find((node) => node.id === nodeId) as Node<BaseNodeData> | undefined;
@@ -120,6 +122,7 @@ function prepareOutputNodes({
 
   const requestedCount = Math.min(limit, Math.max(1, Math.floor(count)));
   const batchGroupId = requestedGroupId || (existingNodeIds && sourceNode.data.batchGroupId) || `image-batch-${generateId()}`;
+  const outerBatch = sequential ? { sequentialImageBatchId: batchGroupId } : {};
   const liveIds = new Set(store.nodes.map((node) => node.id));
   const nodeIds = Array.from({ length: requestedCount }, (_, index) => index === 0 ? nodeId
     : existingNodeIds?.[index] && liveIds.has(existingNodeIds[index]) ? existingNodeIds[index] : '');
@@ -146,6 +149,7 @@ function prepareOutputNodes({
         type: 'ai-image',
         batchCount: 1,
         batchGroupId,
+        ...outerBatch,
         status: 'loading',
         error: undefined,
       },
@@ -155,6 +159,7 @@ function prepareOutputNodes({
   if (commitHistory) store.commitToHistory();
   store.updateNodeDataTransient(nodeId, {
     batchGroupId,
+    ...outerBatch,
     ...(!existingNodeIds ? { status: 'loading' } : {}),
     error: undefined,
   });

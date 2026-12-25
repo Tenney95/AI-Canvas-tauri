@@ -1,4 +1,5 @@
 /** 核对普通生成文件的摘要发布、旧路径读取及暂存清理。 */
+vi.mock('../../../src/services/fs/generatedImageValidation', () => ({ verifyGeneratedImage: vi.fn(async () => {}) }));
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';

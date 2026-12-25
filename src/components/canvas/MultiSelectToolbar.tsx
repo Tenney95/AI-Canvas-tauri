@@ -12,6 +12,7 @@ import type { BaseNodeData } from '../../types';
 import AnimatedButton from '../shared/AnimatedButton';
 import {
   batchExecuteNodes,
+  previewBatchImageJobs,
   hasBatchExecutableNodes,
   type BatchContext,
 } from '../../services/ai/batchExecute';
@@ -89,6 +90,8 @@ function MultiSelectToolbar() {
   const copySelectedNodes = useAppStore((s) => s.copySelectedNodes);
   const { flowToScreenPosition, getZoom } = useReactFlow();
   const [batchRunning, setBatchRunning] = useState(false);
+  const imageJobs = useAppStore((s) => s.selectedNodeIds.length >= 2
+    ? previewBatchImageJobs(s.selectedNodeIds, s) : 0);
   const [distributionMode, setDistributionMode] = useState<DistributionMode | null>(null);
   const activeNodeAnimationsRef = useRef(new Set<Animation>());
 
@@ -278,15 +281,16 @@ function MultiSelectToolbar() {
       commitToHistory,
       currentProjectId,
     };
-    const { ok, fail, skipped } = await batchExecuteNodes(currentIds, currentNodes, currentEdges, ctx);
+    const { ok, fail, skipped, partial = 0 } = await batchExecuteNodes(currentIds, currentNodes, currentEdges, ctx);
 
     setBatchRunning(false);
     if (useAppStore.getState().currentProjectId !== currentProjectId) return;
     const parts: string[] = [];
     if (ok > 0) parts.push(t('{count} 个成功', { count: ok }));
+    if (partial > 0) parts.push(t('{count} 个部分成功', { count: partial }));
     if (fail > 0) parts.push(t('{count} 个失败', { count: fail }));
-    if (skipped > 0) parts.push(`已跳过 ${skipped} 个（输入或画布已变化）`);
-    toast(t('批量生成完成：{result}', { result: parts.join('，') }), fail > 0 ? 'error' : undefined);
+    if (skipped > 0) parts.push(t('已跳过 {count} 个，请核对原任务、上游结果和输入', { count: skipped }));
+    toast(t('批量生成完成：{result}', { result: parts.join('，') }), fail + partial > 0 ? 'error' : undefined);
   }, [t]);
 
   const handleGroupNodes = useCallback(() => {
@@ -337,9 +341,11 @@ function MultiSelectToolbar() {
         data-tooltip={t('批量生成')}
         disabled={batchRunning}
         onClick={executeBatch}
-        className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:text-green-300 hover:bg-green-500/15 disabled:opacity-30 disabled:cursor-not-allowed"
+        aria-label={imageJobs ? t('批量生成，预计 {count} 次图片作业，已生成的批量图片每个节点执行一次', { count: imageJobs }) : t('批量生成')}
+        className="min-w-7 h-7 rounded-lg px-1 flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors hover:text-green-300 hover:bg-green-500/15 disabled:opacity-30 disabled:cursor-not-allowed"
       >
         <Icon icon="material-symbols:play-arrow-rounded" width={20} height={20} />
+        {imageJobs > 0 && <span className="text-xs">{t('预计 {count} 次图片作业', { count: imageJobs })}</span>}
       </AnimatedButton>
 
       {canReverse && (

@@ -323,6 +323,8 @@ async function saveNativeCurrentProject(get: ProjectSliceGet, state: AppState, r
     runtime.savedView = { nodes: state.nodes, edges: state.edges, groups: state.groups };
     if (imageMove || projection) runtime.mediaGeneration = (runtime.mediaGeneration ?? 0) + 1;
     projection?.commit();
+    // 已提交的工程库快照是下一次保存的基线。保留手动重试入口，不用旧版本重播编辑。
+    if (saved.manifestSyncPending) throw new Error(t('画布已写入工程库，项目清单尚未同步，请检查目录写入权限和磁盘空间后重试保存'));
     return record.id;
   } finally { release(); }
 }

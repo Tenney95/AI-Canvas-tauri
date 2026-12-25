@@ -34,6 +34,7 @@ vi.mock('@tauri-apps/api/core', async (original) => ({ ...await original<typeof 
     if (command === 'read_native_project_media') return nativeDisplayIo.readContent(input);
     throw new Error(`unexpected native fixture command: ${command}`);
   } }));
+vi.mock('../../src/services/fs/generatedImageValidation', () => ({ verifyGeneratedImage: vi.fn(async () => {}) }));
 vi.mock('../../src/services/fs/core', async (original) => ({ ...await original<typeof import('../../src/services/fs/core')>(),
   getProjectDataDir: vi.fn(async () => '/fixture/native'), getAssetUrlFromPath: nativeDisplayIo.assetUrl }));
 
@@ -628,6 +629,33 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     const saved = (await readNativeProjectCapture(projectId))!.aggregate.canvases.find((canvas) => canvas.id === canvasA)!;
     for (const [ordinal, file] of files.entries()) expect((saved.nodes[ordinal] as Node<BaseNodeData>).data).toMatchObject({ relativePath: file.relativePath, output: file.relativePath });
     expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ status: 'delivered', localResults: files });
+  });
+
+  it.each(['progress', 'prompt', 'replace', 'move'] as const)('图片交付只容许其他节点的进度变化 %s', async change => {
+    const { store, context, receipt } = await fixture('ai-image');
+    const sha256 = 'd'.repeat(64);
+    const file = { category: 'image' as const, relativePath: `media/${sha256}.png`, sha256, bytes: 10 };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    const other = { ...sourceNode(), id: 'neighbor' };
+    store.setState(({ nodes }) => ({ nodes: [...nodes, other] }));
+    const paused = pauseBeforeDatabaseCommit();
+    const delivery = store.getState().commitNativeMediaResult(retained, file.relativePath, context);
+    await Promise.race([paused.entered.promise, delivery.then(() => { throw new Error('expected pending delivery'); })]);
+    store.setState(({ nodes }) => ({ nodes: nodes.map(node => {
+      if (node.id !== other.id) return node;
+      if (change === 'move') return { ...node, position: { x: 456, y: 321 } };
+      return { ...node, data: { ...node.data, ...(change === 'progress' ? { mediaTaskStage: 'saving' as const }
+        : change === 'replace' ? { imageUrl: 'other.png' } : { prompt: '另一个节点的新输入' }) } };
+    }) }));
+    paused.gate.resolve(undefined);
+    if (change === 'progress') {
+      await delivery;
+      expect(store.getState().nodes).toMatchObject([{ data: { status: 'success' } }, { data: { mediaTaskStage: 'saving' } }]);
+      expect((await listNativeMediaTasks(projectId))[0].status).toBe('delivered');
+    } else {
+      await expect(delivery).rejects.toThrow();
+      expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ status: 'submitted', localResults: [file] });
+    }
   });
 
   it('图片提交后和回填期间查看素材库，原图片仍会回到原节点', async () => {

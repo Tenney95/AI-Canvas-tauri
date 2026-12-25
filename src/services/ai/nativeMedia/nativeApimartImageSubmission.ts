@@ -1,4 +1,5 @@
 /** APIMart图片每个POST先写前意图；完成后只续查原任务集合。 */
+import { nativeMediaDelivered } from './nativeMediaRecoverySummary';
 import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { prepareNativeMediaTask, assertNativeMediaPrepared, listNativeMediaTasks } from '../../indexedDb/nativeMediaTaskRepository';
 import { beginNativeImageBatchSubmission, retainNativeImageBatchSubmission, sealNativeImageBatchSubmissions } from '../../indexedDb/nativeImageBatchRepository';
@@ -84,10 +85,7 @@ export async function submitNativeApimartImageBatch(input: { baseUrl: string; mo
     let settled: NativeMediaTaskRecord | undefined;
     try { settled = (await listNativeMediaTasks(record.ownerProjectId, { canvasId: record.canvasId, operationId: record.operationId })).find((row) => row.operationId === record.operationId); }
     catch (error) { recoveryError ??= error; }
-    if (settled?.status === 'delivered') {
-      const delivered = new Error(`原图片候选已完整保存并交付（${record.operationId}）`);
-      delivered.name = 'NativeMediaTaskDelivered'; Object.assign(delivered, { nativeOperationId: record.operationId }); throw delivered;
-    }
+    if (settled?.status === 'delivered') throw nativeMediaDelivered(settled);
     if (settled?.status === 'failed') throw recoveryError ?? new Error('原图片任务均已确认失败，原回执保留');
     firstError = recoveryError ?? firstError;
   }

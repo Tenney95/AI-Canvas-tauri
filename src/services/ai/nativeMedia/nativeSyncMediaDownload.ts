@@ -33,9 +33,12 @@ function binding(record: NativeMediaTaskRecord) {
 
 /** 内联字节及含厂商 Key 的结果只走原立即落盘流程。凭据库暂时不可用也不丢弃本轮响应。 */
 export async function prepareNativeSyncDownload(record: NativeMediaTaskRecord, rawUrls: string[], access: MediaDownloadAccess,
-  excludedSecret?: string, options?: NativeProjectOptions): Promise<NativeMediaTaskRecord> {
-  const urls = sanitizeMediaResultUrls(rawUrls, excludedSecret, 128);
-  if (!urls || excludedSecret && JSON.stringify(access).includes(excludedSecret)) return record;
+  excludedSecret?: string | readonly string[], options?: NativeProjectOptions): Promise<NativeMediaTaskRecord> {
+  const secrets = typeof excludedSecret === 'string' ? [excludedSecret] : excludedSecret ?? [];
+  const urls = sanitizeMediaResultUrls(rawUrls, undefined, 128);
+  if (!urls || !sanitizeMediaDownloadAccess(access) || access.providerConfigId !== record.providerConfigId
+    || access.origin !== new URL(record.providerBase).origin
+    || secrets.some((key) => key && (!sanitizeMediaResultUrls(urls, key, 128) || JSON.stringify(access).includes(key)))) return record;
   const bytes = new TextEncoder().encode(JSON.stringify({ urls, access }));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   let ciphertext: ArrayBuffer;

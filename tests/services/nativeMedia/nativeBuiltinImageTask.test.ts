@@ -20,6 +20,12 @@ const io = vi.hoisted(() => ({ context: null as unknown as CanvasContext, state:
   listeners: new Set<() => void>(), query: vi.fn(), invoke: vi.fn(), dispatcher: vi.fn(), fetch: vi.fn(), persist: vi.fn(), files: new Map<string, string>(),
   polling: new AbortController(), cleanupPolling: vi.fn(), legacySave: vi.fn(), legacyRemove: vi.fn(), assertInput: vi.fn(), readLocal: vi.fn(), captureLocal: vi.fn(),
   canvasRevision: 1, originalInputUnavailable: false, projectDirectory: '', preparationReleased: vi.fn(), updateTransient: vi.fn() }));
+const secrets = vi.hoisted(() => new Map<string, string>());
+vi.mock('../../../src/services/providerSecretService', async (original) => ({
+  ...await original<typeof import('../../../src/services/providerSecretService')>(),
+  readAppSecret: async (key: string) => secrets.get(key) ?? null,
+  writeAppSecret: async (key: string, value: string) => { secrets.set(key, value); return true; },
+}));
 vi.mock('../../../src/services/fs/core', async (original) => ({ ...await original<typeof import('../../../src/services/fs/core')>(),
   getNativeProjectOwner: () => io.context.projectId, getProjectDataDir: async () => io.projectDirectory }));
 vi.mock('../../../src/store/useAppStore', () => ({ useAppStore: { getState: () => io.state,
@@ -59,10 +65,11 @@ import { PollTaskFailedError } from '../../../src/services/pollTask';
 import { generateImageStandardBatch } from '../../../src/services/ai/providers/standardImage';
 import { runConfiguredModelProtocol } from '../../../src/services/ai/modelProtocolRuntime';
 import { KLING_BASE_URL, KLING_IMAGE_MODEL_MANIFEST } from '../../../src/services/ai/providerCatalogService';
-import { resumeNativeMediaLocalResults } from '../../../src/services/ai/nativeMedia/nativeMediaAutoDelivery';
+import { readSettledBatchDelivery, resumeNativeMediaLocalResults } from '../../../src/services/ai/nativeMedia/nativeMediaAutoDelivery';
 import { createNativeNodeTrashGuard } from '../../../src/services/fs/nativeNodeTrash';
 
 beforeEach(async () => {
+  secrets.clear();
   vi.stubGlobal('indexedDB', new IDBFactory()); vi.stubGlobal('IDBKeyRange', IDBKeyRange); vi.stubGlobal('crypto', webcrypto);
   io.listeners.clear(); io.files.clear(); io.query.mockReset(); io.invoke.mockReset(); io.dispatcher.mockReset(); io.fetch.mockReset();
   io.assertInput.mockReset().mockResolvedValue(undefined); io.readLocal.mockReset().mockResolvedValue(undefined);
@@ -617,6 +624,52 @@ it('单POST实际返回全部候选后才报完成，不按请求数量截断、
   const record = (await listNativeMediaTasks(io.context.projectId))[0];
   expect(record.status).toBe('delivered'); expect(record.localResults).toHaveLength(2); expect(record.remoteTaskId).toBeUndefined();
   expect((await readNativeProjectCapture(io.context.projectId))!.aggregate.canvases[0].nodes).toHaveLength(2);
+});
+
+it('同步标准图只密封原链接，保存失败重启后仅重取未完成的候选', async () => {
+  const urls = ['https://fixture.example/first-private', 'https://fixture.example/second-private'];
+  const persist = io.persist.getMockImplementation()!;
+  io.persist.mockImplementationOnce(persist).mockRejectedValueOnce(new Error('候选无法解码'));
+  let posts = 0;
+  await expect(runNativeBuiltinImageTask({
+    nodeId: 'source', mode: 'standard', modelId: 'image-model', connectionId: 'fixture', baseUrl: 'https://fixture.example',
+    requestMaterial: ['frozen-input'], beforeSubmit: async () => {}, secrets: ['fixture-test-only'],
+    mediaDownloadAccess: { providerConfigId: 'fixture', origin: 'https://fixture.example' },
+    execute: async (beforePost) => { await beforePost(); posts++; return { urls }; },
+  })).rejects.toMatchObject({ name: 'NativeMediaTaskPending', remoteTaskKnown: true });
+  const [pending] = await listNativeMediaTasks(io.context.projectId);
+  expect(pending.status).toBe('submitted');
+  expect(pending.syncDownload?.count).toBe(2);
+  expect(pending.syncDownload?.saved).toHaveLength(1);
+  expect(JSON.stringify(pending)).not.toMatch(/first-private|second-private|fixture-test-only/);
+  io.context = { ...io.context, runtimeEpoch: 'after-restart' };
+  io.state.projectExecutionContext = io.context;
+  await resumeNativeBuiltinImageTask(pending.operationId);
+  const records = await listNativeMediaTasks(io.context.projectId);
+  expect(records).toHaveLength(1);
+  expect(records[0]).toMatchObject({ operationId: pending.operationId, status: 'delivered' });
+  expect(records[0].localResults).toHaveLength(2);
+  expect(records[0].syncDownload).toBeUndefined();
+  expect(io.persist.mock.calls.map(([url]) => url)).toEqual([...urls, urls[1]]);
+  expect(posts).toBe(1);
+  expect(io.query).not.toHaveBeenCalled();
+});
+
+it('批量统计只采信当前节点已投递的同一操作，不能借用先前成功图或另一次操作', async () => {
+  await expect(standard(async (beforePost) => { await beforePost(); return { urls: ['https://fixture.example/a'] }; }))
+    .rejects.toMatchObject({ name: 'NativeMediaTaskDelivered' });
+  const [{ operationId }] = await listNativeMediaTasks(io.context.projectId);
+  Object.assign(io.state, { getCurrentRevision: () => 7 });
+  const read = (nodeId = 'source') => readSettledBatchDelivery(io.context, nodeId, operationId);
+  io.updateTransient('source', { status: 'success', artifactId: 'native-media-previous' });
+  expect(await read()).toBeUndefined();
+  io.updateTransient('source', { status: 'loading', artifactId: `native-media-${operationId}` });
+  expect(await read()).toBeUndefined();
+  io.updateTransient('source', { status: 'success' });
+  expect(await read('different-target')).toBeUndefined();
+  expect(await read()).toEqual({ partial: false, revision: 7 });
+  expect(io.persist).toHaveBeenCalledOnce();
+  expect(io.query).not.toHaveBeenCalled();
 });
 
 it('付费返回后切集只保留原本机集合，重开原集不需要API Key或再次POST', async () => {

@@ -1601,7 +1601,7 @@ export async function saveNativeProjectView(input: {
     patch: Partial<Pick<EpisodeContent, 'outline' | 'script' | 'scriptFile' | 'creative' | 'assetRoster'>> };
   now?: number;
 }, options: NativeProjectOptions & { imageMove?: NativeImageMovePermit; allowReconnect?: boolean } = {}): Promise<{ canvas: CanvasDocument; content: ProjectContent | null;
-  episodeContent: EpisodeContent | null; changeRevision: number }> {
+  episodeContent: EpisodeContent | null; changeRevision: number; manifestSyncPending?: boolean }> {
   // 已登记目录由 saveFolderProjectView 在第一次 await 前同步捕获行级快照。
   // 注册表尚未就绪和旧库路径仍先完整隔离输入，避免跨等待读取外部可变对象。
   const useFolder = shouldUseFolderStore(options);

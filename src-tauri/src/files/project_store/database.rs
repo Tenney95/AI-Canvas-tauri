@@ -53,6 +53,9 @@ pub struct CommitReceipt {
     pub canvas_epoch: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canvas_revision: Option<i64>,
+    /// SQLite 已提交，只有根目录的轻量清单尚未同步。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manifest_sync_pending: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -3616,6 +3619,7 @@ fn commit_checked_batch(
         canvas_id: receipt_canvas_id,
         canvas_epoch: receipt_canvas_epoch,
         canvas_revision: receipt_canvas_revision,
+        manifest_sync_pending: false,
     })
 }
 
