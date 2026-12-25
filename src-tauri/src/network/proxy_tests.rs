@@ -800,3 +800,15 @@ async fn registered_cancellation_is_checked_before_polling_the_network_request()
     drop(registration);
     assert!(lock_proxy_fetch_cancellations(&cancellations).active.is_empty());
 }
+
+#[test]
+fn model3d_task_requests_are_bounded_and_exact() {
+    for action in ["submit", "query"] {
+        let url = format!("https://tokenhub.tencentmaas.com/v1/api/3d/{action}");
+        let request = test_request(url.clone(), "POST");
+        assert!(is_model3d_task_request(&request));
+        assert_eq!(proxy_response_limit(&request).0, 128 * 1024);
+        assert!(!is_model3d_task_request(&test_request(url.clone(), "GET")));
+        assert!(!is_model3d_task_request(&test_request(format!("{url}?other=1"), "POST")));
+    }
+}

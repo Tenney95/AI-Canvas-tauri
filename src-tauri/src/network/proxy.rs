@@ -494,8 +494,17 @@ fn is_ccc_metaso_video_task_request(req: &ProxyFetchRequest) -> bool {
     }
 }
 
+// Canonical model commands use the same bounded, no-redirect, no-retry client as video jobs.
+fn is_model3d_task_request(req: &ProxyFetchRequest) -> bool {
+    req.method == "POST" && matches!(req.url.as_str(),
+        "https://tokenhub.tencentmaas.com/v1/api/3d/submit" |
+        "https://tokenhub.tencentmaas.com/v1/api/3d/query")
+}
+
 fn proxy_response_limit(req: &ProxyFetchRequest) -> (usize, &'static str) {
-    if is_sand_task_request(req) {
+    if is_model3d_task_request(req) {
+        (VIDEO_TASK_RESPONSE_MAX_BYTES, "三维模型任务响应")
+    } else if is_sand_task_request(req) {
         (VIDEO_TASK_RESPONSE_MAX_BYTES, "Sand AI 任务响应")
     } else if is_ccc_metaso_video_task_request(req) {
         (VIDEO_TASK_RESPONSE_MAX_BYTES, "CCC 视频任务响应")
@@ -574,7 +583,7 @@ async fn send_proxy_request(
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("无效的 HTTP 方法: {e}"))?;
     // Key 可以放进任意合法请求头，只有明确无调用方请求头的下载才允许跨来源。
-    let client = if is_sand_task_request(&req) || is_magi_gateway_task_request(&req) || is_ccc_metaso_video_task_request(&req) {
+    let client = if is_model3d_task_request(&req) || is_sand_task_request(&req) || is_magi_gateway_task_request(&req) || is_ccc_metaso_video_task_request(&req) {
         &state.video_task_client
     } else if is_public_proxy_download(&req) {
         &state.download_client

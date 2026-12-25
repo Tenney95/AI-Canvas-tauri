@@ -16,6 +16,8 @@ use tauri::{AppHandle, Emitter, Webview};
 
 use crate::path_policy::{authorize_path, ensure_trusted_caller, is_link_or_reparse, PathAccess};
 
+#[path = "transfer/glb.rs"]
+mod glb;
 #[path = "transfer/publication.rs"]
 pub(crate) mod publication;
 #[path = "transfer/move_guard.rs"]
@@ -1105,6 +1107,10 @@ pub async fn download_file_streamed(
     let task_id_for_worker = task_id.clone();
     let result = crate::io_queue::TRANSFER.schedule(Some(&task_id), "文件下载任务执行失败", move || {
         let destination = authorize_path(&app, &destination_path, PathAccess::Write)?;
+        if expected_media_kind.as_deref() == Some("glb") {
+            if download_access.is_some() { return Err("三维模型下载不接受连接凭据".into()); }
+            return glb::download(&app, &task_id_for_worker, &url, &destination);
+        }
         if expected_media_kind.as_deref().is_some_and(|kind| !matches!(kind, "video" | "image")) {
             return Err("不支持的下载媒体校验类型".into());
         }

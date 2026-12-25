@@ -8,6 +8,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { APIMART_BASE_URL, CCCAPI_BASE_URL } from '../constants/api';
+import { MODEL_LIMITS } from '../types/cinemaLibrary';
 import { isLocalMediaUrl, isRemoteMediaUrl, localMediaUrlToPath } from '../utils/mediaUrl';
 import { isNativeProjectBindingFile } from '../utils/nativeProjectBindingFile';
 import { shouldLoadNativeComfyImage } from './comfyWorkflow/comfyImageSource';
@@ -253,6 +254,35 @@ export async function copyAssetFileToFolder(sourcePath: string, destinationDirec
   // 旧运行时只接受目录字符串，必须在写盘前拒绝它无法识别的移动计划。
   const destination = movePlan ? { directory: destinationDirectory, plan: movePlan } : destinationDirectory;
   return runNativeFileTransfer<AssetFileCopyResult>('copy_asset_file_to_folder', { sourcePath, destinationDirectory: destination }, options);
+}
+
+/**
+ * Stage exactly one unsigned-by-us GLB in the current project. Rust checks every HTTPS hop,
+ * file type and length. Never send the connection key or retain the signed link.
+ */
+export async function downloadModelGlb(projectId: string, url: string, options: Pick<FileTransferOptions,
+  'signal' | 'assertCurrent' | 'onProgress'>): Promise<Uint8Array> {
+  if (!isTauriEnv() || !url.startsWith('https://')) throw new Error('三维模型下载地址不可用');
+  await options.assertCurrent?.();
+  const root = await ensureProjectDataDir(projectId, { throwOnError: true });
+  if (!root) throw new Error('无法定位三维模型目录');
+  const relativePath = 'pending-model-' + crypto.randomUUID() + '.glb';
+  const destinationPath = joinPath(root, relativePath);
+  const { readBoundedProjectFile } = await import('./fs/projectFiles');
+  await options.assertCurrent?.();
+  const result = await runNativeFileTransfer('download_file_streamed', { url, destinationPath, expectedMediaKind: 'glb' },
+    { signal: options.signal, onProgress: options.onProgress });
+  try {
+    await options.assertCurrent?.();
+    options.signal?.throwIfAborted();
+    if (result.contentType !== 'model/gltf-binary') throw new Error('三维模型下载校验失败');
+    const data = await readBoundedProjectFile({ projectId, relativePath, maxBytes: MODEL_LIMITS.glb });
+    if (data.length !== result.totalBytes) throw new Error('三维模型下载长度不符');
+    return data;
+  } finally {
+    // Only this successful transfer owns this random path. Failed transfers clean up in Rust.
+    await remove(destinationPath).catch(() => undefined);
+  }
 }
 
 /** 资产包暂存使用已有原生下载边界；调用方只提供本轮专属目录中的目标文件。 */

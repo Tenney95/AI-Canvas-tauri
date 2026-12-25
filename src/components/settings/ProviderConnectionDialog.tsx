@@ -261,6 +261,8 @@ export default function ProviderConnectionDialog({
   const webSearchDefinitions = getWebSearchProviderDefinitions();
   const isWebSearchProvider = definition?.kind === 'web-search';
   const isWorkflowApi = definition?.kind === 'workflow-api';
+  const isModel3D = definition?.kind === 'model3d';
+  const usesModelPicker = !isWebSearchProvider && !isWorkflowApi && !isModel3D;
   const hasWebSearchConnection = webSearchDefinitions.some((item) =>
     Boolean(providerConfigs[item.id]?.apiKey?.trim()),
   );
@@ -872,7 +874,7 @@ export default function ProviderConnectionDialog({
       || navigationPendingRef.current
       || protocolDraftInvalidRef.current
       || missingCredentials
-      || (!isWebSearchProvider && !isWorkflowApi && !workflowOnlyConnection && selectedModels.length === 0)
+      || (usesModelPicker && !workflowOnlyConnection && selectedModels.length === 0)
       || !protocolValid
     ) return;
     try {
@@ -893,7 +895,7 @@ export default function ProviderConnectionDialog({
     const nextConnectionId = isWebSearchProvider
       ? definition.id
       : connectionId || (definition.id === 'custom-openai' ? testSessionScope : createConnectionId(definition.id));
-    const modelConfig = isWebSearchProvider || isWorkflowApi
+    const modelConfig = !usesModelPicker
       ? {}
       : {
           selectedModels: selectedModels.map(({ catalogTextLimits, ...model }) => ({
@@ -1100,7 +1102,8 @@ export default function ProviderConnectionDialog({
             )}
 
             {isWorkflowApi && <ProviderWorkflowSection drafts={workflowDrafts} onChange={setWorkflowDrafts} onValidityChange={setWorkflowValid} />}
-            {!isWebSearchProvider && !isWorkflowApi && (
+            {isModel3D && <p className="ui-hint p-3">{t('仅保存连接，在 3D 模型节点选择操作并确认计费。')}</p>}
+            {usesModelPicker && (
               <ProviderModelSection
                 definition={definition}
                 models={configuredModels}
@@ -1158,7 +1161,7 @@ export default function ProviderConnectionDialog({
 
           <footer className="provider-dialog-footer">
             <span>
-              {isWebSearchProvider
+              {isModel3D ? t('3D 模型') : isWebSearchProvider
                 ? t('当前使用 {name}', { name: definition.name })
                 : isWorkflowApi ? t('将配置 {count} 个工作流', { count: workflowDrafts.length }) : selectedModels.length > 0
                   ? t('将启用 {count} 个模型', { count: selectedModels.length })
@@ -1175,7 +1178,7 @@ export default function ProviderConnectionDialog({
                   saving
                   || missingCredentials
                   || (isWorkflowApi && !workflowValid)
-                  || (!isWebSearchProvider && !isWorkflowApi && !workflowOnlyConnection && selectedModels.length === 0)
+                  || (usesModelPicker && !workflowOnlyConnection && selectedModels.length === 0)
                   || !protocolValid
                 }
                 onClick={() => void handleSave(Date.now())}

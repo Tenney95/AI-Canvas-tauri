@@ -47,7 +47,7 @@ function editorWithModels(models: CinemaModelEntry[]) {
 
 describe('Project 3D asset panel', () => {
   it('explains the desktop requirement in the web demo without offering native writes', () => {
-    vi.mocked(isTauriEnv).mockReturnValueOnce(false).mockReturnValueOnce(false);
+    vi.mocked(isTauriEnv).mockReturnValueOnce(false);
     const html = renderToStaticMarkup(<ModelStudio request={{ projectId: 'project' }} />);
     expect(html).toContain('仅桌面版可查看本地模型');
     expect(html).not.toContain('导入 GLB');

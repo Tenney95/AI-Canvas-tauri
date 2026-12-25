@@ -8,6 +8,7 @@ import { initialModelView, readModel3D, type ModelView } from '../../types/model
 import { writeModelToCanvas, type ModelOutput } from '../../services/director/cinema/modelCanvas';
 import type { ModelViewport } from '../../services/director/cinema/modelViewport';
 import { isTauriEnv } from '../../services/fileService';
+import ModelGenerationPanel from './ModelGenerationPanel';
 import ModelViewControls from './ModelViewControls';
 import { importProjectModel } from '../../services/director/cinema/libraryFiles';
 import ModalOverlay from '../shared/ModalOverlay';
@@ -31,6 +32,9 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
   const setModelStudio = useAppStore((s) => s.setModelStudio);
   const [pin, setPin] = useState(request.selection);
   const [group, setGroup] = useState(pin?.group ?? '');
+  const [generating, setGenerating] = useState(() => !!request.jobs || !!(nodeId && !saved &&
+    useAppStore.getState().edges.some((edge) => edge.target === nodeId)));
+  const desktop = isTauriEnv();
   const [importing, setImporting] = useState(!!request.importing);
   const [feedback, setFeedback] = useState('');
   const [locked, setLocked] = useState(false);
@@ -107,12 +111,32 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
     <div className="flex items-center gap-2 border-b border-canvas-border p-3">
       <Icon icon="lucide:box" width={17} />
       <h2 className="mr-auto font-semibold">{t('三维模型')}</h2>
-      {isTauriEnv() && !importing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+      {desktop && !importing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked}
+        onClick={() => {
+          if (viewport) setSeed(viewport.read());
+          setGenerating(!generating);
+          setFeedback('');
+        }}>
+        <Icon icon={generating ? 'lucide:arrow-left' : 'lucide:wand-sparkles'} width={14} />
+        {generating ? t('返回模型') : nodeId ? t('AI 建模') : t('建模任务')}
+      </button>}
+      {desktop && !importing && !generating && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
         disabled={locked} onClick={() => { setFeedback(''); setImporting(true); }}>{t('导入 GLB')}</button>}
       <PopupCloseButton onClick={close} />
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-      {!isTauriEnv() ? <p className="ui-hint m-auto">{t('仅桌面版可查看本地模型')}</p> : importing ? <div className="m-auto w-full max-w-sm p-3">
+      {!desktop ? <p className="ui-hint m-auto">{t('仅桌面版可查看本地模型')}</p> : generating ?
+        <ModelGenerationPanel projectId={projectId} nodeId={nodeId} onAdopt={(job) => {
+          if (job.adopted) {
+            setPin(job.adopted);
+            setGroup('');
+            const selected = readModel3D(useAppStore.getState().nodes.find((n) => n.id === nodeId)?.data.model3d);
+            setSeed(job.status === 'applied' && selected ? selected.view : initialModelView());
+            setBookmarks(job.status === 'applied' ? selected?.bookmarks ?? [] : []);
+          }
+          setFeedback(job.status === 'applied' ? '模型已入库并绑定节点' : '模型已入库，节点未修改');
+          setGenerating(false);
+        }} /> : importing ? <div className="m-auto w-full max-w-sm p-3">
         <CinemaImportForm mode="glb" library={{ add, entry, locked }}
           close={() => { setImporting(false); setFeedback(''); }} />
       </div> : <>

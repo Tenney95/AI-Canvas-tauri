@@ -39,6 +39,13 @@ function render(providerId: string, baseUrl = 'https://gateway.example/v1') {
 }
 
 describe('ProviderConnectionForm chat protocol selector', () => {
+  it('3D 连接只收密钥，不提供会提交付费请求的连接测试', () => {
+    const html = render('tokenhub-3d');
+    expect(html).toContain('API Key');
+    expect(html).not.toContain('验证连接');
+    expect(html).not.toContain('gateway.example');
+  });
+
   it('ToAPIs 默认国内站，两站共享 Key 而非 RunningHub 的独立密钥', () => {
     const html = render('toapis', 'https://toapis.cn/v1');
     expect(html).toContain('国内站（toapis.cn）');

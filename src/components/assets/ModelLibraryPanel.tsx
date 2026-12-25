@@ -19,6 +19,9 @@ export default function ModelLibraryPanel() {
     <div className="flex flex-wrap items-center gap-2">
       <input type="search" value={query} className="ui-input min-w-0 flex-1" placeholder={t('搜索项目模型')}
         aria-label={t('搜索项目模型')} onChange={(e) => setQuery(e.target.value)} />
+      <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => open({ projectId, jobs: true })}>
+        <Icon icon="lucide:history" width={14} />{t('建模任务')}
+      </button>
       <button type="button" className="ui-btn ui-btn--primary ui-btn--sm"
         onClick={() => open({ projectId, importing: true })}>
         <Icon icon="lucide:folder-input" width={14} />{t('导入 GLB')}

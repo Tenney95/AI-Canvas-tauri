@@ -564,7 +564,7 @@ export default function ProviderConnectionForm({
         </button>
       )}
 
-      {definition.authType === 'api-key' && (
+      {definition.authType === 'api-key' && definition.kind !== 'model3d' && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <AnimatedButton
             type="button"

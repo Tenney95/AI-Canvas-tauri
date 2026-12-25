@@ -79,6 +79,7 @@ vi.mock('../../src/services/fs/core', () => ({
 import {
   copyFileToProjectData,
   downloadUrlAndSave,
+  downloadModelGlb,
   fetchImageForCrop,
   MediaPersistenceError,
   persistMediaUrlToProjectData,
@@ -128,6 +129,25 @@ function mockMediaDisk(initial: Record<string, Uint8Array> = {}) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('generated GLB download boundary', () => {
+  it('uses the bounded native GLB mode with no explicit credentials and only cleans up a successful stage', async () => {
+    mocks.isTauriEnv.mockReturnValue(true);
+    mocks.ensureProjectDataDir.mockResolvedValue('/project/data');
+    mocks.remove.mockReset().mockResolvedValue(undefined);
+    mocks.invoke.mockReset().mockResolvedValueOnce({ path: 'staged', contentType: 'text/html', totalBytes: 1 });
+    const url = 'https://cdn.example/sample.glb?sig=temporary';
+    await expect(downloadModelGlb('native-test', url, {})).rejects.toThrow('三维模型下载校验失败');
+    const [command, args] = mocks.invoke.mock.calls[0];
+    expect(command).toBe('download_file_streamed');
+    expect(args).toMatchObject({ expectedMediaKind: 'glb', url });
+    expect(args).not.toHaveProperty('downloadAccess');
+    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(args.destinationPath);
+    mocks.invoke.mockRejectedValueOnce(new Error('failed'));
+    await expect(downloadModelGlb('native-test', url, {})).rejects.toThrow('failed');
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('fetchImageForCrop', () => {
   beforeEach(() => {

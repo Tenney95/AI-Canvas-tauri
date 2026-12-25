@@ -23,6 +23,7 @@ export interface ModelStudioRequest {
   nodeId?: string;
   projectId: string;
   selection?: CinemaBinding;
+  jobs?: boolean;
   importing?: boolean;
 }
 

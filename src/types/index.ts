@@ -376,6 +376,7 @@ export interface BaseNodeData {
   directorCaptureRelativePaths?: string[]; // 可迁移的项目内截图身份；加载时投影本机路径和 URL
   directorScene?: DirectorSceneReference; // 结构化 Director Scene 的不可变项目文件引用
   directorCinemaScene?: CinemaReference; // 独立电影工程，保存相机、运动轨迹与可编辑造型
+  model3dInstanceId?: string;
   model3d?: Model3DState;
   model3dSnapshot?: Pick<Model3DState, 'binding' | 'view'>;
   webPreview?: WebPreview;

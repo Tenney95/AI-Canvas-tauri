@@ -48,6 +48,7 @@ import { resolveNextRouterImageContract } from './providers/nextRouterImage';
 import { createH3QuickAdaptTemplate } from './h3ModelCapabilities';
 import { SAND_CONNECTIONS, sandModelManifest, sandSite } from './providers/sandVideoContract';
 import { MAGI_VIDEO_GATEWAYS, magiGatewayManifest, magiGatewayProtocol, magiVideoGateway } from './providers/magiVideoGateways';
+import { MODEL3D_PROVIDERS } from './model3d/catalog';
 import { BEATAPI_ADDED_MODELS } from './providers/beatapiModelManifest';
 import { assertImageModelCapability, isModelProtocolPresetId } from './modelCapabilityValidation';
 import { parseModelExecutionProtocol, validateModelExecutionProtocol } from './modelProtocolValidation';
@@ -103,7 +104,7 @@ export interface ProviderDefinition {
   /** 内置厂商随应用发布的模型及声明式执行协议。 */
   models?: readonly ProviderModelSelection[];
   /** web-search connections provide Agent capabilities and do not expose models. */
-  kind?: 'model' | 'web-search' | 'workflow-api';
+  kind?: 'model' | 'web-search' | 'workflow-api' | 'model3d';
 }
 
 export interface ProviderCatalogResult {
@@ -626,6 +627,10 @@ export const WEB_SEARCH_PROVIDER_IDS: readonly WebSearchProviderId[] = [
 ];
 
 const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
+  ...MODEL3D_PROVIDERS.map((provider): Omit<ProviderDefinition, 'policy'> => ({
+    ...provider, kind: 'model3d', authType: 'api-key', catalogAdapter: 'local-manifest',
+    allowCustomBaseUrl: false, credentials: [API_KEY_FIELD],
+  })),
   {
     id: 'kling', name: 'Kling', description: 'Kling 官方 API，支持图片、长图与视频', badgeText: 'KL',
     authType: 'api-key', catalogAdapter: 'local-manifest', defaultBaseUrl: KLING_BASE_URL,

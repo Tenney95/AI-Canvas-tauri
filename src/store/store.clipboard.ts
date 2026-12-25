@@ -307,6 +307,9 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
         position: { x: node.position.x + offset.x * (idx + 1), y: node.position.y + offset.y * (idx + 1) },
         selected: false,
       };
+      if (newNode.data.type === 'ai-3d') {
+        newNode.data = { ...newNode.data, model3dInstanceId: crypto.randomUUID() };
+      }
       if (newNode.parentId) {
         const copiedParentId = idMap.get(newNode.parentId);
         if (copiedParentId) {

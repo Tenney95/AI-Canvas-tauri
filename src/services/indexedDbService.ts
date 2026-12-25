@@ -252,6 +252,7 @@ export async function deleteProjectAuxiliaryDomainData(projectIds: string | read
     ], 'readwrite');
     const metadata = tx.objectStore(STORE_METADATA);
     for (const id of ids) {
+      metadata.delete(`model3d-jobs:${id}`);
       metadata.delete(`video-batches:${id}`);
       metadata.delete(`video-replica-jobs:${id}`);
     }

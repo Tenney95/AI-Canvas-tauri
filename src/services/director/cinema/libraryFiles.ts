@@ -27,6 +27,22 @@ async function describeFile(data: Uint8Array, kind: Format) {
   return { data, reference, maxBytes: MODEL_LIMITS[kind] };
 }
 
+export async function stageLibraryGlb(projectId: string, data: Uint8Array, signal: AbortSignal, assertCurrent: () => void) {
+  const { decodeLibraryMesh } = await import('./libraryMesh');
+  const mesh = await decodeLibraryMesh(data, signal).catch((cause: unknown) => {
+    signal.throwIfAborted();
+    throw new InvalidModelResult('建模结果与当前 GLB 规范不兼容', { cause });
+  });
+  const { triangles } = mesh.stats;
+  mesh.dispose();
+  assertCurrent();
+  const file = await describeFile(data, 'glb');
+  await writeImmutableProjectFile({ projectId, ...file, assertCurrent });
+  return { candidate: file.reference, triangles };
+}
+
+export class InvalidModelResult extends Error {}
+
 export type CinemaImport =
   | { kind: 'shape'; actor: CinemaActor }
   | { kind: 'glb'; file: File; source?: File };
