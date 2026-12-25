@@ -345,12 +345,24 @@ export async function batchExecuteNodes(
         }
       } catch { blockBranch(node.id); fail++; } finally { active.delete(task); }
     };
-    // 依赖链占一个 worker，其余独立节点共用同一并发上限，不重试付费请求。
-    const jobs = [
-      ...(orderedConnected.length ? [async () => { for (const node of orderedConnected) await runNode(node); }] : []),
-      ...isolatedNodes.map((node) => () => runNode(node)),
-    ];
-    await runBatchTasks(jobs.length, 3, (index) => jobs[index]());
+    const concurrency = 3;
+    if (nativeContext && !workflowNodes.size && toRun.every(node => resolveGenerationNodeData(node.data)?.type === 'ai-image')) {
+      // 新一轮在上一轮全部结算后才冻结输入，避免刚回填的同批结果使下一张的提交守卫过期。
+      // 每轮只取一个有依赖的节点，保留原拓扑顺序。真实用户编辑仍由 runNode 和提交守卫拒绝。
+      let connected = 0, isolated = 0;
+      while (connected < orderedConnected.length || isolated < isolatedNodes.length) {
+        const round = connected < orderedConnected.length ? [orderedConnected[connected++]] : [];
+        while (round.length < concurrency && isolated < isolatedNodes.length) round.push(isolatedNodes[isolated++]);
+        await runBatchTasks(round.length, concurrency, (index) => runNode(round[index]));
+      }
+    } else {
+      // 混合媒体和工作流沿用原调度，长时间等待的视频不阻塞其余独立节点。
+      const jobs = [
+        ...(orderedConnected.length ? [async () => { for (const node of orderedConnected) await runNode(node); }] : []),
+        ...isolatedNodes.map((node) => () => runNode(node)),
+      ];
+      await runBatchTasks(jobs.length, concurrency, (index) => jobs[index]());
+    }
     return { ok, fail, skipped, ...(partial ? { partial } : {}) };
   } catch {
     return { ok, fail: toRun.length - ok - partial - (skipped - preparationSkipped), skipped, ...(partial ? { partial } : {}) };

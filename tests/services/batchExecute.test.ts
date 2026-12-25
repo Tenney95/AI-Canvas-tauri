@@ -213,6 +213,34 @@ describe('batchExecuteNodes', () => {
     expect(mocks.generateImagesBatch.mock.calls.map(([params]) => params.nodeId)).toEqual(runsBoth ? ['first', 'next'] : ['first']);
   });
 
+  it('原生图片分轮启动，前一轮的迟到交付不能中断下一轮预检', async () => {
+    const nodes = ['a', 'b', 'c', 'd'].map(id => createNode(id));
+    const ctx = createContext();
+    const canvas = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'native-round',
+      projectId: 'owner', projectEpoch: 1, canvasId: 'default', episodeId: null, canvasEpoch: 1, canvasRevision: 0 } as const;
+    mocks.nativeContext = canvas;
+    const pending = new Map(nodes.slice(0, 3).map(node => [node.id, deferred<void>()]));
+    const startRevisions: number[] = [];
+    mocks.generateImagesBatch.mockImplementation(async ({ nodeId }: { nodeId: string }, _count: number, _signal: unknown, guard: () => Promise<void>) => {
+      await guard();
+      startRevisions.push(mocks.liveState.revision);
+      await pending.get(nodeId)?.promise;
+      const operationId = `operation-${nodeId}`;
+      ctx.updateNodeDataTransient(nodeId, { status: 'success', artifactId: `native-media-${operationId}` });
+      mocks.nativeContext = { ...canvas, canvasRevision: ++mocks.liveState.revision };
+      throw Object.assign(new Error('已交付'), { name: 'NativeMediaTaskDelivered', nativeOperationId: operationId });
+    });
+    const batch = batchExecuteNodes(nodes.map(n => n.id), nodes, [], ctx);
+    await vi.waitFor(() => expect(startRevisions).toHaveLength(3));
+    pending.get('b')!.resolve();
+    await vi.waitFor(() => expect(mocks.liveState.revision).toBeGreaterThan(0));
+    pending.get('a')!.resolve();
+    pending.get('c')!.resolve();
+    await expect(batch).resolves.toEqual({ ok: 4, fail: 0, skipped: 0 });
+    expect(startRevisions).toEqual([0, 0, 0, 3]);
+    expect(ctx.commitToHistory).toHaveBeenCalledOnce();
+  });
+
   it('并发结果先后落盘后，等待两个回执再启动后继节点', async () => {
     const nodes = [createNode('first'), createNode('next'), createNode('independent')];
     const ctx = createContext();
