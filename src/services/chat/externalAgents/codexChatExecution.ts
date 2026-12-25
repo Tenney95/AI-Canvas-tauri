@@ -1,15 +1,18 @@
 import { t } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import type { AgentDispatchRecord, AgentTask } from '../../../types/agent';
-import type { CodexChatSelection } from '../../../types/agentTeam';
-import { CODEX_EXTERNAL_PROVIDER_ID, supportsCodexModel } from '../../../types/externalAgent';
+import type { AntigravityChatSelection, CodexChatSelection } from '../../../types/agentTeam';
+import {
+  ANTIGRAVITY_EXTERNAL_PROVIDER_ID, CODEX_EXTERNAL_PROVIDER_ID, supportsCodexModel, supportsExternalAgentModel,
+} from '../../../types/externalAgent';
 import { getConversationMessages } from '../../indexedDbService';
 import { beginAgentDispatch, settleAgentDispatch } from '../agentDurabilityService';
 import { assertAgentProjectContext } from '../agentProjectContext';
 import { isGeneralAssistantScope } from '../assistantScope';
 import { isConversationInProjectScope } from '../conversationProjectScope';
+import { executeAntigravityAcp } from './antigravityAcpAdapter';
 import { executeCodexAppServer, ExternalAgentExecutionError } from './codexAppServerAdapter';
-import { getExternalAgentStatus } from './externalAgentRegistry';
+import { getAntigravityAgentStatus, getExternalAgentStatus } from './externalAgentRegistry';
 
 interface ChatStream {
   append: (delta: string) => void;
@@ -115,6 +118,100 @@ export async function runCodexChat(task: AgentTask, messageId: string, signal: A
       state.updateMessage(messageId, { status: signal.aborted ? 'interrupted' : 'error',
         content: signal.aborted && message.content ? message.content : reason, responseError: reason,
         activity: undefined, activityStartedAt: undefined });
+    }
+    return 'failed' as const;
+  } finally {
+    stream.cancel();
+  }
+}
+
+/** 独立窗口只能请求使用主窗口当前会话中已经选定的 Antigravity 模型和执行器身份。 */
+export function canSendAntigravityChat(projectId: string, conversationId: string, selection: AntigravityChatSelection): boolean {
+  const state = useAppStore.getState();
+  const conversation = state.conversations.find((item) => item.id === conversationId && !item.deletedAt);
+  const binding = conversation?.executionSelection;
+  return !!conversation && !conversation.workbenchTarget && binding?.kind === 'antigravity'
+    && !!selection.modelId && !!selection.executionFingerprint && binding.modelId === selection.modelId
+    && binding.effort === selection.effort && binding.executionFingerprint === selection.executionFingerprint
+    && (isGeneralAssistantScope(projectId) ? conversation.projectId === projectId
+      : state.currentProjectId === projectId && state.projectLoadStatus === 'ready'
+        && isConversationInProjectScope(state.projects, projectId, conversation.projectId));
+}
+
+async function verifyAntigravityConnection(binding: AntigravityChatSelection): Promise<void> {
+  const status = await getAntigravityAgentStatus();
+  if (!status.available) throw new ExternalAgentExecutionError(status.errorCode ?? 'ANTIGRAVITY_NOT_AVAILABLE', true);
+  if (status.executionFingerprint !== binding.executionFingerprint) throw new Error('ANTIGRAVITY_IDENTITY_CHANGED');
+  if (!supportsExternalAgentModel(ANTIGRAVITY_EXTERNAL_PROVIDER_ID, status.models, binding.modelId, binding.effort)) {
+    throw new Error('ANTIGRAVITY_SELECTION_CHANGED');
+  }
+}
+
+function antigravityChatError(error: unknown, notStarted: boolean): string {
+  const code = error instanceof ExternalAgentExecutionError ? error.code : undefined;
+  const reason = code === 'ANTIGRAVITY_USAGE_LIMIT' ? t('Google 账号套餐或 API 用量已达上限')
+    : code === 'ANTIGRAVITY_CHAT_SESSION_LOST' ? t('Antigravity 原对话会话已失效，请新建对话后重试。')
+    : code === 'ANTIGRAVITY_ACCOUNT_REQUIRED' || code === 'ANTIGRAVITY_AUTH_FAILED' || code?.startsWith('ANTIGRAVITY_OAUTH_')
+      ? t('请在设置里的「外部 Agent」重新授权 Google 或检查 API 凭据') : '';
+  if (notStarted) return reason || t('请刷新 Antigravity 连接并重新选择模型');
+  return [reason, t('请先核实 Antigravity 上次请求，再发送新消息')].filter(Boolean).join(' ');
+}
+
+/** 只发送用户本轮文字。上下文由原生按执行器、项目、对话和首消息隔离。 */
+export async function runAntigravityChat(task: AgentTask, messageId: string, signal: AbortSignal, stream: ChatStream) {
+  const { id: taskId, projectId, conversationId, antigravityChat } = task;
+  const revalidate = () => {
+    signal.throwIfAborted();
+    const state = useAppStore.getState();
+    const live = state.agentTasks.find((item) => item.id === taskId);
+    if (!antigravityChat || !live || live.status !== 'running' || live.executionKind !== 'antigravity'
+      || live.projectId !== projectId || live.conversationId !== conversationId
+      || !canSendAntigravityChat(projectId, conversationId, antigravityChat)) throw new Error('ANTIGRAVITY_CONTEXT_CHANGED');
+    assertAgentProjectContext(state, task, { checkRevision: false });
+  };
+  let record: AgentDispatchRecord | undefined;
+  let completed = false;
+  try {
+    if (!antigravityChat) throw new Error('ANTIGRAVITY_IDENTITY_CHANGED');
+    revalidate();
+    await verifyAntigravityConnection(antigravityChat);
+    const chatSessionId = await firstMessageId(conversationId);
+    revalidate();
+    record = await beginAgentDispatch({ taskId, kind: 'model', signal, revalidate });
+    const result = await executeAntigravityAcp({
+      providerId: ANTIGRAVITY_EXTERNAL_PROVIDER_ID, directChat: true, chatSessionId, projectId, conversationId, taskId,
+      invocationId: 'chat-' + crypto.randomUUID(), stageId: 'chat', runRevision: 1,
+      expectedFingerprint: antigravityChat.executionFingerprint, modelId: antigravityChat.modelId,
+      ...(antigravityChat.effort !== undefined ? { effort: antigravityChat.effort } : {}),
+      systemPrompt: '', userPrompt: task.goal, maxOutputChars: 64000, signal,
+      onProgress: ({ delta }) => {
+        if (!delta || completed || signal.aborted) return;
+        revalidate();
+        stream.append(delta);
+      },
+    });
+    completed = true;
+    await settleAgentDispatch(taskId, record, 'succeeded');
+    await verifyAntigravityConnection(antigravityChat);
+    revalidate();
+    stream.finish(result.text, 'done');
+    return 'completed' as const;
+  } catch (error) {
+    stream.cancel();
+    const notStarted = !record || (error instanceof ExternalAgentExecutionError && error.knownNotStarted);
+    if (record && !completed) {
+      await settleAgentDispatch(taskId, record, notStarted ? 'failed' : 'unknown');
+    }
+    const state = useAppStore.getState();
+    const message = state.messages.find((item) => item.id === messageId
+      && item.conversationId === conversationId && item.agentTaskId === taskId);
+    if (message) {
+      const reason = signal.aborted ? t('Antigravity 已停止') : antigravityChatError(error, notStarted);
+      state.updateMessage(messageId, {
+        status: signal.aborted ? 'interrupted' : 'error',
+        content: signal.aborted && message.content ? message.content : reason, responseError: reason,
+        activity: undefined, activityStartedAt: undefined,
+      });
     }
     return 'failed' as const;
   } finally {

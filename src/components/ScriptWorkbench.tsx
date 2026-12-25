@@ -32,7 +32,7 @@ import type { AgentMode } from '../types/agent';
 import type { AssistantExecutionSelection, TeamTemplateId } from '../types/agentTeam';
 import type { CreationProfileChoicePreview } from '../types/creationProfile';
 import { creationProfileOptions, captureCreationProfile, previewCreationProfileOption, resolveCreationTeamProfile } from '../services/creationProfiles/creationProfileService';
-import { getExternalAgentCatalog, getExternalAgentCatalogSnapshot, subscribeExternalAgentCatalog } from '../services/chat/externalAgents/externalAgentService';
+import { getAllExternalAgentCatalogs, getExternalAgentCatalogSnapshot, subscribeExternalAgentCatalog } from '../services/chat/externalAgents/externalAgentService';
 import { codexTextOption, isCodexTextRef } from '../services/ai/codexTextModel';
 import { editTeamGraph } from '../services/chat/teams/teamRuntime';
 import { resolveAgentDispatchOutcome } from '../services/chat/agentDurabilityService';
@@ -297,12 +297,12 @@ export default function ScriptWorkbench({
   const startingTeamRef = useRef(false);
   const assistantConversation = conversations.find((conversation) => conversation.id === activeConversationId
     && conversation.projectId === seriesId && !conversation.deletedAt);
-  // Codex 仅处理助手文字，工作台继续使用原来的智能调度或团队。
+  // 外部直聊（Codex / Antigravity）仅处理助手文字，工作台继续使用原来的智能调度或团队。
   const selection = normalizeExecutionSelection(assistantConversation?.executionSelection);
-  const executionSelection = selection.kind === 'codex' ? { kind: 'single' as const } : selection;
+  const executionSelection = selection.kind === 'codex' || selection.kind === 'antigravity' ? { kind: 'single' as const } : selection;
   const setExecutionSelection = (value: AssistantExecutionSelection) => {
     const state = useAppStore.getState();
-    if (value.kind === 'codex') return;
+    if (value.kind === 'codex' || value.kind === 'antigravity') return;
     if (!state.currentProjectId || !seriesId || state.projectLoadStatus !== 'ready'
       || seriesOwnerId(state.projects, state.currentProjectId) !== seriesId) throw new Error(t('画布已离开本剧集，请先回到原剧集处理工作台修改'));
     const conversation = state.conversations.find((entry) => entry.id === state.activeConversationId
@@ -1275,7 +1275,7 @@ export default function ScriptWorkbench({
             setActiveTab(part);
           },
         });
-      case 'refresh_external_agents': return getExternalAgentCatalog(action.force === true);
+      case 'refresh_external_agents': return getAllExternalAgentCatalogs(action.force === true);
       case 'edit_team_graph': return editTeamGraph(action.taskId, action.graph, action.expected);
       case 'resolve_dispatch': {
         if (!['verified_completed', 'abandoned'].includes(action.decision)) throw new Error(t('请选择明确的调用核实结果'));

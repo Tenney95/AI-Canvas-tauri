@@ -1,3 +1,5 @@
+import type { ExternalAgentProviderId } from './externalAgent';
+
 /** 多模型团队的可持久化合同。正文只存在于不可变项目产物文件中。 */
 export type TeamTemplateId = 'outline' | 'script' | 'review' | 'general';
 export type TeamRoleId = 'architect' | 'writer' | 'continuity' | 'dialogue' | 'director' | 'storyboard' | 'editor';
@@ -14,7 +16,7 @@ export interface TeamReaderConfig {
 
 export type TeamExecutionTarget =
   | { kind: 'text-model'; modelId: string }
-  | { kind: 'external-agent'; providerId: 'codex-app-server'; modelId: string };
+  | { kind: 'external-agent'; providerId: ExternalAgentProviderId; modelId: string };
 
 export interface TeamGraphNode {
   id: string;
@@ -42,9 +44,18 @@ export interface CodexChatSelection {
   executionFingerprint: string;
 }
 
+/** Antigravity ACP 直聊绑定；仅保留模型、思考等级和执行器身份摘要。 */
+export interface AntigravityChatSelection {
+  kind: 'antigravity';
+  modelId: string;
+  effort?: string;
+  executionFingerprint: string;
+}
+
 export type AssistantExecutionSelection =
   | { kind: 'single' }
   | CodexChatSelection
+  | AntigravityChatSelection
   | { kind: 'team'; templateId: TeamTemplateId };
 
 export interface AgentTeamProfile {

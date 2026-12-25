@@ -32,7 +32,7 @@ import type { LocalFileGrantSummary } from './fileGrantService';
 import type { McpClientOption } from '../../types/mcpClient';
 import type { AgentTeamProfile, AssistantExecutionSelection, TeamGraphDefinition } from '../../types/agentTeam';
 import type { CreationProfileOption, CreationProfileSelection } from '../../types/creationProfile';
-import type { ExternalAgentDescriptor } from '../../types/externalAgent';
+import type { ExternalAgentDescriptor, ExternalAgentProviderId } from '../../types/externalAgent';
 import type { ReferencePreviewContent, ReferencePreviewSource } from '../../types/referencePreview';
 import type { ProjectWindowFrame } from '../../types/projectWindow';
 
@@ -108,7 +108,7 @@ export type ChatManagedOperation =
   | { kind: 'preview_creation_profile'; profile: CreationProfileOption }
   | { kind: 'apply_creation_profile'; selection: CreationProfileSelection | null }
   | { kind: 'save_team_profile'; profile: AgentTeamProfile }
-  | { kind: 'refresh_external_agents'; preferCache?: true }
+  | { kind: 'refresh_external_agents'; preferCache?: true; providerId?: ExternalAgentProviderId | 'all' }
   | { kind: 'edit_team_graph'; taskId: string; graph: TeamGraphDefinition; expected: { revision: number; boardRevision: number } }
   | { kind: 'resolve_dispatch'; taskId: string; dispatchId: string; decision: 'verified_completed' | 'abandoned' }
   | { kind: 'branch_conversation'; messageId: string }

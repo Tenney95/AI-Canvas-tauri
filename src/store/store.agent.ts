@@ -32,6 +32,7 @@ export interface CreateAgentTaskInput {
   taskId?: string;
   executionKind?: AgentTask['executionKind'];
   codexChat?: AgentTask['codexChat'];
+  antigravityChat?: AgentTask['antigravityChat'];
   teamRequestDigest?: string;
   workbenchTarget?: AgentTask['workbenchTarget'];
   /** 团队工作台预备阶段的只读目标，团队运行记录落盘后由其 target 接替。 */
@@ -105,6 +106,7 @@ function buildAgentTask(input: CreateAgentTaskInput, mcpOperation?: McpOperation
     userMessageId: input.userMessageId, mode: input.mode, goal: input.goal,
     executionKind: input.executionKind,
     ...(input.executionKind === 'codex' && input.codexChat ? { codexChat: { ...input.codexChat } } : {}),
+    ...(input.executionKind === 'antigravity' && input.antigravityChat ? { antigravityChat: { ...input.antigravityChat } } : {}),
     teamRequestDigest: input.teamRequestDigest,
     workbenchTarget: input.workbenchTarget ? { ...input.workbenchTarget } : undefined,
     creationProfile: input.creationProfile ? structuredClone(input.creationProfile) : undefined,

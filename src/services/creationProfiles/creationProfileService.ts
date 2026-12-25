@@ -6,7 +6,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { resolveAssistantModel } from '../ai/assistantStream';
 import { captureExplicitSkillBindings, isSkillUserInvocable } from '../skillPromptService';
 import { inspectPluginHealth } from '../plugins/pluginHealthService';
-import { getExternalAgentStatus } from '../chat/externalAgents/externalAgentRegistry';
+import { getAntigravityAgentStatus, getExternalAgentStatus } from '../chat/externalAgents/externalAgentRegistry';
 import { createTemplateTeamGraph, getTeamNodeTarget } from '../chat/teams/teamGraphService';
 import { getTeamReadersForTemplate, normalizeTeamProfile } from '../chat/teams/teamProfileService';
 import { creationProfileSelection, normalizeCreationProfileSelection, parseCreationProfile } from './creationProfileManifest';
@@ -78,12 +78,18 @@ export async function previewCreationProfile(value: unknown, projectId: string):
     const graph = team.graph ?? createTemplateTeamGraph(templateId);
     const targets = [...graph.nodes.map((node) => getTeamNodeTarget(team, node)),
       ...getTeamReadersForTemplate(team, templateId).map((reader) => ({ kind: 'text-model' as const, modelId: reader.modelId }))];
-    let external: Awaited<ReturnType<typeof getExternalAgentStatus>> | undefined;
-    if (targets.some((target) => target.kind === 'external-agent')) {
-      try { external = await getExternalAgentStatus(); } catch { /* 目录不可用以缺项显示，不泄露原生错误。 */ }
+    const externalProviders = new Set(targets.filter((target) => target.kind === 'external-agent').map((target) => target.providerId));
+    const externalMap = new Map<string, Awaited<ReturnType<typeof getExternalAgentStatus>>>();
+    for (const providerId of externalProviders) {
+      try {
+        externalMap.set(providerId, providerId === 'antigravity-acp'
+          ? await getAntigravityAgentStatus()
+          : await getExternalAgentStatus());
+      } catch { /* 目录不可用以缺项显示，不泄露原生错误。 */ }
     }
     for (const target of targets) {
       if (target.kind === 'external-agent') {
+        const external = externalMap.get(target.providerId);
         if (!external?.available || !external.models.some((model) => model.id === target.modelId)) issues.push({ message: '外部 Agent 不可用：{name}', name: target.modelId });
       } else if (!target.modelId || !resolveAssistantModel(projectId, target.modelId)) issues.push({ message: '文本模型不可用：{name}', name: target.modelId });
     }

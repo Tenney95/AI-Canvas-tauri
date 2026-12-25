@@ -6,6 +6,7 @@ import {
   configureCodexRuntime, getExternalAgentStatus, registerCodexRuntime, removeCodexRuntime, updateCodexAccount,
 } from '../../services/chat/externalAgents/externalAgentRegistry';
 import { openExternal } from './providerConnection/providerConnectionShared';
+import AntigravityAgentCard from './AntigravityAgentCard';
 
 function explanation(code?: string): string {
   switch (code) {
@@ -102,7 +103,8 @@ export default function ExternalAgentSettings() {
     return getExternalAgentStatus();
   });
 
-  return <section className="ui-card p-3 space-y-3" aria-label={t('外部执行器')}>
+  return <div className="space-y-4">
+    <section className="ui-card p-3 space-y-3" aria-label={t('外部执行器')}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="ui-card__title">Codex App Server</h3>
       <span role="status" className={status?.available ? 'ui-badge ui-badge--success' : 'ui-badge'}>
@@ -110,9 +112,6 @@ export default function ExternalAgentSettings() {
       </span>
     </div>
     <p className="ui-hint">{t('打开助手底部的模型菜单，在 Codex 下选择模型即可续聊。团队任务仍为单次执行，不接管已有的 Codex 桌面对话。')}</p>
-    <div className="ui-alert ui-alert--warning text-xs" role="note">
-      {t('请只登记信任的本机程序。它以当前用户权限运行，摘要登记不构成系统沙箱。')}
-    </div>
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm font-medium text-canvas-text break-all">ChatGPT{connected && status.accountLabel ? ` · ${status.accountLabel}` : ''}</span>
@@ -169,5 +168,7 @@ export default function ExternalAgentSettings() {
           onClick={() => void switchMode('useApiKey')}>{t('切换至 API Key')}</button>}
       </div>
     </details>
-  </section>;
+  </section>
+  <AntigravityAgentCard />
+  </div>;
 }

@@ -2,10 +2,18 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHostRenderer, node, nodes, text, type HostNode } from './reactHostRenderer';
 import ExternalAgentSettings from '../../src/components/settings/ExternalAgentSettings';
-import { readExternalAgentCatalog, unavailableExternalAgentStatus } from '../../src/services/chat/externalAgents/externalAgentRegistry';
+import {
+  readExternalAgentCatalog, unavailableAntigravityAgentStatus, unavailableExternalAgentStatus,
+} from '../../src/services/chat/externalAgents/externalAgentRegistry';
 
 const host = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), write: vi.fn(), remove: vi.fn(), t: (key: string) => key }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: host.invoke }));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (command: string, args?: unknown) => (
+    command.startsWith('antigravity_runtime_')
+      ? Promise.resolve(unavailableAntigravityAgentStatus('ANTIGRAVITY_NOT_REGISTERED'))
+      : (args === undefined ? host.invoke(command) : host.invoke(command, args))
+  ),
+}));
 vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: () => true }));
 vi.mock('../../src/i18n', () => ({ useT: () => host.t }));
 vi.mock('../../src/services/providerSecretService', () => ({ writeAppSecret: host.write, deleteAppSecret: host.remove }));
@@ -23,8 +31,13 @@ const connected = { ...registered, enabled: true, available: true, configured: t
 async function render() {
   await act(async () => { renderer.updateContainer(<ExternalAgentSettings />, root, null); });
 }
+function codexSection() {
+  const section = nodes(container).find((value) => value.type === 'section' && value.props['aria-label'] === '外部执行器');
+  expect(section, 'Codex section').toBeDefined();
+  return section!;
+}
 function button(name: string) {
-  const match = nodes(container).find((value) => value.type === 'button' && text(value) === name);
+  const match = nodes(codexSection()).find((value) => value.type === 'button' && text(value) === name);
   expect(match, name).toBeDefined();
   return match!;
 }
@@ -83,12 +96,11 @@ describe('Codex 个人连接', () => {
   it('先确认本机程序再授权，公开目录不包含账号标签', async () => {
     host.invoke.mockResolvedValueOnce(initial).mockResolvedValueOnce(registered).mockResolvedValueOnce(connected);
     await render();
-    const advanced = nodes(container).find((value) => value.type === 'details');
+    const advanced = nodes(codexSection()).find((value) => value.type === 'details');
     expect(advanced).toBeDefined();
     expect(advanced!.props.open).toBeFalsy();
     expect(text(advanced!)).toContain('选择并登记 Codex');
     expect(text(advanced!)).toContain('不复用 ChatGPT 订阅额度');
-    expect(text(container)).toContain('不构成系统沙箱');
     expect(host.invoke.mock.calls).toEqual([['codex_runtime_status']]);
     await click('Continue with ChatGPT');
     expect(host.invoke.mock.calls.slice(1)).toEqual([
@@ -156,7 +168,7 @@ describe('Codex 个人连接', () => {
     host.invoke.mockResolvedValueOnce(connected).mockResolvedValueOnce({ ...connected, apiKeyConfigured: true });
     host.write.mockResolvedValueOnce(true);
     await render();
-    const password = nodes(container).find((value) => value.type === 'input' && value.props.type === 'password')!;
+    const password = nodes(codexSection()).find((value) => value.type === 'input' && value.props.type === 'password')!;
     await act(async () => {
       (password.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'demo-key' } });
     });

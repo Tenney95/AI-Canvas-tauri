@@ -24,6 +24,8 @@ vi.mock('../../src/i18n', () => ({ useT: () => host.t }));
 vi.mock('../../src/services/providerSecretService', () => ({ writeAppSecret: host.write, deleteAppSecret: host.remove }));
 vi.mock('../../src/services/chat/externalAgents/externalAgentRegistry', () => ({
   getExternalAgentStatus: host.status, registerCodexRuntime: host.register, configureCodexRuntime: host.configure, removeCodexRuntime: host.removeRuntime,
+  getAntigravityAgentStatus: vi.fn(async () => ({ providerId: 'antigravity-acp', registered: false, enabled: false, configured: false, compatible: false, available: false, version: null, executionFingerprint: null, activeRuns: 0, models: [], errorCode: 'ANTIGRAVITY_NOT_REGISTERED' })),
+  registerAntigravityRuntime: vi.fn(), configureAntigravityRuntime: vi.fn(), removeAntigravityRuntime: vi.fn(), updateAntigravityAccount: vi.fn(),
 }));
 import ExternalAgentSettings from '../../src/components/settings/ExternalAgentSettings';
 let view: ReactElement;
@@ -56,9 +58,8 @@ beforeEach(() => {
 });
 afterEach(() => { hooks.effects.forEach((effect) => effect.cleanup?.()); });
 describe('外部执行器设置', () => {
-  it('显式说明进程信任与费用边界，启用仅发送布尔开关', async () => {
+  it('显式说明费用边界，启用仅发送布尔开关', async () => {
     render(); await settle();
-    expect(renderToStaticMarkup(view)).toContain('不构成系统沙箱');
     expect(renderToStaticMarkup(view)).toContain('不复用 ChatGPT 订阅额度');
     expect(button('启用执行器').props.disabled).toBe(false);
     host.configure.mockResolvedValue({ registered: true, enabled: true, available: true, configured: true, compatible: true, version: '0.167.0' });

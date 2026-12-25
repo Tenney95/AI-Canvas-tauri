@@ -76,7 +76,10 @@ import { cancelMainReferencePreview, handleDetachedReferencePreviewAction } from
 import { normalizeExecutionSelection, normalizeTeamProfile } from './teams/teamProfileService';
 import { appendTeamInstruction, readTeamTaskArtifact } from './teams/teamInvocationService';
 import { creationProfileOptions, previewCreationProfileOption, captureCreationProfile, resolveCreationTeamProfile } from '../creationProfiles/creationProfileService';
-import { getExternalAgentCatalog, readExternalAgentCatalog, subscribeExternalAgentCatalog } from './externalAgents/externalAgentService';
+import {
+  getAllExternalAgentCatalogs, getAntigravityAgentCatalog, getExternalAgentCatalog,
+  readExternalAgentCatalog, subscribeExternalAgentCatalog,
+} from './externalAgents/externalAgentService';
 import { editTeamGraph } from './teams/teamRuntime';
 import { resolveAgentDispatchOutcome } from './agentDurabilityService';
 import { saveConversation } from './chatHistoryService';
@@ -472,7 +475,7 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
   conversationId?: string, draft?: string, assertCurrent?: () => void): Promise<unknown> {
   const allowedKeys: Record<ChatManagedOperation['kind'], readonly string[]> = {
     preview_creation_profile: ['kind', 'profile'], apply_creation_profile: ['kind', 'selection'], save_team_profile: ['kind', 'profile'],
-    refresh_external_agents: ['kind', 'preferCache'], edit_team_graph: ['kind', 'taskId', 'graph', 'expected'],
+    refresh_external_agents: ['kind', 'preferCache', 'providerId'], edit_team_graph: ['kind', 'taskId', 'graph', 'expected'],
     resolve_dispatch: ['kind', 'taskId', 'dispatchId', 'decision'], branch_conversation: ['kind', 'messageId'],
     team_result: ['kind', 'taskId', 'action'], amend_team_task: ['kind', 'taskId', 'instruction'],
   };
@@ -500,11 +503,21 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
   }
   if (operation.kind === 'refresh_external_agents') {
     if (operation.preferCache !== undefined && operation.preferCache !== true) throw new Error('窗口操作参数无效');
+    if (operation.providerId !== undefined && !['codex-app-server', 'antigravity-acp', 'all'].includes(operation.providerId)) {
+      throw new Error('窗口操作参数无效');
+    }
     if (operation.preferCache) {
       const cached = readExternalAgentCatalog();
-      if (cached.some((entry) => entry.available && entry.executionFingerprint && entry.models.length)) return cached;
+      const targetId = operation.providerId === 'antigravity-acp' ? 'antigravity-acp'
+        : operation.providerId === 'all' ? undefined : 'codex-app-server';
+      const matches = targetId ? cached.filter((entry) => entry.id === targetId) : cached;
+      if (matches.some((entry) => entry.available && entry.executionFingerprint && entry.models.length)) return cached;
     }
-    const catalog = await getExternalAgentCatalog(!operation.preferCache);
+    const catalog = operation.providerId === 'antigravity-acp'
+      ? await getAntigravityAgentCatalog(!operation.preferCache)
+      : operation.providerId === 'all'
+        ? await getAllExternalAgentCatalogs(!operation.preferCache)
+        : await getExternalAgentCatalog(!operation.preferCache);
     assertScope();
     return catalog;
   }
@@ -856,7 +869,7 @@ export function handleDetachedChatAction(
         const current = store.conversations.find((conversation) => conversation.id === store.activeConversationId && !conversation.deletedAt);
         if (current?.workbenchTarget) break;
         // 一个窗口动作同时切换执行方式和文本模型，避免第二条消息因旧窗口快照而被拒绝。
-        if (current?.executionSelection?.kind === 'codex') {
+        if (current?.executionSelection?.kind === 'codex' || current?.executionSelection?.kind === 'antigravity') {
           store.updateConversation(current.id, { executionSelection: { kind: 'single' } });
         }
         const project = store.projects.find((item) => item.id === store.currentProjectId);

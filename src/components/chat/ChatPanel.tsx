@@ -40,7 +40,7 @@ import PanelResizeHandle from '../shared/PanelResizeHandle';
 import TeamExecutionPicker from '../shared/agentTeams/TeamExecutionPicker';
 import CreationProfilePicker from '../shared/creationProfiles/CreationProfilePicker';
 import type { CreationProfileChoicePreview, CreationProfileOption, CreationProfileSelection } from '../../types/creationProfile';
-import { CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
+import { ANTIGRAVITY_EXTERNAL_PROVIDER_ID, CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
 import { creationProfileOptions, resolveCreationTeamProfile } from '../../services/creationProfiles/creationProfileService';
 import { getExternalAgentCatalogSnapshot, subscribeExternalAgentCatalog } from '../../services/chat/externalAgents/externalAgentService';
 import McpConnectionPicker from './McpConnectionPicker';
@@ -307,7 +307,7 @@ export default function ChatPanel({
     await runManaged({ kind: 'branch_conversation', messageId });
   }, [runManaged]);
   const refreshExternalAgents = useCallback(async () => {
-    await runManaged({ kind: 'refresh_external_agents' });
+    await runManaged({ kind: 'refresh_external_agents', providerId: 'all' });
   }, [runManaged]);
   const mcpOptions = detached ? detachedSnapshot?.mcpClientOptions ?? [] : getMcpClientOptions(config.mcpClientConnections ?? []);
   const handleMcpToggle = (serverId: string, enabled: boolean) => {
@@ -328,7 +328,10 @@ export default function ChatPanel({
   const effectiveExecutionSelection = useMemo(() => normalizeExecutionSelection(effectiveActiveConversation?.executionSelection),
     [effectiveActiveConversation?.executionSelection]);
   const codexMode = effectiveExecutionSelection.kind === 'codex';
+  const antigravityMode = effectiveExecutionSelection.kind === 'antigravity';
+  const externalChatMode = codexMode || antigravityMode;
   const codexProvider = effectiveExternalAgents.find((entry) => entry.id === CODEX_EXTERNAL_PROVIDER_ID);
+  const antigravityProvider = effectiveExternalAgents.find((entry) => entry.id === ANTIGRAVITY_EXTERNAL_PROVIDER_ID);
   const catalogReady = !!(codexProvider?.available && codexProvider.executionFingerprint && codexProvider.models.length);
   const shouldLoadCatalog = !catalogReady && (codexProvider ? codexProvider.available && !codexProvider.modelCatalogError : codexMode);
   // 设置页也能先发布同一账号的可用列表，此时空目录请求的等待和错误都已失效。
@@ -338,6 +341,15 @@ export default function ChatPanel({
   const currentLoad = useRef<{ scope: string } | null>(null);
   const codexRefreshing = catalogLoad?.scope === refreshScope && catalogLoad.pending;
   const codexRefreshFailed = catalogLoad?.scope === refreshScope && !catalogLoad.pending;
+  const antigravityCatalogReady = !!(antigravityProvider?.available && antigravityProvider.executionFingerprint && antigravityProvider.models.length);
+  const shouldLoadAntigravityCatalog = !antigravityCatalogReady
+    && (antigravityProvider ? antigravityProvider.available && !antigravityProvider.modelCatalogError : antigravityMode);
+  const antigravityRefreshScope = JSON.stringify([detached, windowFrame?.sessionId, chatScopeId, effectiveActiveConversationId,
+    antigravityProvider?.executionFingerprint, antigravityProvider?.available, antigravityCatalogReady]);
+  const [antigravityCatalogLoad, setAntigravityCatalogLoad] = useState<{ scope: string; pending: boolean } | null>(null);
+  const currentAntigravityLoad = useRef<{ scope: string } | null>(null);
+  const antigravityRefreshing = antigravityCatalogLoad?.scope === antigravityRefreshScope && antigravityCatalogLoad.pending;
+  const antigravityRefreshFailed = antigravityCatalogLoad?.scope === antigravityRefreshScope && !antigravityCatalogLoad.pending;
   // Window frames and task progress change often. Use the last committed
   // dispatcher without refreshing the catalog on every streaming update.
   const latestManaged = useRef(runManaged);
@@ -356,6 +368,22 @@ export default function ChatPanel({
       if (currentLoad.current === request) currentLoad.current = null;
     }
   }, [catalogReady, refreshScope]);
+  const refreshAntigravity = useCallback(async (force: boolean) => {
+    if ((!force && antigravityCatalogReady) || currentAntigravityLoad.current?.scope === antigravityRefreshScope) return;
+    const request = { scope: antigravityRefreshScope, pending: true };
+    currentAntigravityLoad.current = request;
+    setAntigravityCatalogLoad(request);
+    try {
+      await latestManaged.current(force
+        ? { kind: 'refresh_external_agents', providerId: ANTIGRAVITY_EXTERNAL_PROVIDER_ID }
+        : { kind: 'refresh_external_agents', providerId: ANTIGRAVITY_EXTERNAL_PROVIDER_ID, preferCache: true });
+      if (currentAntigravityLoad.current === request) setAntigravityCatalogLoad(null);
+    } catch {
+      if (currentAntigravityLoad.current === request) setAntigravityCatalogLoad({ scope: antigravityRefreshScope, pending: false });
+    } finally {
+      if (currentAntigravityLoad.current === request) currentAntigravityLoad.current = null;
+    }
+  }, [antigravityCatalogReady, antigravityRefreshScope]);
   useEffect(() => {
     // 刚授权可能只有连接状态。面板可见时预取一次，失败后仅按用户操作重试。
     if (!(detached || chatOpen) || workbenchTarget || !shouldLoadCatalog) return;
@@ -364,6 +392,12 @@ export default function ChatPanel({
     queueMicrotask(() => { if (!cancelled) void refreshCodex(false); });
     return () => { cancelled = true; };
   }, [detached, chatOpen, workbenchTarget, shouldLoadCatalog, refreshCodex]);
+  useEffect(() => {
+    if (!(detached || chatOpen) || workbenchTarget || !shouldLoadAntigravityCatalog) return;
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void refreshAntigravity(false); });
+    return () => { cancelled = true; };
+  }, [detached, chatOpen, workbenchTarget, shouldLoadAntigravityCatalog, refreshAntigravity]);
   const effectiveTeamProfile = useMemo(() => {
     if (detached) return normalizeTeamProfile(detachedSnapshot?.agentTeamProfile);
     if (effectiveActiveConversation?.creationProfile && !config.creationProfiles?.some((profile) => profile.id === effectiveActiveConversation?.creationProfile?.id
@@ -617,7 +651,7 @@ export default function ChatPanel({
 
   const handleTextModelChange = useCallback((modelId?: string) => {
     if (workbenchTarget) return;
-    if (codexMode && !detached) handleExecutionSelectionChange({ kind: 'single' });
+    if (externalChatMode && !detached) handleExecutionSelectionChange({ kind: 'single' });
     if (detached) {
       void emitAction({ type: 'select_model', modelId, category: 'text' });
     } else if (currentProject) {
@@ -632,7 +666,7 @@ export default function ChatPanel({
       updateConfig({ assistantModelId: modelId });
       void saveConfig({ silent: true });
     }
-  }, [codexMode, currentProject, detached, handleExecutionSelectionChange, saveConfig, updateConfig, updateProjectSettings, workbenchTarget, emitAction]);
+  }, [externalChatMode, currentProject, detached, handleExecutionSelectionChange, saveConfig, updateConfig, updateProjectSettings, workbenchTarget, emitAction]);
 
   const handleAgentModeChange = useCallback((mode: AgentMode) => {
     if (!effectiveActiveConversationId || mode === effectiveAgentMode) return;
@@ -957,7 +991,9 @@ export default function ChatPanel({
 
   // ── 发送消息 ──
   const sendMessageText = useCallback((content: string, dispatchMode: 'queue' | 'interject' = 'queue', includePendingImages = true) => {
-    if (composerDisabled || (effectiveExecutionSelection.kind === 'codex' && codexRefreshing)) return;
+    if (composerDisabled
+      || (effectiveExecutionSelection.kind === 'codex' && codexRefreshing)
+      || (effectiveExecutionSelection.kind === 'antigravity' && antigravityRefreshing)) return;
     const text = content.trim();
     const imageFileNames = includePendingImages ? effectiveImageDrafts.map((image) => image.fileName) : [];
     if ((!text && !imageFileNames.length) || settingsConversation) return;
@@ -1025,6 +1061,7 @@ export default function ChatPanel({
     composerDisabled,
     composerDraftKey,
     codexRefreshing,
+    antigravityRefreshing,
     detached,
     effectiveActiveConversationId,
     effectiveAgentMode,
@@ -1167,7 +1204,7 @@ export default function ChatPanel({
               projectName={effectiveProjectName ?? t('通用对话')}
               agentMode={effectiveAgentMode}
               onAgentModeChange={handleAgentModeChange}
-              agentModeDisabled={!effectiveActiveConversationId || settingsConversation || codexMode}
+              agentModeDisabled={!effectiveActiveConversationId || settingsConversation || externalChatMode}
               executionControls={viewMode === 'chat' && !showTaskCenter && !settingsConversation ? (
                 <TeamExecutionPicker
                   value={effectiveExecutionSelection}
@@ -1180,11 +1217,11 @@ export default function ChatPanel({
                   controls="execution"
                   externalAgents={effectiveExternalAgents}
                   onRefreshExternalAgents={refreshExternalAgents}
-                  disabled={!!workbenchTarget || (codexMode && hasActiveConversationTask)}
+                  disabled={!!workbenchTarget || (externalChatMode && hasActiveConversationTask)}
                   compact
                 />
               ) : undefined}
-              mcpConnectionPicker={viewMode === 'chat' && !showTaskCenter && !settingsConversation && !codexMode ? (
+              mcpConnectionPicker={viewMode === 'chat' && !showTaskCenter && !settingsConversation && !externalChatMode ? (
                 <McpConnectionPicker
                   options={mcpOptions}
                   selected={effectiveActiveConversation?.mcpServerIds ?? []}
@@ -1325,6 +1362,10 @@ export default function ChatPanel({
                       codexRefreshing={codexRefreshing}
                       codexRefreshFailed={codexRefreshFailed}
                       onRefreshCodex={refreshCodex}
+                      antigravityProvider={antigravityProvider}
+                      antigravityRefreshing={antigravityRefreshing}
+                      antigravityRefreshFailed={antigravityRefreshFailed}
+                      onRefreshAntigravity={refreshAntigravity}
                       onCodexChange={workbenchTarget ? undefined : handleExecutionSelectionChange}
                       teamConfiguration={effectiveExecutionSelection.kind === 'team' ? <div className="flex min-w-0 flex-wrap items-center gap-2">
                         {!workbenchTarget && <CreationProfilePicker profiles={effectiveCreationProfiles} selection={effectiveActiveConversation?.creationProfile}

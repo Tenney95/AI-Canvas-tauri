@@ -2,7 +2,12 @@ import { resolveAssistantModel, streamAssistantReply } from '../../ai/assistantS
 import { estimateTokens, resolveAssistantContextSpec } from '../contextManager';
 import { hashTeamText } from './teamArtifactService';
 import type { TeamExecutionTarget } from '../../../types/agentTeam';
-import { executeExternalAgent, getExternalAgentStatus } from '../externalAgents/externalAgentService';
+import {
+  ANTIGRAVITY_EXTERNAL_PROVIDER_ID, CODEX_EXTERNAL_PROVIDER_ID,
+} from '../../../types/externalAgent';
+import {
+  executeExternalAgent, getAntigravityAgentStatus, getExternalAgentStatus,
+} from '../externalAgents/externalAgentService';
 
 export interface TeamModelResult {
   text: string;
@@ -35,8 +40,13 @@ function teamModelIdentity(projectId: string, modelId: string): string {
 }
 
 async function externalTeamIdentity(projectId: string, target: TeamExecutionTarget) {
-  if (target.kind !== 'external-agent' || target.providerId !== 'codex-app-server') throw new Error('外部成员执行器不受支持');
-  const status = await getExternalAgentStatus();
+  if (target.kind !== 'external-agent'
+    || (target.providerId !== CODEX_EXTERNAL_PROVIDER_ID && target.providerId !== ANTIGRAVITY_EXTERNAL_PROVIDER_ID)) {
+    throw new Error('外部成员执行器不受支持');
+  }
+  const status = target.providerId === ANTIGRAVITY_EXTERNAL_PROVIDER_ID
+    ? await getAntigravityAgentStatus()
+    : await getExternalAgentStatus();
   if (!status.available || !status.executionFingerprint || !status.models.some((model) => model.id === target.modelId)) {
     throw new Error('外部成员不可用，请检查登记、密钥、启用状态和模型');
   }

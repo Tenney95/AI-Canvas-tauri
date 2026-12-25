@@ -63,7 +63,12 @@ import {
 import { extendAgentSegmentBudget } from './agentBudgetService';
 import type { AssistantExecutionSelection } from '../../types/agentTeam';
 import { normalizeExecutionSelection } from './teams/teamProfileService';
-import { canSendCodexChat, runCodexChat } from './externalAgents/codexChatExecution';
+import {
+  canSendAntigravityChat,
+  canSendCodexChat,
+  runAntigravityChat,
+  runCodexChat,
+} from './externalAgents/codexChatExecution';
 import { appendTeamInstruction, resumeTeamInvocation, submitTeamInvocation } from './teams/teamInvocationService';
 import { captureCreationProfile, intersectCreationTools } from '../creationProfiles/creationProfileService';
 import { beginAgentDispatch, settleAgentDispatch } from './agentDurabilityService';
@@ -115,6 +120,7 @@ export type SubmitConversationMessageResult =
 
 interface StartAgentMessageExecutionOptions {
   codexChat?: AgentTask['codexChat'];
+  antigravityChat?: AgentTask['antigravityChat'];
   workbenchTarget?: AgentTask['workbenchTarget'];
   text: string;
   projectId: string;
@@ -287,6 +293,16 @@ export function submitConversationMessage({
       return { status: 'ignored' };
     }
   }
+  if (selection.kind === 'antigravity' || conversation?.executionSelection?.kind === 'antigravity') {
+    if (selection.kind !== 'antigravity' || !canSendAntigravityChat(executionProjectId, conversationId, selection)) {
+      store.showToast(t('请刷新 Antigravity 连接并重新选择模型'), 'error');
+      return { status: 'ignored' };
+    }
+    if (images.length || parseChatImageReferences(text).length || dispatchMode === 'interject' || workbenchTarget) {
+      store.showToast(t('Antigravity 仅支持排队发送文字，请移除附件或切换执行方式'), 'error');
+      return { status: 'ignored' };
+    }
+  }
   if (workbenchTarget) {
     const scope = readEpisodeWorkspaceScope(store, workbenchTarget.episodeId);
     if (!scope || scope.owner.id !== workbenchTarget.seriesId
@@ -303,6 +319,10 @@ export function submitConversationMessage({
   const activeTaskId = dispatchMode === 'interject' ? getActiveConversationAgentTaskId(conversationId) : undefined;
   if (activeTaskId && store.agentTasks.some((task) => task.id === activeTaskId && task.executionKind === 'codex')) {
     store.showToast(t('Codex 仅支持排队发送文字，请移除附件或切换执行方式'), 'error');
+    return { status: 'ignored' };
+  }
+  if (activeTaskId && store.agentTasks.some((task) => task.id === activeTaskId && task.executionKind === 'antigravity')) {
+    store.showToast(t('Antigravity 仅支持排队发送文字，请移除附件或切换执行方式'), 'error');
     return { status: 'ignored' };
   }
   if (activeTaskId && store.agentTasks.some((task) => task.id === activeTaskId && task.executionKind === 'team')
@@ -354,12 +374,13 @@ export function submitConversationMessage({
     role: 'assistant',
     content: '',
     timestamp: Date.now(),
-    status: selection.kind === 'codex' || resolveAssistantModel(executionProjectId) ? 'streaming' : 'parsing',
+    status: selection.kind === 'codex' || selection.kind === 'antigravity' || resolveAssistantModel(executionProjectId) ? 'streaming' : 'parsing',
   };
   store.addMessage(assistantMessage);
 
   const taskId = startAgentMessageExecution({
     codexChat: selection.kind === 'codex' ? selection : undefined,
+    antigravityChat: selection.kind === 'antigravity' ? selection : undefined,
     workbenchTarget,
     text,
     projectId: executionProjectId,
@@ -381,6 +402,7 @@ export function submitConversationMessage({
 
 function startAgentMessageExecution({
   codexChat,
+  antigravityChat,
   workbenchTarget,
   text,
   projectId,
@@ -397,6 +419,14 @@ function startAgentMessageExecution({
     if (codexChat) {
       const task = store.createAgentTask({ projectId, conversationId, userMessageId, mode, goal: text,
         executionKind: 'codex', codexChat, toolAllowlist: [] });
+      taskId = task.id;
+      store.updateMessage(assistantMessageId, { agentTaskId: task.id });
+      scheduleAgentTaskExecution(task.id, assistantMessageId, onProgress);
+      return task.id;
+    }
+    if (antigravityChat) {
+      const task = store.createAgentTask({ projectId, conversationId, userMessageId, mode, goal: text,
+        executionKind: 'antigravity', antigravityChat, toolAllowlist: [] });
       taskId = task.id;
       store.updateMessage(assistantMessageId, { agentTaskId: task.id });
       scheduleAgentTaskExecution(task.id, assistantMessageId, onProgress);
@@ -497,7 +527,7 @@ function scheduleAgentTaskExecution(
       const message = store.messages.find((item) => item.id === assistantMessageId);
       if (message && message.status === 'queued') {
         store.updateMessage(assistantMessageId, {
-          status: task.executionKind === 'codex' || resolveAssistantModel(task.projectId) ? 'streaming' : 'parsing',
+          status: task.executionKind === 'codex' || task.executionKind === 'antigravity' || resolveAssistantModel(task.projectId) ? 'streaming' : 'parsing',
         });
       }
     },
@@ -524,6 +554,10 @@ export function resumeAgentTaskExecution(
   if (task.executionKind === 'codex' && task.dispatches?.some((record) => record.phase !== 'not_started'
     && !(record.phase === 'settled' && record.outcome === 'failed'))) {
     return { ok: false, errorCode: 'AGENT_RESUME_NOT_RESUMABLE', message: t('请先核实 Codex 上次请求，再发送新消息') };
+  }
+  if (task.executionKind === 'antigravity' && task.dispatches?.some((record) => record.phase !== 'not_started'
+    && !(record.phase === 'settled' && record.outcome === 'failed'))) {
+    return { ok: false, errorCode: 'AGENT_RESUME_NOT_RESUMABLE', message: t('请先核实 Antigravity 上次请求，再发送新消息') };
   }
   if (task.executionKind === 'team') {
     try { resumeTeamInvocation(taskId); onProgress?.(); return { ok: true }; }
@@ -585,6 +619,11 @@ function driveAgentTask(
   if (task.executionKind === 'codex') {
     if (task.status !== 'queued') return Promise.resolve();
     return runAgentTask(taskId, (signal) => runCodexChat(task, assistantMessageId, signal,
+      createStreamingMessageBuffer(assistantMessageId, onProgress))).then(() => undefined);
+  }
+  if (task.executionKind === 'antigravity') {
+    if (task.status !== 'queued') return Promise.resolve();
+    return runAgentTask(taskId, (signal) => runAntigravityChat(task, assistantMessageId, signal,
       createStreamingMessageBuffer(assistantMessageId, onProgress))).then(() => undefined);
   }
   ensureAgentToolsRegistered();

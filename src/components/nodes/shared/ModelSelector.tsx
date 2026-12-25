@@ -35,6 +35,12 @@ import { useCodexTextModels } from './useCodexTextModels';
 const EMPTY_WORKFLOWS: WorkflowDefinition[] = [];
 const EMPTY_GENERAL_MODELS: GeneralModelConfig[] = [];
 
+export type ExtraModelPickerGroup = ModelPickerGroup & {
+  activeLabel?: string;
+  onMenuOpen?: () => void;
+  onSelect: (value: string) => void;
+};
+
 interface ModelSelectorProps {
   nodeType: NodeType;
   disabled?: boolean;
@@ -61,11 +67,9 @@ interface ModelSelectorProps {
   codexCatalog?: ExternalAgentDescriptor[];
   onRefreshCodexCatalog?: (force: boolean) => void | Promise<void>;
   /** 由宿主独立处理的分组，选择时不写节点模型偏好。 */
-  extraGroup?: ModelPickerGroup & {
-    activeLabel?: string;
-    onMenuOpen?: () => void;
-    onSelect: (value: string) => void;
-  };
+  extraGroup?: ExtraModelPickerGroup;
+  /** 由宿主独立处理的多个分组（如 Codex、Antigravity），选择时不写节点模型偏好。 */
+  extraGroups?: ExtraModelPickerGroup[];
   workflows?: WorkflowDefinition[];
   generalModelsOverride?: GeneralModelConfig[];
   groupAvailability?: Record<string, boolean>;
@@ -100,6 +104,7 @@ export default function ModelSelector({
   codexCatalog,
   onRefreshCodexCatalog,
   extraGroup,
+  extraGroups,
   workflows = EMPTY_WORKFLOWS,
   generalModelsOverride,
   groupAvailability,
@@ -112,13 +117,17 @@ export default function ModelSelector({
   const [editorOpening, setEditorOpening] = useState(false);
   const editorOpeningRef = useRef(false);
   const [workflowsCollapsed, setWorkflowsCollapsed] = useState(true);
-  const [extraExpanded, setExtraExpanded] = useState(false);
+  const [expandedExtraIds, setExpandedExtraIds] = useState<Set<string>>(() => new Set());
   const [availableComfyUrls, setAvailableComfyUrls] = useState<Record<string, boolean>>({});
   const generationNodeType = getGenerationNodeType(nodeType);
   const modelNodeType = getModelPreferenceType(nodeType);
   const [effortExpanded, setEffortExpanded] = useState(false);
+  const mergedExtraGroups = useMemo(
+    () => extraGroups ?? (extraGroup ? [extraGroup] : []),
+    [extraGroup, extraGroups],
+  );
   const codex = useCodexTextModels({
-    enabled: modelNodeType === 'ai-text' && !extraGroup && (!configuredGroupsOverride || codexCatalog !== undefined),
+    enabled: modelNodeType === 'ai-text' && mergedExtraGroups.length === 0 && (!configuredGroupsOverride || codexCatalog !== undefined),
     active: open && !disabled,
     value: selectedModel,
     catalog: codexCatalog,
@@ -334,11 +343,12 @@ export default function ModelSelector({
     }
   };
 
+  const activeExtraGroup = mergedExtraGroups.find((group) => group.activeLabel);
   const codexLabel = codex.bound && !selectedWorkflowId
     ? codex.selection ? [codex.selection.label, ...(codex.efforts.length ? [codex.effortLabel] : [])].join(' · ')
       : codex.placeholder
     : undefined;
-  const displayLabel = extraGroup?.activeLabel ?? codexLabel ?? (currentWorkflow
+  const displayLabel = activeExtraGroup?.activeLabel ?? codexLabel ?? (currentWorkflow
     ? currentWorkflow.name
     : currentModel?.label ?? t('选择模型'));
   const { motion, handlers, labelRef } = useModelTriggerMotion(disabled, displayLabel);
@@ -369,7 +379,7 @@ export default function ModelSelector({
       : t('请先在设置中配置 {name} API Key', { name: group.name }),
     items: group.models.map((model) => ({ value: model.value, label: model.label, description: model.description })),
   })) : [];
-  if (menuOpen && extraGroup) menuGroups.push(extraGroup);
+  if (menuOpen && mergedExtraGroups.length > 0) menuGroups.push(...mergedExtraGroups);
   if (menuOpen && codex.visible) {
     menuGroups.push({
       id: codex.group.id, label: codex.group.name, badgeText: codex.group.badgeText,
@@ -426,13 +436,15 @@ export default function ModelSelector({
   }
   const selectMenuItem = (value: string) => {
     if (disabled) return;
-    const extraItem = extraGroup?.items.find((item) => item.value === value);
-    if (extraGroup && extraItem) {
-      if (extraGroup.disabled || extraItem.disabled) return;
-      extraGroup.onSelect(value);
-      setMenuHost(null);
-      ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
-      return;
+    for (const group of mergedExtraGroups) {
+      const extraItem = group.items.find((item) => item.value === value);
+      if (extraItem) {
+        if (group.disabled || extraItem.disabled) return;
+        group.onSelect(value);
+        setMenuHost(null);
+        ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
+        return;
+      }
     }
     const group = filteredGroups.find((candidate) => candidate.models.some((model) => model.value === value));
     const external = codex.visible ? codex.resolve(value) : undefined;
@@ -481,7 +493,7 @@ export default function ModelSelector({
         ref={triggerRef}
         {...handlers}
         type="button"
-        className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel || codexLabel || extraGroup?.activeLabel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
+        className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel || codexLabel || activeExtraGroup?.activeLabel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
         data-liquid-select={menuId} data-glass-fill=""
         aria-haspopup="menu" aria-controls={menuOpen ? menuId : undefined}
         aria-expanded={open && !disabled}
@@ -490,13 +502,13 @@ export default function ModelSelector({
         onClick={(e) => {
           e.stopPropagation();
           if (open) { setMenuHost(null); return; }
-          extraGroup?.onMenuOpen?.();
+          for (const group of mergedExtraGroups) group.onMenuOpen?.();
           setAvailableComfyUrls({});
           setMenuHost(getMenuHost(e.currentTarget));
         }}
       >
         <span className={appearance === 'pill' ? 'ui-model-pill__avatar' : 'model-selector-icon'}>
-          {extraGroup?.activeLabel ? extraGroup.icon ?? extraGroup.badgeText : codexLabel ? codex.group.badgeText : selectedWorkflowId ? (
+          {activeExtraGroup?.activeLabel ? activeExtraGroup.icon ?? activeExtraGroup.badgeText : codexLabel ? codex.group.badgeText : selectedWorkflowId ? (
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
@@ -558,18 +570,25 @@ export default function ModelSelector({
           expandedGroupIds={[
             ...filteredGroups.filter((group) => !collapsedGroups.has(group.id)).map((group) => group.id),
             ...(!workflowsCollapsed ? [workflowGroupId] : []),
-            ...(extraGroup && extraExpanded ? [extraGroup.id] : []),
-            ...(codex.visible && extraExpanded ? [codex.group.id] : []),
+            ...mergedExtraGroups.filter((group) => expandedExtraIds.has(group.id)).map((group) => group.id),
+            ...(codex.visible && expandedExtraIds.has(codex.group.id) ? [codex.group.id] : []),
             ...(effortExpanded ? [effortGroupId] : []),
           ]}
           onGroupToggle={(groupId) => {
             if (groupId === workflowGroupId) setWorkflowsCollapsed((collapsed) => !collapsed);
             else if (groupId === effortGroupId) setEffortExpanded((expanded) => !expanded);
-            else if (groupId === extraGroup?.id || groupId === codex.group.id) setExtraExpanded((expanded) => !expanded);
+            else if (mergedExtraGroups.some((group) => group.id === groupId) || groupId === codex.group.id) {
+              setExpandedExtraIds((prev) => {
+                const next = new Set(prev);
+                if (next.has(groupId)) next.delete(groupId);
+                else next.add(groupId);
+                return next;
+              });
+            }
             else toggleGroup(groupId);
           }}
         >
-          {codex.visible && (codex.bound || codex.error || extraExpanded) && (
+          {codex.visible && (codex.bound || codex.error || expandedExtraIds.has(codex.group.id)) && (
             <button type="button" className="ui-menu__item" role="menuitem" tabIndex={-1}
               data-model-menu-control="" disabled={codex.loading}
               onClick={(event) => { event.stopPropagation(); void codex.refresh(); }}>

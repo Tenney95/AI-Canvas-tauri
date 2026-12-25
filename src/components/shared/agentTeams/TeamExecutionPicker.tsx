@@ -5,7 +5,11 @@ import type {
   AgentTeamProfile, AssistantExecutionSelection, TeamExecutionTarget, TeamReaderConfig,
   TeamReaderScope, TeamReaderType, TeamTemplateId,
 } from '../../../types/agentTeam';
-import type { ExternalAgentDescriptor } from '../../../types/externalAgent';
+import {
+  ANTIGRAVITY_EXTERNAL_PROVIDER_ID,
+  CODEX_EXTERNAL_PROVIDER_ID,
+  type ExternalAgentDescriptor,
+} from '../../../types/externalAgent';
 import {
   getTeamReadersForTemplate, MAX_TEAM_READERS, TEAM_READER_SCOPE_LABELS, TEAM_READER_SCOPES,
   TEAM_READER_TYPE_LABELS, TEAM_READER_TYPES, TEAM_ROLE_DESCRIPTIONS, TEAM_ROLE_LABELS, TEAM_ROLES,
@@ -194,10 +198,18 @@ function TeamExecutionPicker({
                     <span className="col-span-2 min-w-0 truncate text-xs font-medium sm:col-span-1" title={t(TEAM_ROLE_LABELS[role])}>{t(TEAM_ROLE_LABELS[role])}</span>
                     <Select size="sm" className="w-full min-w-0" aria-label={t('{role}的执行器', { role: t(TEAM_ROLE_LABELS[role]) })} value={executor?.kind === 'external-agent' ? executor.providerId : 'text-model'} disabled={saving}
                       options={[{ value: 'text-model', label: t('文本模型') }, ...externalAgents.map((provider) => ({ value: provider.id, label: provider.name, disabled: !provider.available })),
-                        ...(executor?.kind === 'external-agent' && !external ? [{ value: executor.providerId, label: t('Codex 执行器不可用'), disabled: true }] : [])]}
+                        ...(executor?.kind === 'external-agent' && !external ? [{
+                          value: executor.providerId,
+                          label: executor.providerId === ANTIGRAVITY_EXTERNAL_PROVIDER_ID ? t('Antigravity 执行器不可用') : t('Codex 执行器不可用'),
+                          disabled: true,
+                        }] : [])]}
                       onChange={(selectedExecutor) => setDraft((current) => {
                         const target: TeamExecutionTarget = selectedExecutor === 'text-model' ? { kind: 'text-model', modelId: current.roles[role] ?? '' }
-                          : { kind: 'external-agent', providerId: 'codex-app-server', modelId: '' };
+                          : {
+                            kind: 'external-agent',
+                            providerId: selectedExecutor === ANTIGRAVITY_EXTERNAL_PROVIDER_ID ? ANTIGRAVITY_EXTERNAL_PROVIDER_ID : CODEX_EXTERNAL_PROVIDER_ID,
+                            modelId: '',
+                          };
                         return { ...current, roleExecutors: { ...current.roleExecutors, [role]: target } };
                       })} />
                     <div className="min-w-0">
@@ -205,7 +217,7 @@ function TeamExecutionPicker({
                         value={executor.modelId} disabled={saving || !external?.available} placeholder={t('选择外部模型')}
                         options={[{ value: '', label: t('选择外部模型'), disabled: true }, ...(external?.models ?? []).map((model) => ({ value: model.id, label: model.name })),
                           ...(executor.modelId && !external?.models.some((model) => model.id === executor.modelId) ? [{ value: executor.modelId, label: executor.modelId, disabled: true }] : [])]}
-                        onChange={(modelId) => setDraft((current) => ({ ...current, roleExecutors: { ...current.roleExecutors, [role]: { kind: 'external-agent', providerId: 'codex-app-server', modelId } } }))} />
+                        onChange={(modelId) => setDraft((current) => ({ ...current, roleExecutors: { ...current.roleExecutors, [role]: { kind: 'external-agent', providerId: executor.providerId, modelId } } }))} />
                         : <ModelSelector size="sm" nodeType="ai-text" persistPreference={false} theme={theme} selectedModel={isGeneral ? `general/${selected}` : selected}
                         configuredGroupsOverride={modelGroups} generalModelsOverride={modelGroups ? [] : generalModels}
                         groupAvailability={groupAvailability} disabled={saving}

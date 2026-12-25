@@ -1065,6 +1065,80 @@ pub fn shutdown(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
+fn windows_registry_path(
+    hive: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+) -> Option<std::ffi::OsString> {
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::ERROR_SUCCESS,
+            System::Registry::{
+                RegGetValueW, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RRF_ZEROONFAILURE,
+            },
+        },
+    };
+    const MAX_PATH_BYTES: u32 = 128 * 1024;
+    let subkey_wide: Vec<u16> = OsStr::new(subkey)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let value_wide: Vec<u16> = OsStr::new("Path")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_ZEROONFAILURE;
+    let mut byte_count = 0u32;
+    let first = unsafe {
+        RegGetValueW(
+            hive,
+            PCWSTR(subkey_wide.as_ptr()),
+            PCWSTR(value_wide.as_ptr()),
+            flags,
+            None,
+            None,
+            Some(&mut byte_count),
+        )
+    };
+    if first != ERROR_SUCCESS
+        || byte_count == 0
+        || byte_count > MAX_PATH_BYTES
+        || byte_count % 2 != 0
+    {
+        return None;
+    }
+    let mut buffer = vec![0u16; (byte_count / 2) as usize];
+    let second = unsafe {
+        RegGetValueW(
+            hive,
+            PCWSTR(subkey_wide.as_ptr()),
+            PCWSTR(value_wide.as_ptr()),
+            flags,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut byte_count),
+        )
+    };
+    if second != ERROR_SUCCESS || byte_count % 2 != 0 {
+        return None;
+    }
+    let written = (byte_count / 2) as usize;
+    if written > buffer.len() {
+        return None;
+    }
+    buffer.truncate(written);
+    while buffer.last() == Some(&0) {
+        buffer.pop();
+    }
+    if buffer.is_empty() {
+        return None;
+    }
+    Some(OsString::from_wide(&buffer))
+}
+
 fn installed_binary() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
     #[cfg(windows)]
@@ -1085,6 +1159,23 @@ fn installed_binary() -> Result<PathBuf, String> {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths).filter(|p| p.is_absolute()) {
             candidates.push(dir.join(SNAPSHOT_EXECUTABLE));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        for (hive, subkey) in [
+            (HKEY_CURRENT_USER, "Environment"),
+            (
+                HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            ),
+        ] {
+            if let Some(paths) = windows_registry_path(hive, subkey) {
+                for dir in std::env::split_paths(&paths).filter(|p| p.is_absolute()) {
+                    candidates.push(dir.join(SNAPSHOT_EXECUTABLE));
+                }
+            }
         }
     }
     candidates
