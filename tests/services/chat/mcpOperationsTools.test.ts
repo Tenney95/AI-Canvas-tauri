@@ -35,6 +35,24 @@ afterEach(() => {
 });
 
 describe('MCP operation domains', () => {
+  it('waits for the target task, releasing on approval or cancellation without changing it', async () => {
+    const target = useAppStore.getState().createAgentTask({ ...context(), taskId: 'original', userMessageId: 'msg', goal: '测试' });
+    const tool = getAgentTool('agent_task_get')!;
+    const wait = { taskId: target.id, waitMs: 30_000 };
+    const result = tool.execute(context(), wait);
+    useAppStore.getState().updateAgentTask(target.id, { status: 'waiting_approval' });
+    expect(JSON.parse((await result).modelContent).task.status).toBe('waiting_approval');
+    useAppStore.getState().updateAgentTask(target.id, { status: 'running' });
+    const stop = new AbortController();
+    const abandoned = tool.execute({ ...context(), signal: stop.signal }, wait);
+    stop.abort();
+    await expect(abandoned).rejects.toMatchObject({ name: 'AbortError' });
+    expect(useAppStore.getState().agentTasks.find((item) => item.id === target.id)?.status).toBe('running');
+    const changed = tool.execute(context(), wait);
+    useAppStore.setState({ currentProjectId: 'episode-1' });
+    expect(await changed).toMatchObject({ status: 'error', errorCode: 'CONTEXT_REFRESH_REQUIRED' });
+  });
+
   it('registers series, voice, conversation, task and history management tools', () => {
     const ids = [
       'series_get_state', 'series_update_script', 'episode_update_outline', 'episode_move', 'episode_delete',

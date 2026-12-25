@@ -3,7 +3,7 @@
  */
 import net from 'node:net';
 import { createRequire } from 'node:module';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 // CLI 适配器由 Node 原生加载；避免 Vite 转换把 shebang 带入执行包装函数。
@@ -143,6 +143,89 @@ describe('AI Canvas MCP stdio adapter', () => {
       expect(frames[1]).toMatchObject({ method: 'requests/cancel', params: { requestId: frames[0].id } });
       expect(client.pending.size).toBe(0);
     } finally {
+      client.close();
+    }
+  });
+
+  it('isolates cancellations on a shared TCP socket and ignores the cancelled request’s late reply', async () => {
+    const frames = [];
+    let observedBoth;
+    const started = new Promise((resolve) => { observedBoth = resolve; });
+    const server = net.createServer((socket) => {
+      let buffer = '';
+      socket.setEncoding('utf8');
+      socket.on('data', (chunk) => {
+        buffer += chunk;
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          const frame = JSON.parse(line);
+          frames.push(frame);
+          if (frames.length === 2) observedBoth();
+          if (frame.method !== 'requests/cancel') continue;
+          const replies = frames.map(({ id, method, params }) => JSON.stringify({
+            version: 1, id, ok: true, result: method === 'requests/cancel' ? { cancelled: true } : { name: params.name },
+          }) + '\n');
+          socket.write(replies.join(''));
+        }
+      });
+    });
+    servers.push(server);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const client = new LoopbackClient({ port: server.address().port, token: TOKEN, timeoutMs: 2_000 });
+    const abort = new AbortController();
+    try {
+      const first = client.request('tools/call', { name: 'cancel-me' }, { signal: abort.signal });
+      const other = client.request('tools/call', { name: 'keep-me' });
+      await started;
+      abort.abort();
+      await expect(first).rejects.toMatchObject({ name: 'AbortError', stage: 'unknown' });
+      await expect(other).resolves.toEqual({ name: 'keep-me' });
+      expect(frames).toHaveLength(3);
+      expect(frames[2]).toMatchObject({ method: 'requests/cancel', params: { requestId: frames[0].id } });
+      expect(client.pending.size).toBe(0);
+    } finally { client.close(); }
+  });
+
+  it('counts the final UTF-8 request including token and newline, keeping other requests alive', async () => {
+    const client = new LoopbackClient({ port: 43123, token: TOKEN });
+    const frames = [];
+    client.socket = { destroyed: false, write: (frame) => frames.push(frame), destroy: vi.fn() };
+    const pending = client.request('tools/list', {});
+    await Promise.resolve();
+    const data = '中'.repeat(Math.floor((1024 * 1024 - 30) / 3));
+    await expect(client.request('tools/call', { data })).rejects.toMatchObject({ code: 'REQUEST_TOO_LARGE', stage: 'not_sent' });
+    expect(frames).toHaveLength(1);
+    expect(client.socket.destroy).not.toHaveBeenCalled();
+    client.handleData(JSON.stringify({ version: 1, id: JSON.parse(frames[0]).id, ok: true, result: { tools: [] } }) + '\n');
+    await expect(pending).resolves.toEqual({ tools: [] });
+    client.close();
+  });
+
+  it('applies the larger response budget per frame even when replies arrive in one chunk', async () => {
+    const client = new LoopbackClient({ port: 43123, token: TOKEN });
+    const frames = [];
+    client.socket = { destroyed: false, write: (frame) => frames.push(JSON.parse(frame)), destroy: vi.fn() };
+    const pending = Promise.all([client.request('tools/call', {}), client.request('tools/call', {})]);
+    await Promise.resolve();
+    const result = 'x'.repeat(2_200_000);
+    const chunk = frames.map(({ id }) => JSON.stringify({ version: 1, id, ok: true, result }) + '\n').join('');
+    client.handleData(chunk.slice(0, 123));
+    client.handleData(chunk.slice(123));
+    await expect(pending).resolves.toEqual([result, result]);
+    client.close();
+  });
+
+  it('preserves connection-level and request rejection codes without raw bridge messages', async () => {
+    for (const code of ['MCP_CLIENT_LIMIT_REACHED', 'MCP_AUTH_FAILED', 'MCP_REQUEST_LIMIT_REACHED']) {
+      const client = new LoopbackClient({ port: 43123, token: TOKEN });
+      client.socket = { destroyed: false, destroy: vi.fn(), write: (frame) => {
+        const id = code === 'MCP_CLIENT_LIMIT_REACHED' ? 'connect' : JSON.parse(frame).id;
+        client.handleData(JSON.stringify({ version: 1, id, ok: false, error: { code, message: TOKEN } }) + '\n');
+      } };
+      const request = client.request('tools/list', {});
+      await expect(request).rejects.toMatchObject({ code, stage: 'rejected' });
+      await expect(request).rejects.not.toThrow(TOKEN);
       client.close();
     }
   });

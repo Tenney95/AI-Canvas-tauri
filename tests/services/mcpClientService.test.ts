@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { McpClientConnection } from '../../src/types/mcpClient';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../src/services/chat/assistantScope';
+import { registerExternalMcpTools } from '../../src/services/chat/tools/externalMcpTools';
+import { getAgentTool } from '../../src/services/chat/toolRegistry';
 import { areSettingsMutationsFrozen, prepareSettingsClose, resumeSettingsPersistence } from '../../src/services/configPersistenceQueue';
 
 const sdk = vi.hoisted(() => ({
@@ -29,7 +31,7 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({ Streamabl
   constructor(_url: URL, options: { fetch: typeof fetch }) { this.fetch = options.fetch; }
 } }));
 
-import { callExternalMcp, discoverMcpTools, fingerprintMcpTool, getMcpClientOptions, parseMcpToolArguments, removeMcpClientConnection, sanitizeMcpValue, saveMcpClientConnection, selectedMcpConnection, validateMcpClientUrl } from '../../src/services/mcp/mcpClientService';
+import { callExternalMcp, discoverMcpTools, discoverSelectedMcpTools, fingerprintMcpTool, getMcpClientOptions, parseMcpToolArguments, removeMcpClientConnection, sanitizeMcpValue, saveMcpClientConnection, selectedMcpConnection, validateMcpClientUrl } from '../../src/services/mcp/mcpClientService';
 
 const tool = { name: 'lookup', description: 'Lookup records', inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } } }, annotations: { readOnlyHint: true } };
 const context = () => ({ projectId: GENERAL_ASSISTANT_SCOPE_ID, conversationId: 'conv-mcp', signal: new AbortController().signal });
@@ -288,6 +290,75 @@ describe('external MCP client boundaries', () => {
     useAppStore.setState({ conversations: [{ ...conversation, mcpSelectionRevision: 'renewed-selection' }] });
     await expect(callExternalMcp(context(), input, 'read')).rejects.toThrow('授权');
     expect(sdk.request).not.toHaveBeenCalled();
+  });
+
+  it.each(['mcp_tools_search', 'mcp_tools_describe'])('rejects late %s when A was deselected while B stays active', async (name) => {
+    const { item } = await arrange();
+    const other = { ...item, id: 'second' };
+    const conversation = useAppStore.getState().conversations[0];
+    useAppStore.setState({ config: { ...useAppStore.getState().config, mcpClientConnections: [item, other] },
+      conversations: [{ ...conversation, mcpServerIds: [item.id, other.id] }] });
+    const cleanup = registerExternalMcpTools();
+    try {
+      const discovery = getAgentTool(name)!;
+      const scope = { ...context(), taskId: 'task', mode: 'autonomous' as const };
+      const input = { serverId: item.id, toolName: tool.name };
+      let finish!: (value: { tools: typeof tool[] }) => void;
+      let started!: () => void;
+      const waiting = new Promise<void>((resolve) => { started = resolve; });
+      sdk.request.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; started(); }));
+      const result = discovery.execute(scope, input);
+      await waiting;
+      useAppStore.setState({ conversations: [{ ...conversation, mcpServerIds: [other.id], mcpSelectionRevision: 'removed' }] });
+      expect(discovery.isAvailable?.(scope)).toBe(true);
+      useAppStore.setState({ conversations: [{ ...conversation, mcpServerIds: [item.id, other.id], mcpSelectionRevision: 'restored' }] });
+      finish({ tools: [tool] });
+      expect(await result).toMatchObject({ status: 'error', retryable: false });
+      const current = await discovery.execute(scope, input);
+      expect(current.status).toBe('success');
+      expect(current.resultPolicy?.authorize?.()).toBe(true);
+      useAppStore.setState({ conversations: [{ ...conversation, mcpServerIds: [other.id], mcpSelectionRevision: 'removed-again' }] });
+      expect(current.resultPolicy?.authorize?.()).toBe(false);
+    } finally { cleanup.forEach((unregister) => unregister()); }
+  });
+
+  it('reuses an isolated discovery snapshot for browsing, but always refreshes before executing', async () => {
+    const { item, input } = await arrange();
+    const first = await discoverSelectedMcpTools(context(), item.id);
+    first.tools[0].name = 'mutated';
+    expect((await discoverSelectedMcpTools(context(), item.id)).tools[0].name).toBe('lookup');
+    expect(sdk.request).toHaveBeenCalledTimes(1);
+    sdk.request.mockResolvedValue({ tools: [{ ...tool, description: 'Changed definition' }] });
+    await expect(callExternalMcp(context(), input, 'read')).rejects.toThrow('重新授权');
+    expect(sdk.request.mock.calls.map(([message]) => message.method)).toEqual(['tools/list', 'tools/list']);
+    expect((await discoverSelectedMcpTools(context(), item.id)).tools[0].description).toBe('Changed definition');
+    expect(sdk.request).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates cached directories by selection revision and expiry', async () => {
+    const { item } = await arrange();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      await discoverSelectedMcpTools(context(), item.id);
+      now.mockReturnValue(17000);
+      await discoverSelectedMcpTools(context(), item.id);
+      expect(sdk.request).toHaveBeenCalledTimes(2);
+      const conversation = useAppStore.getState().conversations[0];
+      useAppStore.setState({ conversations: [{ ...conversation, mcpSelectionRevision: 'renewed' }] });
+      await discoverSelectedMcpTools(context(), item.id);
+      expect(sdk.request).toHaveBeenCalledTimes(3);
+    } finally { now.mockRestore(); }
+  });
+
+  it('accepts 32 discovery pages and never requests a 33rd', async () => {
+    const { item } = await arrange();
+    let pages = 0;
+    sdk.request.mockImplementation(async () => ({ tools: [], nextCursor: ++pages === 32 ? undefined : String(pages) }));
+    expect(await discoverMcpTools(item.id)).toEqual([]);
+    expect(pages).toBe(32);
+    sdk.request.mockImplementation(async () => ({ tools: [], nextCursor: String(++pages) }));
+    await expect(discoverMcpTools(item.id)).rejects.toThrow('分页过多');
+    expect(pages).toBe(64);
   });
 
   it('revokes a selected service while discovery is pending', async () => {

@@ -12,7 +12,13 @@ import { deleteAppSecret, writeAppSecret } from '../providerSecretService';
 import { areSettingsMutationsFrozen, registerSettingsProducer } from '../configPersistenceQueue';
 
 const entries = new Map<string, { config: string; abort: AbortController; client: Client; ready: Promise<Client> }>();
-const calls = new Map<AbortController, { projectId: string; conversationId: string; serverId: string; selectionRevision: string }>();
+type McpCallScope = { projectId: string; conversationId: string; serverId: string; revision: string; selectionRevision: string };
+type McpCallContext = { projectId: string; conversationId: string; signal: AbortSignal };
+const calls = new Map<AbortController, McpCallScope>();
+const CATALOG_TTL_MS = 15_000;
+const MAX_CACHED_CATALOGS = 4;
+const MAX_CACHED_CATALOG_BYTES = 1024 * 1024;
+const catalogCache = new Map<string, { scope: McpCallScope; expiresAt: number; tools: McpClientToolInfo[] }>();
 const connectionMutations = new Map<string, Promise<void>>();
 const pendingConnectionMutations = new Set<Promise<void>>();
 let subscribed = false;
@@ -31,6 +37,7 @@ if (import.meta.hot) import.meta.hot.dispose(() => {
   for (const abort of calls.keys()) abort.abort();
   entries.clear();
   calls.clear();
+  catalogCache.clear();
 });
 
 export function validateMcpClientUrl(value: string): string {
@@ -66,10 +73,36 @@ export function getMcpSelectionRevision(conversationId: string): string {
   return useAppStore.getState().conversations.find((item) => item.id === conversationId)?.mcpSelectionRevision ?? 'legacy';
 }
 
+function selectionCurrent(scope: McpCallScope): boolean {
+  const item = selectedMcpConnection(scope, scope.serverId);
+  return !!item && item.revision === scope.revision
+    && getMcpSelectionRevision(scope.conversationId) === scope.selectionRevision;
+}
+
+function bindSelection(context: McpCallContext, item: McpClientConnection) {
+  context.signal.throwIfAborted();
+  const scope = { projectId: context.projectId, conversationId: context.conversationId, serverId: item.id,
+    revision: item.revision, selectionRevision: getMcpSelectionRevision(context.conversationId) };
+  const abort = new AbortController();
+  const cancel = () => abort.abort();
+  context.signal.addEventListener('abort', cancel, { once: true });
+  calls.set(abort, scope);
+  return {
+    scope,
+    signal: abort.signal,
+    authorize: () => !abort.signal.aborted && selectionCurrent(scope),
+    release: () => {
+      calls.delete(abort);
+      context.signal.removeEventListener('abort', cancel);
+    },
+  };
+}
+
 async function synchronize(): Promise<unknown> {
   const connections = useAppStore.getState().config.mcpClientConnections ?? [];
   const key = JSON.stringify(connections);
   if (key === configKey) return nativeSync;
+  catalogCache.clear();
   for (const [id, entry] of entries) {
     if (!connections.some((item) => item.id === id && item.enabled && JSON.stringify(item) === entry.config)) {
       entry.abort.abort();
@@ -94,11 +127,18 @@ function initialize(): void {
   subscribed = true;
   unregisterSettingsProducer = registerSettingsProducer(drainConnectionMutations);
   unsubscribe = useAppStore.subscribe((state, previous) => {
-    if (state.config.mcpClientConnections !== previous.config.mcpClientConnections) {
+    const changed = state.config.mcpClientConnections !== previous.config.mcpClientConnections;
+    if (changed) {
       void synchronize().catch(() => { configKey = ''; });
     }
+    // 消息增量、节点移动等无关更新不扫描会话授权。整剧归属变化也要触发撤销。
+    if (!changed && previous.projects === state.projects && previous.conversations === state.conversations
+      && previous.currentProjectId === state.currentProjectId) return;
     for (const [abort, call] of calls) {
-      if (!selectedMcpConnection(call, call.serverId) || getMcpSelectionRevision(call.conversationId) !== call.selectionRevision) abort.abort();
+      if (!selectionCurrent(call)) abort.abort();
+    }
+    for (const [id, entry] of catalogCache) {
+      if (!selectionCurrent(entry.scope) || entry.expiresAt <= Date.now()) catalogCache.delete(id);
     }
   });
 }
@@ -112,6 +152,7 @@ class McpSessionExpiredError extends Error {
 function closeExpiredClient(serverId: string, client: Client): void {
   const entry = entries.get(serverId);
   if (entry?.client !== client) return;
+  catalogCache.delete(serverId);
   entries.delete(serverId);
   entry.abort.abort();
   void client.close().catch(() => undefined);
@@ -202,6 +243,8 @@ export async function fingerprintMcpTool(value: unknown): Promise<string> {
 
 /** 每次调用前刷新目录；不把服务 instructions 注入系统提示词。 */
 export async function discoverMcpTools(serverId: string, signal?: AbortSignal): Promise<McpClientToolInfo[]> {
+  // 设置页同步和执行前校验必须直连，旧浏览目录不参与授权或执行。
+  catalogCache.delete(serverId);
   const item = connection(serverId);
   try {
     return await discoverMcpToolsOnce(item, signal);
@@ -212,17 +255,43 @@ export async function discoverMcpTools(serverId: string, signal?: AbortSignal): 
   }
 }
 
+/** 会话内浏览和结果回读均绑定原选择。设置页的独立发现不要求会话。 */
+export async function discoverSelectedMcpTools(context: McpCallContext, serverId: string) {
+  const item = selectedMcpConnection(context, serverId);
+  if (!item) throw new Error('本会话未启用该 MCP 连接');
+  const binding = bindSelection(context, item);
+  try {
+    const cached = catalogCache.get(serverId);
+    const reuse = cached && cached.expiresAt > Date.now() && cached.scope.projectId === context.projectId
+      && cached.scope.conversationId === context.conversationId && selectionCurrent(cached.scope);
+    const tools = reuse ? structuredClone(cached.tools) : await discoverMcpTools(serverId, binding.signal);
+    if (!binding.authorize()) throw new Error('MCP 连接、工具授权或会话选择已变化，请重新发现工具');
+    // 每个服务只保留一份短时快照。大型目录可正常读取，不长驻内存。
+    if (!reuse && new TextEncoder().encode(JSON.stringify(tools)).byteLength <= MAX_CACHED_CATALOG_BYTES) {
+      if (!catalogCache.has(serverId) && catalogCache.size >= MAX_CACHED_CATALOGS) catalogCache.delete(catalogCache.keys().next().value!);
+      catalogCache.set(serverId, { scope: binding.scope, tools: structuredClone(tools), expiresAt: Date.now() + CATALOG_TTL_MS });
+    }
+    return { item, tools, authorize: binding.authorize };
+  } finally {
+    binding.release();
+  }
+}
+
 async function discoverMcpToolsOnce(item: McpClientConnection, signal?: AbortSignal): Promise<McpClientToolInfo[]> {
   const client = await getClient(item, signal);
   try {
     const tools: McpClientToolInfo[] = [];
     const cursors = new Set<string>();
+    const names = new Set<string>();
     let cursor: string | undefined;
     do {
+      signal?.throwIfAborted();
       const page = await client.request({ method: 'tools/list', params: cursor ? { cursor } : {} }, ListToolsResultSchema, { signal, timeout: 30_000 });
       for (const tool of page.tools) {
+        signal?.throwIfAborted();
         if (tool.execution?.taskSupport === 'required') continue; // 首期仅同步工具，不接 MCP 后台任务。
-        if (tools.length >= 256 || tools.some((existing) => existing.name === tool.name)) throw new Error('MCP 工具目录过大或名称重复');
+        if (tools.length >= 256 || names.has(tool.name)) throw new Error('MCP 工具目录过大或名称重复');
+        names.add(tool.name);
         const identity = { name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema, annotations: tool.annotations, outputSchema: tool.outputSchema, execution: tool.execution };
         if (new TextEncoder().encode(JSON.stringify(identity)).length > 32_768) throw new Error('MCP 单个工具定义超过 32 KiB');
         tools.push({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema,
@@ -231,8 +300,9 @@ async function discoverMcpToolsOnce(item: McpClientConnection, signal?: AbortSig
       cursor = page.nextCursor;
       if (cursor && cursors.has(cursor)) throw new Error('MCP 目录分页游标重复');
       if (cursor) cursors.add(cursor);
-      if (cursors.size > 32) throw new Error('MCP 目录分页过多');
+      if (cursors.size >= 32) throw new Error('MCP 目录分页过多');
     } while (cursor);
+    signal?.throwIfAborted();
     if (connection(item.id).revision !== item.revision) throw new Error('MCP 配置已变更');
     return tools;
   } catch (error) {
@@ -271,7 +341,7 @@ export function parseMcpToolArguments(value: string): Record<string, unknown> {
 }
 
 export async function callExternalMcp(
-  context: { projectId: string; conversationId: string; signal: AbortSignal },
+  context: McpCallContext,
   input: { serverId: string; toolName: string; arguments: Record<string, unknown>; revision?: string; fingerprint?: string; selectionRevision?: string },
   access: 'read' | 'write',
 ): Promise<{ isError: boolean; text: string; truncated: boolean }> {
@@ -285,31 +355,27 @@ export async function callExternalMcp(
     return item;
   };
   const item = assertAuthorized();
-  const abort = new AbortController();
-  const cancel = () => abort.abort();
-  context.signal.addEventListener('abort', cancel, { once: true });
-  calls.set(abort, { projectId: context.projectId, conversationId: context.conversationId, serverId: item.id, selectionRevision: getMcpSelectionRevision(context.conversationId) });
+  const binding = bindSelection(context, item);
   try {
-    const tools = await discoverMcpTools(item.id, abort.signal);
+    const tools = await discoverMcpTools(item.id, binding.signal);
     const tool = tools.find((candidate) => candidate.name === input.toolName);
     if (!tool || tool.fingerprint !== input.fingerprint) throw new Error('MCP 工具定义已变更，请在设置中重新授权');
     assertAuthorized();
-    const client = await getClient(item, abort.signal);
+    const client = await getClient(item, binding.signal);
     assertAuthorized();
-    const result = await client.request({ method: 'tools/call', params: { name: input.toolName, arguments: input.arguments } }, CallToolResultSchema, { signal: abort.signal, timeout: 65_000 }).catch((error: unknown) => {
+    const result = await client.request({ method: 'tools/call', params: { name: input.toolName, arguments: input.arguments } }, CallToolResultSchema, { signal: binding.signal, timeout: 65_000 }).catch((error: unknown) => {
       if (error instanceof McpSessionExpiredError) closeExpiredClient(item.id, client);
       throw error;
     });
     assertAuthorized();
-    if (abort.signal.aborted) throw new Error('MCP 请求已取消');
+    binding.signal.throwIfAborted();
     // 仅把文本/结构化结果交给模型，外部图片和资源链接不会自动读取或持久化。
     const blocks = result.content.filter((block) => block.type === 'text').map((block) => block.text as string);
     if (result.structuredContent) blocks.push(JSON.stringify(result.structuredContent));
     const raw = blocks.join('\n') || '服务已返回，无文本内容';
     return { isError: result.isError === true, text: sanitizeMcpText(raw), truncated: raw.length > 20_000 };
   } finally {
-    calls.delete(abort);
-    context.signal.removeEventListener('abort', cancel);
+    binding.release();
   }
 }
 

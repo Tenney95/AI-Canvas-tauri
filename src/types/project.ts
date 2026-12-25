@@ -161,6 +161,8 @@ export interface EpisodeContext extends Omit<ProjectContext, 'kind'> {
   kind: 'episode';
   episodeId: string;
   episodeRevision: number;
+  /** 分集正文独立于分集元数据更新。仅在读取了正文的快照上携带。 */
+  episodeContentRevision?: number;
   sourceHash?: string;
 }
 export interface CanvasContext extends Omit<ProjectContext, 'kind'> {

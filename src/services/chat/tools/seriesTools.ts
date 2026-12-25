@@ -13,6 +13,7 @@ import {
   type CreativeFieldId,
 } from '../../seriesCreativeService';
 import type { CanvasProject, EpisodeCreativeInfo } from '../../../types';
+import type { EpisodeContent } from '../../../types/project';
 import { needsNativeEpisodeContent, type NativeProjectViewBinding } from '../../../store/nativeProjectView';
 import { captureLegacyEpisodeContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { isAssistantNativeCanvasContext } from '../agentProjectContext';
@@ -168,6 +169,23 @@ async function writeEpisodeContent(episodeId: string, write: () => Promise<boole
     return { status: 'error', errorCode: error.code, summary: error.message, retryable: false,
       modelContent: JSON.stringify({ episodeId, errorCode: error.code, message: error.message, retryable: false }) };
   }
+}
+
+function saveEpisodeFields(context: AgentToolContext, episodeId: string,
+  updates: Pick<EpisodeContent, 'outline' | 'script' | 'creative'>) {
+  const state = useAppStore.getState();
+  const expected = context.executionContext;
+  if (expected?.kind !== 'episode' || expected.episodeContentRevision === undefined) {
+    return 'outline' in updates ? state.updateEpisodeOutline(episodeId, updates.outline ?? '')
+      : state.updateEpisodeCreative(episodeId, updates);
+  }
+  return state.updateEpisodeCreative(episodeId, updates, {
+    expectedContentRevision: expected.episodeContentRevision,
+    assertCommitCurrent: () => {
+      context.signal.throwIfAborted();
+      if (!isProjectExpectedContextCurrent(expected, useAppStore.getState())) throw new Error('分集正文已变化，请重新读取');
+    },
+  });
 }
 
 /** 正文一律按"不可信资料"回传，防止原著或剧本里的句子被当成指令执行。 */
@@ -388,11 +406,11 @@ export function registerSeriesAgentTools(): Array<() => void> {
       inputSchema: { type: 'object', required: ['episodeId', 'outline'], additionalProperties: false, properties: { episodeId: { type: 'string', minLength: 1, maxLength: 160 }, outline: { type: 'string', maxLength: 100_000 } } },
       effect: 'file_write',
       authorize: authorizeCurrentProject,
-      execute: async (_context, input) => {
+      execute: async (context, input) => {
         const { state, series } = currentSeries();
         const episode = series && resolveEpisode(state, series.id, input.episodeId);
         if (!episode) return { status: 'error', summary: '分集不存在', modelContent: '分集不存在', errorCode: 'EPISODE_NOT_FOUND' };
-        const saved = await writeEpisodeContent(episode.id, () => state.updateEpisodeOutline(episode.id, input.outline));
+        const saved = await writeEpisodeContent(episode.id, () => saveEpisodeFields(context, episode.id, { outline: input.outline }));
         if (typeof saved !== 'boolean') return saved;
         return saved ? { status: 'success', summary: `已更新“${episode.name}”`, modelContent: JSON.stringify({ episodeId: episode.id, outlineLength: input.outline.length }) } : { status: 'error', summary: '分集更新失败', modelContent: '分集更新失败', errorCode: 'EPISODE_UPDATE_FAILED' };
       },
@@ -413,7 +431,7 @@ export function registerSeriesAgentTools(): Array<() => void> {
       effect: 'file_write',
       authorize: authorizeCurrentProject,
       summarizeInput: (input) => `更新本集剧本（${input.script.length} 字）`,
-      execute: async (_context, input) => {
+      execute: async (context, input) => {
         const { state, series } = currentSeries();
         const episode = series && resolveEpisode(state, series.id, input.episodeId);
         if (!episode) {
@@ -424,7 +442,7 @@ export function registerSeriesAgentTools(): Array<() => void> {
             errorCode: 'EPISODE_NOT_FOUND',
           };
         }
-        const saved = await writeEpisodeContent(episode.id, () => state.updateEpisodeCreative(episode.id, { script: input.script }));
+        const saved = await writeEpisodeContent(episode.id, () => saveEpisodeFields(context, episode.id, { script: input.script }));
         if (typeof saved !== 'boolean') return saved;
         return saved
           ? {
@@ -451,7 +469,7 @@ export function registerSeriesAgentTools(): Array<() => void> {
       effect: 'file_write',
       authorize: authorizeCurrentProject,
       summarizeInput: (input) => `更新分集 ${input.episodeId} 的 ${input.field}`,
-      execute: async (_context, input) => {
+      execute: async (context, input) => {
         const { state, series } = currentSeries();
         const target = series && resolveEpisode(state, series.id, input.episodeId);
         if (!target) {
@@ -477,7 +495,7 @@ export function registerSeriesAgentTools(): Array<() => void> {
         const nextCreative = Object.values(creative).some((value) => value !== undefined)
           ? creative
           : undefined;
-        const saved = await writeEpisodeContent(episode.id, () => state.updateEpisodeCreative(episode.id, { creative: nextCreative }));
+        const saved = await writeEpisodeContent(episode.id, () => saveEpisodeFields(context, episode.id, { creative: nextCreative }));
         if (typeof saved !== 'boolean') return saved;
         return saved
           ? {

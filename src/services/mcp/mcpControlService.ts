@@ -14,7 +14,7 @@ import type { AgentStep, AgentTask, McpOperationIdentity, McpOperationReceipt } 
 import type { ProjectExpectedContext } from '../../types/project';
 import { captureLegacyEpisodeContext, captureLegacyProjectExpectedContext, isProjectExpectedContextCurrent } from '../projectExecutionContext';
 import { validateAgentToolInput } from '../chat/agentToolSchemas';
-import { getMcpProjectContextRequirement, isMcpProjectContextCompatible } from './mcpProjectContext';
+import { getMcpProjectContextRequirement, isMcpEpisodeContentWrite, isMcpProjectContextCompatible } from './mcpProjectContext';
 import type {
   McpBridgeRequestEvent,
   McpToolCallResult,
@@ -28,10 +28,7 @@ import {
   transitionAgentTask,
   waitForAgentApproval,
 } from '../chat/agentTaskControl';
-import {
-  getAgentTool,
-  getAvailableAgentTools,
-} from '../chat/toolRegistry';
+import { getAgentTool } from '../chat/toolRegistry';
 import {
   listenForMcpBridgeRequests,
   respondToMcpBridge,
@@ -39,6 +36,7 @@ import {
 import {
   buildMcpToolOverview,
   decodeMcpToolCallEnvelope,
+  getAvailableMcpBusinessTools,
   getConfiguredMcpToolExposure,
   isMcpDiscoveryTool,
   MCP_CALL_DESCRIPTOR,
@@ -234,9 +232,7 @@ export async function listMcpTools(
   ];
   if (exposure === 'compact') return discovery;
   // 发现没有业务调用，不创建任何持久化审计域；fixture也不能污染正式DB。
-  const tools = getAvailableAgentTools(discoveryContext).filter((definition) => !isMcpDiscoveryTool(definition.id)
-    && (getMcpProjectContextRequirement(definition) !== 'canvas' || discoveryContext.projectScope.kind === 'canvas'))
-    .map(toMcpToolDescriptor);
+  const tools = getAvailableMcpBusinessTools(discoveryContext).map(toMcpToolDescriptor);
   return [...discovery, ...tools];
 }
 
@@ -308,7 +304,14 @@ async function callMcpTool(
   if (isMcpGlobalTool(name) && !isMcpDiscoveryTool(name)) {
     readContext = captureLegacyProjectExpectedContext(useAppStore.getState(), 'global');
   } else if (name === 'episode_read' && typeof input.episodeId === 'string') {
-    readContext = captureLegacyEpisodeContext(useAppStore.getState(), input.episodeId) ?? readContext;
+    readContext = captureLegacyEpisodeContext(useAppStore.getState(), input.episodeId, { includeContentRevision: true }) ?? readContext;
+  } else if (name === 'agent_task_get' && input.waitMs && readContext.kind === 'canvas') {
+    // 目标任务自己可能推进画布版本。等待结果只绑定作品，不能用作画布写入的前置条件。
+    readContext = captureLegacyProjectExpectedContext(useAppStore.getState(), 'project');
+  }
+  if (isMcpEpisodeContentWrite(name) && readContext.modelGeneration > 0
+    && (expectedContext?.kind !== 'episode' || expectedContext.episodeContentRevision === undefined)) {
+    return protocolError('CONTEXT_REFRESH_REQUIRED', '请先用 episode_read 读取目标稿件，再通过 tools_call 原样提交带正文版本的新版上下文');
   }
   if (typed && definition?.effect !== 'read' && !expectedContext) {
     return protocolError('CONTEXT_REFRESH_REQUIRED', '新版变更必须携带先前读取的expectedContext，请重新读取并判断原意图');
@@ -470,7 +473,24 @@ async function callMcpTool(
   let executionResult: Awaited<ReturnType<
     typeof import('../chat/agentToolExecution')['executeRegisteredAgentToolCall']
   >> | undefined;
+  // 其他分集可能仅加载了目录。只记录首次加载的正文版本，不能把读取后的编辑当成本次读取的版本。
+  let releaseEpisodeRead: (() => void) | undefined;
   try {
+    if (name === 'episode_read' && readContext.kind === 'episode' && readContext.modelGeneration > 0
+      && readContext.episodeContentRevision === undefined) {
+      const initial = readContext;
+      const captureLoadedRevision = () => {
+        if (readContext !== initial) return;
+        const state = useAppStore.getState();
+        if (!isProjectExpectedContextCurrent(initial, state)) return;
+        const loaded = captureLegacyEpisodeContext(state, initial.episodeId, { includeContentRevision: true });
+        if (loaded?.episodeContentRevision !== undefined) readContext = { ...initial, episodeContentRevision: loaded.episodeContentRevision };
+      };
+      captureLoadedRevision();
+      if (readContext === initial) releaseEpisodeRead = useAppStore.subscribe((state, previous) => {
+        if (state.projects !== previous.projects) captureLoadedRevision();
+      });
+    }
     const finalTask = await runAgentTask(task.id, async (signal) => {
       const { executeRegisteredAgentToolCall } = await import('../chat/agentToolExecution');
       assertMcpRequestActive(request, active);
@@ -523,6 +543,8 @@ async function callMcpTool(
       }
     }
     const refreshRequired = typed && (executionResult?.summary.errorCode === 'CONTEXT_REFRESH_REQUIRED'
+      || isError && isMcpEpisodeContentWrite(name) && expectedContext?.kind === 'episode'
+        && !isProjectExpectedContextCurrent(expectedContext, useAppStore.getState())
       || !executionResult && (finalTask.errorMessage === 'CONTEXT_REFRESH_REQUIRED' || contextChanged(false)));
     const resultContent = refreshRequired
       ? [{ type: 'text' as const, text: JSON.stringify({ errorCode: 'CONTEXT_REFRESH_REQUIRED', summary: '执行上下文已变化，请先核对原操作并重新读取，勿自动重投', retryable: false }) }]
@@ -531,6 +553,10 @@ async function callMcpTool(
     // 只读结果的上下文属于开始读取的同一快照，不能附上切换后的新上下文误导下一次写入。
     const readStillCurrent = definition?.effect !== 'read' || isProjectExpectedContextCurrent(readContext, useAppStore.getState());
     if (!readStillCurrent && !operationIdentity) return protocolError('CONTEXT_REFRESH_REQUIRED', '读取期间项目上下文已变化，请重新读取后判断原意图');
+    if (!isError && name === 'episode_read' && readContext.modelGeneration > 0
+      && (readContext.kind !== 'episode' || readContext.episodeContentRevision === undefined)) {
+      return protocolError('CONTEXT_REFRESH_REQUIRED', '分集正文版本不可用，请重新读取目标稿件');
+    }
     const content = definition?.effect === 'read' && !isError
       ? [...resultContent, { type: 'text' as const, text: JSON.stringify({ expectedContext: readContext }) }] : resultContent;
     return {
@@ -550,6 +576,7 @@ async function callMcpTool(
       text: JSON.stringify({ errorCode: 'MCP_OPERATION_INTERRUPTED', retryable: false,
         operation: operation ?? { operationId: operationIdentity.bindingId, taskId: task.id, status: 'unknown', retryable: false } }) }] };
   } finally {
+    releaseEpisodeRead?.();
     clearSkillReadTask(task.id);
     clearSkillCatalogTask(task.id);
   }

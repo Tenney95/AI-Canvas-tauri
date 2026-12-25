@@ -12,7 +12,7 @@ import { validateAgentToolInput, type AgentToolSchema } from '../chat/agentToolS
 import { AGENT_NODE_LAYOUT_GUIDANCE } from '../chat/agentCanvasLayout';
 import { isMcpGlobalContext } from './mcpSettingsScope';
 import { parseProjectExpectedContext } from '../projectExecutionContext';
-import { getMcpProjectContextRequirement } from './mcpProjectContext';
+import { describeMcpProjectContext, getMcpProjectContextRequirement } from './mcpProjectContext';
 import {
   getAvailableAgentTools,
   type AgentToolContext,
@@ -95,7 +95,7 @@ export const MCP_CALL_DESCRIPTOR: McpToolDescriptor = {
       name: { type: 'string', minLength: 1, maxLength: 128, description: '搜索结果中的工具名。' },
       arguments: { type: 'object', additionalProperties: true, description: '符合目标工具完整 schema 的参数对象；无参数时传 {}。' },
       schemaVersion: { type: 'integer', enum: [2], description: '新版上下文信封版本；声明后不再接受旧expectedProjectId/expectedRevision。' },
-      expectedContext: { type: 'object', additionalProperties: true, description: '原样传递先前读取的schemaVersion=2上下文。kind为global/project/episode/canvas，含modelGeneration和相应身份/epoch/revision；canvas.episodeId可为null。宿主严格校验字段。runtimeEpoch跨CLI连接稳定、重启失效，不是鉴权令牌。' },
+      expectedContext: { type: 'object', additionalProperties: true, description: '原样传递先前读取的schemaVersion=2上下文。按目录 context.readFirst 读取，kind 必须属于 context.accepts。新版分集改稿通过 episode_read 获取 episodeContentRevision。canvas.episodeId 可为 null。runtimeEpoch 跨 CLI 连接稳定，重启失效。' },
       expectedProjectId: { type: 'string', minLength: 1, maxLength: 180, description: '上次读取返回的 projectId；在创建任务与实际执行前确认仍为此项目。' },
       expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: '上次读取返回的 revision；必须同时提供 expectedProjectId。冲突时只读核实，不自动重试写入。' },
       operationKey: { type: 'string', minLength: 1, maxLength: 128, description: '当前项目 canvas_write/media_generation 可选幂等键，仅用字母数字和 . _ : -；同一意图重查保留原 key。重复键只返回原回执，不重投；不同输入必须是新的已规划意图。' },
@@ -136,7 +136,11 @@ export function toMcpToolDescriptor(definition: AgentToolDefinition): McpToolDes
     : definition.id === 'tools_describe'
       ? '读取参数：已打开项目后，调用 tools_describe({"names":["canvas_query"]}) 获取完整参数，再用 tools_call 执行。未打开项目时先只读取 project_list、project_open；不要将未激活的画布工具混入同一批。搜索已返回完整 schema 时无需重复读取。'
       : '';
-  const description = [introduction, definition.description, showConnectionRules ? MCP_CONNECTION_RULES : '']
+  const context = describeMcpProjectContext(definition);
+  const guidance = context.readFirst
+    ? `先用 ${context.readFirst} 取得 ${context.accepts.join('/')} 上下文，用 tools_call 的 V2 信封原样传回 expectedContext。${context.requiresEpisodeContentRevision ? '新版分集须保留 episodeContentRevision。' : ''}`
+    : '';
+  const description = [introduction, definition.description, guidance, showConnectionRules ? MCP_CONNECTION_RULES : '']
     .filter(Boolean).join('\n');
   return {
     name: definition.id, title: definition.title,
@@ -145,20 +149,20 @@ export function toMcpToolDescriptor(definition: AgentToolDefinition): McpToolDes
   };
 }
 
-function availableTools(context: Omit<AgentToolContext, 'signal'>): AgentToolDefinition[] {
+export function getAvailableMcpBusinessTools(context: Omit<AgentToolContext, 'signal'>): AgentToolDefinition[] {
   const target = context.executionContext ?? context.projectScope;
-  return getAvailableAgentTools(context).filter((tool) => !isMcpDiscoveryTool(tool.id)
+  // 每个 MCP 请求都会新建任务，无法沿用上一任务的结果引用。
+  return getAvailableAgentTools(context).filter((tool) => !isMcpDiscoveryTool(tool.id) && tool.id !== 'agent_result_read'
     && (target === undefined || getMcpProjectContextRequirement(tool) !== 'canvas' || target.kind === 'canvas'));
 }
 
 /** 初始简介仅展示潜在能力，不改变真实 MCP 上下文或执行阶段的允许列表。 */
 export function buildMcpToolOverview(context: Omit<AgentToolContext, 'signal'>): string {
-  const currentIds = new Set(availableTools(context).map((tool) => tool.id));
+  const currentIds = new Set(getAvailableMcpBusinessTools(context).map((tool) => tool.id));
   const candidates = (isMcpGlobalContext(context)
-    ? getAvailableAgentTools({ taskId: context.taskId, projectId: context.projectId,
+    ? getAvailableMcpBusinessTools({ taskId: context.taskId, projectId: context.projectId,
       conversationId: context.conversationId, mode: context.mode, baseRevision: context.baseRevision, skillReadBudget: context.skillReadBudget })
-      .filter((tool) => !isMcpDiscoveryTool(tool.id))
-    : availableTools({ ...context, toolAllowlist: undefined }))
+    : getAvailableMcpBusinessTools({ ...context, toolAllowlist: undefined }))
     .sort((a, b) => a.id.localeCompare(b.id));
   const introduction = [
     `当前环境工具简介目录（${candidates.length} 项），简介不含参数。`,
@@ -203,6 +207,7 @@ function categoryId(tool: AgentToolDefinition): string {
 function entry(tool: AgentToolDefinition, full: boolean): McpToolCatalogEntry {
   return {
     name: tool.id, title: tool.title, category: categoryId(tool), effect: tool.effect,
+    context: describeMcpProjectContext(tool),
     description: full ? tool.description : tool.description.slice(0, 120),
     descriptionTruncated: !full && tool.description.length > 120,
     ...(full ? { inputSchema: tool.inputSchema } : {}),
@@ -255,7 +260,7 @@ export function searchMcpToolCatalog(
   input: McpToolSearchInput,
 ): McpToolCatalogResult {
   if (!validateAgentToolInput(MCP_SEARCH_SCHEMA, input).valid) throw new Error('工具搜索参数无效');
-  const tools = availableTools(context);
+  const tools = getAvailableMcpBusinessTools(context);
   const query = normalize(input.query ?? '');
   const category = normalize(input.category ?? '');
   const offset = input.offset ?? 0;
@@ -299,7 +304,7 @@ export function describeMcpToolCatalog(
   input: McpToolDescribeInput,
 ): McpToolCatalogResult {
   if (!validateAgentToolInput(MCP_DESCRIBE_SCHEMA, input).valid) throw new Error('每次需要读取 1 至 3 个工具名');
-  const current = new Map(availableTools(context).map((tool) => [tool.id, tool]));
+  const current = new Map(getAvailableMcpBusinessTools(context).map((tool) => [tool.id, tool]));
   const selected = [...new Set(input.names)].map((name) => current.get(name));
   if (selected.some((tool) => !tool)) {
     throw new Error(isMcpGlobalContext(context) ? OPEN_PROJECT_GUIDANCE : '请求的工具不可用或未注册，请重新搜索当前可用工具');

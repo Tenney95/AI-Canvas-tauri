@@ -31,6 +31,8 @@ export type NativeProjectWriteBlock = Exclude<NativeProjectPendingTransfer, { ki
 
 export interface EpisodeCreativeWriteOptions {
   expected?: TeamEpisodeTarget;
+  /** 读取稿件时的内容版本，排队后不得改用当前版本。 */
+  expectedContentRevision?: number;
   /** 仅可信工作台宿主可在已加载的同一剧集中保存明确目标，不代表画布写权限。 */
   allowSameSeries?: boolean;
   /** 工作台显式用已提交正文生成新的 TXT，旧文件保留。 */

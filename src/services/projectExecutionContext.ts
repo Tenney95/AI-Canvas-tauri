@@ -27,7 +27,7 @@ export function parseProjectExpectedContext(input: unknown): ProjectExpectedCont
   const required = value.kind === 'global' ? [...common, 'catalogRevision'] : value.kind === 'project' ? project
     : value.kind === 'episode' ? [...project, 'episodeId', 'episodeRevision']
       : value.kind === 'canvas' ? [...project, 'canvasId', 'episodeId', 'canvasEpoch', 'canvasRevision'] : fail();
-  const allowed = [...required, 'runtimeEpoch', ...(value.kind === 'episode' ? ['sourceHash'] : [])];
+  const allowed = [...required, 'runtimeEpoch', ...(value.kind === 'episode' ? ['episodeContentRevision', 'sourceHash'] : [])];
   if (Object.getOwnPropertyNames(input).some((key) => !allowed.includes(key))
     || required.some((key) => !Object.hasOwn(value, key))
     || value.schemaVersion !== 2 || !integer(value.modelGeneration)) return fail();
@@ -37,6 +37,7 @@ export function parseProjectExpectedContext(input: unknown): ProjectExpectedCont
   else {
     if (!id(value.projectId) || !integer(value.projectEpoch)) return fail();
     if (value.kind === 'episode' && (!id(value.episodeId) || !integer(value.episodeRevision)
+      || value.episodeContentRevision !== undefined && !integer(value.episodeContentRevision)
       || value.sourceHash !== undefined && (typeof value.sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(value.sourceHash)))) return fail();
     if (value.kind === 'canvas' && (!id(value.canvasId) || value.episodeId !== null && !id(value.episodeId)
       || !integer(value.canvasEpoch) || !integer(value.canvasRevision))) return fail();
@@ -90,7 +91,8 @@ export function captureLegacyCanvasContext(state: ProjectExecutionContextState):
     projectId: owner.id, projectEpoch: owner.exchangeEpoch ?? 0, canvasId: current.id,
     episodeId: current.parentId ? current.id : null, canvasEpoch: current.exchangeEpoch ?? 0, canvasRevision: revision };
 }
-export function captureLegacyEpisodeContext(state: ProjectExecutionContextState, episodeId: string): EpisodeContext | null {
+export function captureLegacyEpisodeContext(state: ProjectExecutionContextState, episodeId: string,
+  options?: { includeContentRevision?: boolean }): EpisodeContext | null {
   if (state.projectExecutionContext !== undefined) {
     if (state.projectExecutionContext === null) return null;
     const context = parseProjectExpectedContext(state.projectExecutionContext);
@@ -103,6 +105,8 @@ export function captureLegacyEpisodeContext(state: ProjectExecutionContextState,
     if (!view?.episodeId || !view.canvasId || candidates[0].id !== view.canvasId || !integer(view.episodeRevision)) return null;
     return { kind: 'episode', schemaVersion: 2, modelGeneration: context.modelGeneration,
       projectId: context.projectId, projectEpoch: context.projectEpoch, episodeId: view.episodeId,
+      ...(options?.includeContentRevision && integer(view.episodeContentRevision)
+        ? { episodeContentRevision: view.episodeContentRevision } : {}),
       episodeRevision: view.episodeRevision, ...(context.runtimeEpoch === undefined ? {} : { runtimeEpoch: context.runtimeEpoch }) };
   }
   const target = legacyTarget(state), episode = state.projects?.find((item) => item.id === episodeId);
@@ -145,14 +149,17 @@ export function isProjectExpectedContextCurrent(expected: ProjectExpectedContext
     if ('kind' in state) {
       actual = parseProjectExpectedContext(state);
       if (parsed.kind === 'project' && actual.kind !== 'global') actual = projectPart(actual);
-    } else actual = parsed.kind === 'episode' ? captureLegacyEpisodeContext(state, parsed.episodeId)
+    } else actual = parsed.kind === 'episode' ? captureLegacyEpisodeContext(state, parsed.episodeId, { includeContentRevision: true })
       : captureLegacyProjectExpectedContext(state, parsed.kind);
     if (!actual || actual.kind !== parsed.kind || options.checkRuntimeEpoch !== false && actual.runtimeEpoch !== parsed.runtimeEpoch
       || actual.modelGeneration !== parsed.modelGeneration) return false;
     if (parsed.kind === 'global' && actual.kind === 'global') return actual.catalogRevision === parsed.catalogRevision;
     if (parsed.kind === 'global' || actual.kind === 'global' || actual.projectId !== parsed.projectId || actual.projectEpoch !== parsed.projectEpoch) return false;
     if (parsed.kind === 'episode' && actual.kind === 'episode') return actual.episodeId === parsed.episodeId
-      && actual.episodeRevision === parsed.episodeRevision && actual.sourceHash === parsed.sourceHash;
+      && actual.episodeRevision === parsed.episodeRevision && actual.sourceHash === parsed.sourceHash
+      // Agent 交付阶段只校验身份，不能把本次成功保存推进的正文版本误报为写入失败。
+      && (options.checkCanvasRevision === false || parsed.episodeContentRevision === undefined
+        || actual.episodeContentRevision === parsed.episodeContentRevision);
     if (parsed.kind === 'canvas' && actual.kind === 'canvas') return actual.canvasId === parsed.canvasId && actual.episodeId === parsed.episodeId
       && actual.canvasEpoch === parsed.canvasEpoch && (options.checkCanvasRevision === false || actual.canvasRevision === parsed.canvasRevision);
     return parsed.kind === 'project' && actual.kind === 'project';

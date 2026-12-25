@@ -1,6 +1,6 @@
 # 外部 Agent 协作规划：Skill / CLI 与 Codex 接入
 
-> 状态：本文件保留最初两条路线；用户随后批准 [Harness 专项](./2026-11-06-harness-capabilities.md)完整范围，首期 CLI/Skill 和固定 Codex 建议执行器已写入。记录日期：2026-11-06；本轮未运行测试、构建、模型或桌面验收，未提交推送。
+> 2026-12-25 更新。A 线已完成本机 CLI、操作 Skill、两份独立 Node 脚本与资源登记，测试环境的本机模拟桥验收通过。桌面应用与安装包仍待验收。B 线沿用 [Harness 专项](./2026-11-06-harness-capabilities.md)的固定 Codex 建议执行器，本次未变更。
 > 当前实现以 Harness 专项的固定 0.167.0 schema、原生权限及静态模型目录为准。SDK 替代后端、桌面订阅登录复用、原生续聊/fork/跨重启续跑未实现，不把一次团队修订的新调用当作原生续聊。
 > 测试与推送继续遵守当前仓库 `AGENTS.md`；原始路线中的后续设想不构成额外依赖、权限、测试或发布授权。
 
@@ -12,7 +12,7 @@
 
 主入口：[MCP 控制模块](../MCP控制模块.md)。B 线涉及的任务控制、模式和多窗口边界参见[对话助手 Agent](../对话助手-Agent能力实施方案.md)；业务能力仍归各自模块。
 
-与[多模型 Agent 集群专项](./2026-11-06-multi-model-agent-teams.md)结合时，CLI/MCP 是团队任务入口，Codex 是可选角色执行器，Team Run 统一调度、产物、预算与写回。通用文本 API 团队可先实施，不必等待 Codex；不由每个入口另维护剧本权威。本规划两条路线仍待排期、未实施。
+与[多模型 Agent 集群专项](./2026-11-06-multi-model-agent-teams.md)结合时，CLI/MCP 是团队任务入口，Codex 是可选角色执行器，Team Run 统一调度、产物、预算与写回。通用文本 API 团队可先实施，不必等待 Codex；不由每个入口另维护剧本权威。两条路线各自的已实现范围见下文。
 
 ## 1. 两条路线与当前事实
 
@@ -21,12 +21,12 @@
 | A：Skill + CLI | 对外部 Agent 说「读取这个项目，修改这些节点并核对结果」，由其通过终端完成 | 需要桌面应用运行且用户已开启本机控制；CLI 首期仍复用 MCP 所使用的本机桥，不是独立替代协议 |
 | B：Codex SDK / App Server | 选中节点，交给 Codex，查看进度、继续任务并把成果放回画布 | 创建独立 Codex 会话；不接管当前 Codex 桌面聊天，不读取其他聊天，不替换内置 Agent 或只读子智能体 |
 
-静态核对到的现有基础：
+### 当前入口
 
-- [ai-canvas-mcp.mjs](../../scripts/ai-canvas-mcp.mjs) 导出 `LoopbackClient`，已有本机连接、请求、取消和关闭能力。打包入口为 [build-mcp-adapter.mjs](../../scripts/build-mcp-adapter.mjs)，当前 [tauri.conf.json](../../src-tauri/tauri.conf.json) 登记的是 MCP 适配器资源，未提供本规划的 CLI 资源。
+- [CLI](../../scripts/ai-canvas-cli.mjs) 与 [MCP 适配器](../../scripts/ai-canvas-mcp.mjs) 共用 [本机回环客户端](../../scripts/ai-canvas-loopback.mjs)。[打包入口](../../scripts/build-mcp-adapter.mjs) 分别生成两份独立的 Node 脚本，[Tauri 资源表](../../src-tauri/tauri.conf.json) 已登记两份资源。
 - [mcpToolCatalog.ts](../../src/services/mcp/mcpToolCatalog.ts) 提供发现与调用信封；[mcpControlService.ts](../../src/services/mcp/mcpControlService.ts) 将请求接入 Registry、Policy 和任务审计。[mcpOperationService.ts](../../src/services/mcp/mcpOperationService.ts) 的操作键只覆盖当前项目的 `canvas_write` / `media_generation`，不能推广为所有写入均可安全重投。
-- [agentTaskControl.ts](../../src/services/chat/agentTaskControl.ts) 的 `runAgentTask` 已接受执行器；[agentTaskService.ts](../../src/services/chat/agentTaskService.ts) 有重启后暂停规则。[AgentTask](../../src/types/agent.ts) 尚无本规划的外部执行器身份，现有专家父子任务字段属于只读子智能体。
-- [agentToolExecution.ts](../../src/services/chat/agentToolExecution.ts) 是可复用的受控工具执行入口；主窗口仍为 Store 写入源。上述基础不表示两条新路线已经实现或通过验收。
+- [agentTaskControl.ts](../../src/services/chat/agentTaskControl.ts) 的 `runAgentTask` 已接受执行器；[agentTaskService.ts](../../src/services/chat/agentTaskService.ts) 有重启后暂停规则。[AgentTask](../../src/types/agent.ts) 的 `executionKind` 标识执行类型，专家父子任务字段属于只读子智能体。
+- [agentToolExecution.ts](../../src/services/chat/agentToolExecution.ts) 是可复用的受控工具执行入口；主窗口仍为 Store 写入源。
 
 旧 [Codex 机制对照专项](./2026-10-11-agent-codex-alignment.md) 改进的是内置 Runtime；本规划新增可选外部执行器，与其职责不同，不将旧完成记录作为接入证据。
 
@@ -41,47 +41,18 @@
 
 ## 3. A 线：Skill + CLI
 
-### A0：确定最小使用合同
+已实现。使用合同归 [MCP 控制模块](../MCP控制模块.md#本机-cli)。CLI 仍需要本机 Node 和用户开启的 stdio 控制会话。未新增依赖、数据库结构、原生权限、后台服务、自动安装或 PATH 修改。
 
-- 先支持本机、用户已有 Node 环境和已开启的控制会话；不自动开启 MCP、不修改网络绑定、不自动安装运行时。
-- 以「读取一个项目 → 修改一个文本节点 → 核对结果」为最小闭环，再扩展模型配置、素材与生成流程。首次验收不调用付费模型。
-- 发现遵守「先工具简介，再按需读完整参数」；Skill 不复制整份静态工具目录，参数以运行中的应用返回值为准。
+### 2026-12-25 的四步范围与回退
 
-### A1：外部操作 Skill
+| 步骤 | 已实现范围 | 回退边界 |
+|---|---|---|
+| 1. 写入、传输和撤销 | 新结构分集正文版本随读取返回，写入前和 Store 队列内复核。适配器与 CLI 共享完整帧限制、取消与脱敏错误。外部 MCP 请求绑定连接和会话选择。 | 正文类型、读取、写入和 Store 守卫成组回退，避免留下只读出或只校验一端。回环客户端与两个入口同步回退并重打包。 |
+| 2. 工具发现与任务 | 精简和完整目录共用筛选，按实际派发规则提示上下文。任务内回读继续受原授权约束。外部目录短时复用，执行前重新发现。任务支持分页和有界等待。 | 可分别恢复原目录、直连发现和原任务查询。老客户端省略分页或等待参数仍沿用原行为。 |
+| 3. CLI | 保留通用信封，补充连接诊断、项目与画布、单节点更新、多节点读取与生成、分批参数发现、任务和回执等待以及 JSON 字段选择。 | 依赖新快捷命令的脚本先切回通用 `call` 和原回执查询。保留原上下文与操作键，不能把回退当成重提任务的理由。 |
+| 4. 分发与使用说明 | 构建 CLI 和 stdio 适配器两个单文件，登记 Tauri 资源，同步 [操作 Skill](../../.agents/skills/ai-canvas/SKILL.md) 和模块说明。 | 配套恢复打包入口、资源映射、产物及说明，保留原 stdio 适配器。无数据迁移。 |
 
-拟新增 `.agents/skills/ai-canvas/SKILL.md`，并按需增加 `references/`；尚未创建。该 Skill 仅面向操作运行中的 AI Canvas，避免与开发本仓库的指导混淆。先可通过既有 MCP 使用，后续增加 CLI 使用说明。
-
-流程需覆盖：
-
-1. 确认应用和连接状态，按项目 ID 区分同名项目，读取实际节点与引用。
-2. 查找工具简介、读取 schema，确认目标节点、当前内容和已选模型；优先复用已有节点和素材。
-3. 创建/连线沿用宿主自动布局；分镜表按需使用，不强制创建额外全文或剧本快照。
-4. 写入携带项目、版本和工具要求的节点指纹；配置保存先预览，不向模型或诊断暴露凭据。
-5. 画布写和付费生成保留同一意图的操作键；失败后先读原回执，不换 key 重投；其他写入不能宣称具备相同保证。
-6. 回读实际结果，说明已执行、等待用户选择、冲突或结果不确定，并保留后续查询标识。
-
-### A2：薄 CLI
-
-拟新增 `scripts/ai-canvas-cli.mjs`，直接复用 `LoopbackClient`，首期不为一个调用方重构公共传输层。下面是拟定命令合同，不是当前可运行命令：
-
-| 拟定入口 | 职责 |
-|---|---|
-| `status` | 只读诊断已配置的连接和协议兼容性，不开启服务，不显示令牌 |
-| `tools search` / `tools describe` | 映射现有工具发现与完整参数读取 |
-| `call` | 从 stdin 或 UTF-8 JSON 文件读取完整 `tools_call` 信封，透传真实工具名与参数 |
-| `operation get` | 调用现有 `mcp_operation_get` 回查原操作，不重新提交 |
-
-- `expectedProjectId`、`expectedRevision`、`operationKey` 位于调用信封，与 `name` / `arguments` 同级；节点指纹按目标工具 schema 传入。不要把信封字段混入业务参数。
-- stdout 只输出结构化结果，stderr 为有界脱敏诊断；退出码和错误类型稳定区分输入错误、连接失败、业务拒绝/冲突、取消及结果不确定，不把超时统一当作未执行。
-- 令牌由用户侧受信运行环境注入，优先沿用 `AI_CANVAS_MCP_TOKEN`；不新增命令行明文令牌入口、不把令牌写进 Skill、示例或诊断。环境传递也不等于跨进程隔离。
-- Ctrl+C、超时和退出关联当前请求取消并关闭连接；不承诺撤销已提交的厂商任务，也不把跨进程取消任意任务列入首期。
-- 只在有效控制会话内工作；不直接读写 IndexedDB、项目存储文件或绕过主窗口调用 Store。
-
-### A3：说明与交付
-
-- 在 [McpControlSettings.tsx](../../src/components/settings/McpControlSettings.tsx) 补 CLI/Skill 入口说明、运行前提和脱敏诊断，复用 UI Kit、主题与现有多语言机制。
-- 首期交付仓库脚本与 Skill；独立可执行文件、无 Node 安装体验及安装包内资源在后续明确分发需求后再做，届时分别修改构建入口与资源登记。
-- 原 stdio 与 HTTP MCP 客户端保持兼容。真正脱离 MCP 控制会话的本机 RPC/命名管道不在本期，需求成立后另评估，避免维护平行控制协议。
+设置页新增 CLI 引导、系统级安装命令、自带 Node 运行时及新传输协议均未纳入本次范围。
 
 ## 4. B 线：画布委派 Codex
 
@@ -123,15 +94,12 @@
 - 普通持久化只保存必要的执行器标识、外部线程关联、状态和脱敏摘要，不保存材料整包、控制器、进程句柄、凭据或工作区绝对路径。
 - 重启后未完成任务为暂停；用户继续前复核外部线程、版本、授权及项目上下文，不自动续跑或重放写操作。仅保留线程 ID 不代表可以安全恢复。
 
-## 5. 实施文件清单（未来范围）
+## 5. B 线原始实施清单
 
-下面的新增路径均为拟定，尚未创建；正式实施前再次核对源码与并行改动。按阶段只改必要文件，不一次性铺开全部范围。
+以下仅保留 B 线原始规划，已落地部分与后续设想以 Harness 专项为准。
 
 | 阶段 | 拟新增 | 已有入口，按实际需要修改 |
 |---|---|---|
-| A1 | `.agents/skills/ai-canvas/SKILL.md`、必要 `references/` | 本专项与 MCP 模块说明 |
-| A2 | `scripts/ai-canvas-cli.mjs`、`tests/scripts/aiCanvasCli.test.mjs` | `scripts/ai-canvas-mcp.mjs` 只在确有接口缺口时修改；现有适配器回归为 `tests/scripts/aiCanvasMcp.test.mjs` |
-| A3 | 仅在单独确定打包方案后新增交付资源 | `src/components/settings/McpControlSettings.tsx`、`scripts/build-mcp-adapter.mjs`、`src-tauri/tauri.conf.json` 与实际多语言入口；不手改构建产物 |
 | B0/B1 | `src/types/externalAgent.ts`、`src/services/chat/externalAgents/externalAgentService.ts`、`codexAppServerAdapter.ts`（同目录）、`src-tauri/src/agent/codex_runtime.rs`、`src/components/settings/ExternalAgentSettings.tsx` | `src/types/agent.ts`、`src/store/store.agent.ts`、`src/services/chat/agentTaskControl.ts`、`agentTaskService.ts`（同目录）、`src-tauri/src/lib.rs` 及准确的 `permissions/`、`capabilities/` 声明 |
 | B1/B2/B3 | 对应协议映射、上下文守卫、恢复和原生进程生命周期用例，精确文件在 B0 冻结 | `src/components/SettingsPanel.tsx`、`src/components/chat/AgentTaskCenter.tsx`、`AgentTaskTimeline.tsx`（同目录）、`src/services/chat/chatWindowService.ts`、`agentToolExecution.ts`（同目录）；必要时同步 IndexedDB schema/迁移，不能仅改类型而遗漏持久化 |
 
@@ -139,17 +107,16 @@
 
 ## 6. 实施顺序与验收计划
 
-推荐顺序为 **A0 → A1 → A2 → A3，B0 可独立调研，结论明确后再推进 B1 → B2 → B3**。不承诺日期；每阶段完成只记录真实实现和验证状态。
-
 ### A 线桌面验收
 
-前置：运行 Tauri 桌面端，使用测试项目与无敏感数据，用户开启本机控制；有兼容 Node 和受信令牌注入。以下步骤留待实现后由用户验收：
+在 Tauri 桌面端准备无敏感数据的测试项目和文本节点，使用本机 Node 与受信环境提供的端口和令牌，手动开启 stdio。安装包验收应从应用资源目录独立执行两个脚本。
 
 1. CLI 获取工具简介和单工具 schema，按 ID 打开测试项目并读取画布；返回真实项目和节点，不泄漏路径或密钥。
 2. 修改一个文本节点并回读；只产生预期历史。先手动修改目标节点或切换项目，再提交旧快照，应拒绝覆盖新内容并提示重新读取。
 3. 对支持的画布写使用相同操作键回查，不重复执行；同 key 改参数应冲突。超时/断开后只核对原回执，不换 key 自动重投。
 4. 覆盖应用关闭、错端口、无效令牌、非法/超大 JSON、工具不可用、Ctrl+C 和服务端等待用户选择；失败类别明确，取消不误报回滚。
-5. 回归原 stdio/HTTP MCP 客户端与深浅主题设置说明；付费生成验收单独明确授权和成本。
+5. 读取分集后手工修改正文，用旧上下文写入应拒绝。手动撤销外部服务再重新启用，之前的请求不得交付旧结果。等待任务时暂停或触发本人选择，查询应提前返回。
+6. 回归原 stdio/HTTP MCP 客户端与深浅主题设置说明。付费生成验收单独明确授权和成本。
 
 ### B 线桌面验收
 
@@ -162,14 +129,14 @@
 5. 任务中手动改目标节点、切项目或撤销材料授权，迟到结果不得错误写回。覆盖多窗口、超限输出、坏 JSON、重复事件和身份不匹配。
 6. 应用重启后未完成任务暂停，不自动调用模型或重投写入；用户继续后先检查上下文。禁用接入不影响内置 Agent 和已有 MCP。
 
-### 自动化验证入口（未执行）
+### A 线验证
 
-实施时为 CLI 契约、App Server 协议映射、任务恢复/模式、节点冲突和原生取消增加有意义的回归；原有基线包括 `tests/services/mcp/mcpControlService.test.ts`、`tests/services/chat/agentTaskControl.test.ts`、`agentTaskService.test.ts`、`agentToolExecution.test.ts`（后三者同目录）。待文件与协议冻结后提供精确定向命令，不把未创建用例写成当前可运行检查。完整前端 CI 仅按推送或届时明确授权运行；Rust 和桌面验收另按授权范围执行。
+在仓库根目录运行 `npm run build:mcp-adapter`，再运行 `npm run test -- tests/scripts/aiCanvasCli.test.mjs tests/scripts/aiCanvasCliIntegration.test.mjs tests/scripts/aiCanvasMcp.test.mjs`。模拟桥在独立临时目录启动 Node 子进程，连接临时回环端口、主窗口工具分发、测试 Store 和内存 IndexedDB。已核对诊断、发现、文本改名与回读、旧版本冲突、任务等待、原回执查询、超时取消和 stdio SDK 通信。启动页切换使用测试 Store 的切换替身，生成只向模拟处理器发送一次并检查部分成功的回执。测试不接真实厂商，并未验证原生桥、安装包、跨平台桌面行为或真实计费结果。
 
-## 7. 回退与本轮完成状态
+服务端与 Store 的回归覆盖分集版本、撤销授权、目录、任务状态和操作回执。应用和测试类型检查分别使用 `npm run typecheck` 与 `npm run test:typecheck`，相关文件使用 ESLint。
 
-- A 线可独立移除 Skill、CLI 和新增说明，保留现有控制桥。首期不需要新增数据库结构或原生权限；打包阶段新增资源另行回退。
+## 7. 其他边界与待验收项
+
+- A 线回退按第 3 节逐项处理。安装包分发、Tauri 原生控制和真实用户环境仍待验收。
 - B 线默认关闭，禁用时撤销会话与运行期材料授权、取消并清理所属进程，保留必要脱敏历史；内置 Agent/MCP 继续工作。若引入持久化字段/迁移，旧记录兼容和降级须在 B0/B3 明确，不能宣称关开关等于回滚数据库。
-- 已写入：源码随附 CLI/Skill、固定 0.167.0 Codex App Server 建议执行器、原生私有程序快照/配置、七条 main-only 命令、团队角色与多窗口入口。完整实现范围及安全合同归 Harness 专项，不复制旧路线中的扩大设想。
-- 待完成：CLI 随安装包分发、其他执行器/版本、SDK 替代后端、原生续聊/跨重启续跑，以及真实模型、自动化和桌面验收。当前不复用桌面登录账户或 ChatGPT 订阅。
-- **本次未运行测试，待用户验收。** 已写入代码与回归用例，仅做必要静态核对；没有安装依赖、启动应用、调用产品模型、提交或推送。
+- B 线已实现的固定 0.167.0 Codex App Server 建议执行器及其原生程序快照、命令、团队角色与多窗口入口归 Harness 专项。其他执行器或版本、SDK 替代后端、原生续聊和跨重启续跑均未纳入本次工作。

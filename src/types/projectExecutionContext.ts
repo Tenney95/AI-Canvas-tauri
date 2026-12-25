@@ -4,7 +4,7 @@ import type { ProjectExpectedContext, ProjectExecutionTarget } from './project';
 export interface ProjectExecutionContextState {
   currentProjectId: string | null;
   projects?: ReadonlyArray<{ id: string; parentId?: string; exchangeEpoch?: number; name?: string; episodeNo?: number; series?: unknown;
-    nativeView?: { projectId: string; episodeId: string | null; canvasId: string | null; episodeRevision?: number } }>;
+    nativeView?: { projectId: string; episodeId: string | null; canvasId: string | null; episodeRevision?: number; episodeContentRevision?: number } }>;
   getCurrentRevision: () => number;
   projectLoadStatus?: string;
   switchingProjectName?: string | null;
