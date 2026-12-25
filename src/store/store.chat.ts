@@ -169,8 +169,9 @@ export interface ChatSlice {
 
   // ── Message Actions ──
   setMessages: (messages: ChatMessage[], historyConversationId?: string) => void;
-  addMessage: (message: ChatMessage) => void;
-  updateMessage: (id: string, partial: Partial<ChatMessage>) => void;
+  /** 媒体交付服务需要等待持久化回执时，由它负责写入，避免后台重复写入。 */
+  addMessage: (message: ChatMessage, options?: { persistence: 'manual' }) => void;
+  updateMessage: (id: string, partial: Partial<ChatMessage>, options?: { persistence: 'manual' }) => void;
   /** 更新流式展示状态，并按固定间隔持久化最新快照。 */
   updateMessageTransient: (id: string, partial: Partial<ChatMessage>) => void;
   clearMessages: () => void;
@@ -766,7 +767,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       ? { chatHistoryPage: { ...state.chatHistoryPage, messages } } : state);
   },
 
-  addMessage: (message) => {
+  addMessage: (message, options) => {
     set((s) => {
       const convId = message.conversationId;
       const conversations = convId
@@ -788,11 +789,12 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
         conversations,
       };
     });
+    if (options?.persistence === 'manual') return;
     const projectId = resolveMessageProjectId(get(), message.conversationId);
     if (projectId) persistMsg(message, projectId);
   },
 
-  updateMessage: (id, partial) => {
+  updateMessage: (id, partial, options) => {
     cancelScheduledMessagePersist(id);
     let changed: ChatMessage | undefined;
     set((s) => {
@@ -808,7 +810,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       changed = result.changed;
       return { messages: result.messages };
     });
-    if (changed) {
+    if (changed && options?.persistence !== 'manual') {
       const projectId = resolveMessageProjectId(get(), changed.conversationId);
       if (projectId) persistMsg(changed, projectId);
     }

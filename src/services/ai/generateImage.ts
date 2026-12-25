@@ -23,10 +23,8 @@ import { mapImageDimensions } from '../aiDimensions';
 import { generateDreaminaImage } from '../dreaminaService';
 import { executeComfyUIGenerate } from '../comfyWorkflow/comfyWorkflowService';
 import { isRunningHubWorkflow } from '../workflowExecutionService';
-import { executeRunningHubWorkflow } from './providers/runninghubWorkflow';
+import { dispatchCloudMedia, dispatchRegisteredMedia, resolveCloudMediaRoute } from './mediaGenerationDispatch';
 import { splitRunningHubPrompt } from './providers/runninghubWorkflowInputs';
-import { executeWorkflowApiMedia } from '../workflowApi/workflowApiAdapter';
-import { parseWorkflowApiFields } from '../workflowApi/workflowApiConfig';
 import { collectConnectedReferenceMedia, getMediaReferenceUrls, mergeMediaReferences } from './connectedReferenceMedia';
 import type { AIImageGenParams, BatchImageResult, ImageGenerationResult, MediaReference, NormalizedModelExecutionProtocol, ModelExecutionProfile } from '../../types/aiTypes';
 import type { AppConfig, GeneralModelConfig, ImageReferenceRequestMode } from '../../types';
@@ -37,9 +35,9 @@ import { warnIfTooManyReferences } from './connectedReferenceMedia';
 import { IMAGE_GENERATION_DATA_URL_BUDGET, resolveImageDataUrlArray, resolveImageUrlArray } from './imageUtils';
 import { generateImageStandardBatch } from './providers/standardImage';
 import { generateVolcengineImagesBatch, resolveVolcengineImageReferences } from './providers/volcengineImage';
+import { runLegacyImageJobs } from './legacyMediaSubmission';
 import { retainCompletedMediaResults, runConfiguredModelProtocol } from './modelProtocolRuntime';
 import { createMediaDownloadAccess } from './mediaDownloadAccess';
-import { mediaProviderRegistry } from './mediaProviderRegistry';
 import { executeModelProtocol, modelProtocolUsesVariable, resolveModelExecutionProfile } from './modelProtocol';
 import { hasProtocolMediaFileFields, prepareProtocolMediaFileRequest } from './modelProtocolMediaFiles';
 import type { ModelProtocolVariables } from './modelProtocolTypes';
@@ -137,7 +135,7 @@ export async function generateImage(
   if (!result) throw new Error('图片生成返回结果为空');
   return { ...result,
     ...(batch.taskReceipt ? { taskReceipt: batch.taskReceipt } : {}),
-    ...((batch.expectedOutputCount ?? 1) > 1 ? {
+    ...((batch.expectedOutputCount ?? 1) > 1 || params.collectCandidates && batch.results.length > 1 ? {
       expectedOutputCount: batch.expectedOutputCount ?? minCount,
       ...(batch.results.length > 1 ? { additionalResults: batch.results.slice(1) } : {}),
     } : {}),
@@ -146,6 +144,7 @@ export async function generateImage(
 
 function singleResult(result: ImageGenerationResult): BatchImageResult {
   return { requestedCount: 1, results: [result], failedCount: 0,
+    ...(result.taskReceipt ? { taskReceipt: result.taskReceipt, allTasksSettled: true } : {}),
     ...(result.mediaDownloadAccess ? { mediaDownloadAccess: result.mediaDownloadAccess } : {}) };
 }
 
@@ -699,30 +698,22 @@ async function runImageBatch(
   }
 
 
-  // ComfyUI 工作流执行路径：参考图由 ComfyUI 自己的 /upload 收，不必先过图床
+  // 工作流按各自协议处理参考图，保留母图与本地素材的原始顺序。
   if (params.workflowId) {
     if (requestedCount > 1) throw new Error('工作流暂不支持批量生成，请将数量设为 1');
     const workflow = useAppStore.getState().workflows.find((item) => item.id === params.workflowId);
-    if (provider === 'workflow-api' && workflow?.adapterType !== 'workflow-api') throw new Error('请先配置并选择工作流 API');
-    if (workflow?.adapterType === 'workflow-api') {
-      const refs = mergeMediaReferences(collectPromptNodeMediaUrls(rawPrompt).references, collectConnectedReferenceMedia(params.nodeId).references);
-      const workflowImages = mergeImageUrls(allImageUrls, getMediaReferenceUrls(refs, 'image', 'local'));
-      const result = await executeWorkflowApiMedia({ workflowId: workflow.id, nodeId: params.nodeId, taskContext: params.workflowApiTaskContext,
-        prompt: resolveDualFaceSheetPrompt(prompt, workflowImages.length > styleImageCount),
-        inputs: parseWorkflowApiFields(params.workflowInputs, workflow.workflowApi), references: {
-          image: workflowImages,
-          video: getMediaReferenceUrls(refs, 'video', 'local'), audio: getMediaReferenceUrls(refs, 'audio', 'local'),
-        }, beforeSubmit }, signal);
+    const route = resolveCloudMediaRoute('image', provider, workflow);
+    if (route) {
+      const api = route.adapter === 'workflow-api';
+      const refs = api
+        ? mergeMediaReferences(collectPromptNodeMediaUrls(rawPrompt).references, collectConnectedReferenceMedia(params.nodeId).references)
+        : referenceMedia ?? [];
+      const imageUrls = api ? mergeImageUrls(allImageUrls, getMediaReferenceUrls(refs, 'image', 'local')) : allImageUrls;
+      const result = await dispatchCloudMedia({
+        kind: 'image', route, params, rawWorkflowPrompt, references: refs, imageUrls, signal, beforeSubmit,
+        prompt: resolveDualFaceSheetPrompt(prompt, api ? imageUrls.length > styleImageCount : hasContentImages),
+      });
       return singleResult({ ...result, ...mapImageDimensions(imageSize, aspectRatio) });
-    }
-    if (isRunningHubWorkflow(workflow)) {
-      const refs = referenceMedia ?? [];
-      const outputs = await executeRunningHubWorkflow({ ...params, workflowId: params.workflowId, rawWorkflowPrompt,
-        prompt: resolveDualFaceSheetPrompt(prompt, hasContentImages), kind: 'image', references: {
-        image: allImageUrls,
-        video: getMediaReferenceUrls(refs, 'video', 'local'), audio: getMediaReferenceUrls(refs, 'audio', 'local'),
-      } }, signal, beforeSubmit);
-      return singleResult({ url: outputs[0].url, runninghubOutputs: outputs, ...mapImageDimensions(imageSize, aspectRatio) });
     }
     const connected = collectConnectedReferenceMedia(params.nodeId).references;
     const refs = mergeMediaReferences(comfyMedia?.references ?? [], connected);
@@ -880,6 +871,19 @@ async function runImageBatch(
           return { urls: result.urls };
         } });
     }
+    if (params.nodeId && submissionProjectId && !characterWorkbench) {
+      const access = gifDownloadAccess ?? createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth);
+      return runLegacyImageJobs(submissionProjectId, params.nodeId, requestedCount, access, async (beforePost) => {
+        const result = await executeModelProtocol({
+          apiKey, baseUrl, protocol: builtInContract.protocol,
+          variables: { model: modelName, prompt, imageQuality, imageBackground, imageUrls: allImageUrls },
+          validateResponse: validateBuiltInImageResponse, signal, beforeSubmit: beforePost,
+        });
+        const url = result.urls?.[0];
+        if (!url) throw new Error('图片生成返回结果为空');
+        return { url, ...builtInContract.dimensions };
+      }, signal, beforeSubmit);
+    }
     const results: ImageGenerationResult[] = [];
     // 此合同一次只生成一张；顺序执行用户请求的数量，失败即停止，禁止重放提交。
     for (let index = 0; index < requestedCount; index += 1) {
@@ -890,7 +894,7 @@ async function runImageBatch(
           variables: { model: modelName, prompt, imageQuality, imageBackground, imageUrls: allImageUrls },
           validateResponse: validateBuiltInImageResponse,
           signal,
-          ...(characterWorkbench ? { beforeSubmit, sensitive: true } : {}),
+          beforeSubmit, ...(characterWorkbench ? { sensitive: true } : {}),
         });
         signal?.throwIfAborted();
         const url = result.urls?.[0];
@@ -907,18 +911,11 @@ async function runImageBatch(
       ...(mediaDownloadAccess ? { mediaDownloadAccess } : {}) };
   }
 
-  const registeredAdapter = relay ? undefined : mediaProviderRegistry.getImageAdapter(provider);
-  if (registeredAdapter) {
-    return registeredAdapter.generateImage({
-      params: { ...params, ...imageOutput, imageSize, aspectRatio, imageQuality, imageBackground },
-      prompt,
-      imageUrls: allImageUrls,
-      referenceMedia,
-      requestedCount,
-      signal,
-      beforeSubmit,
-    });
-  }
+  const registered = relay ? undefined : dispatchRegisteredMedia('image', provider, () => ({
+    params: { ...params, ...imageOutput, imageSize, aspectRatio, imageQuality, imageBackground },
+    prompt, imageUrls: allImageUrls, referenceMedia, requestedCount, signal, beforeSubmit,
+  }));
+  if (registered) return registered;
 
   // 通用模型与已适配直连节点共用声明式执行，不能因 provider 形态丢失协议或额外候选。
   if (declarativeModel && executionProfile) {

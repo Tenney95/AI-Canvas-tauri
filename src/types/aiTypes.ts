@@ -499,6 +499,8 @@ export interface MediaTaskContext {
   deliveryMode?: 'node' | 'message' | 'node+message';
   canvasNodeId?: string;
   modelId?: string;
+  /** 插件宿主专用恢复身份。只保留目标节点和非敏感请求摘要，不授予画布写入权限。 */
+  pluginDelivery?: { anchorNodeId: string; requestId: string; pluginId?: string; toolId?: string };
   /** 剪辑转场使用独立跟踪 ID；锚点只供用户主动取回，不是画布写入授权。 */
   editorTransition?: {
     anchorNodeId: string;
@@ -542,6 +544,8 @@ export interface BatchImageResult {
   /** 固定多候选作业的图片交付总数；未声明时沿用 requestedCount。 */
   expectedOutputCount?: number;
   results: ImageGenerationResult[];
+  /** 独立子任务有缺口时，逐项指向原始零基位置。单任务多候选按返回次序。 */
+  outputIndexes?: number[];
   failedCount: number;
 }
 

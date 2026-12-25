@@ -5,6 +5,7 @@ import { useAppStore, type AppState } from '../../store/useAppStore';
 import { resolveGenerationNodeData } from '../../utils/nodeGeneration';
 import { resolveGenerationSelection } from '../generationInput';
 import { runBatchTasks } from './batchUtils';
+import { getPendingTaskCoveredNodeIds, getPendingTasksForProject } from '../pollManager';
 import { registerCanvasImport, isCanvasDerivationFresh, isCanvasDerivationTargetCurrent, completeCanvasDerivation } from '../canvasDerivationGuard';
 import { isProjectExpectedContextCurrent } from '../projectExecutionContext';
 import { configValuesEqual } from '../configPatch';
@@ -144,8 +145,35 @@ export async function batchExecuteNodes(
   if (initial.currentProjectId !== ctx.currentProjectId) return { ok: 0, fail: 0, skipped: nodeIds.length };
   const selectedIds = new Set(nodeIds);
   let executable = nodes.filter((node) => isExecutableNode(node, selectedIds, initial));
-  let preparationSkipped = 0;
+  // 仅沿实际画布连线传播阻塞。工作流编号只限制调度顺序，不能令互不依赖的作业一起停下。
+  const downstream = new Map<string, string[]>();
+  for (const { source, target } of edges) {
+    if (!selectedIds.has(source) || !selectedIds.has(target)) continue;
+    const targets = downstream.get(source) ?? [];
+    targets.push(target);
+    downstream.set(source, targets);
+  }
+  const blocked = new Set<string>();
+  const blockBranch = (id: string) => {
+    const queue = [id];
+    for (let i = 0; i < queue.length; i++) {
+      if (blocked.has(queue[i])) continue;
+      blocked.add(queue[i]);
+      for (const child of downstream.get(queue[i]) ?? []) queue.push(child);
+    }
+  };
   const nativeContext = initial.projectExecutionContext?.modelGeneration === 1 ? initial.projectExecutionContext : undefined;
+  const pending = !nativeContext && ctx.currentProjectId
+    ? getPendingTasksForProject(ctx.currentProjectId).filter((task) => !task.terminalFailure) : [];
+  if (pending.length) for (const id of getPendingTaskCoveredNodeIds(initial.nodes, pending)) {
+    if (selectedIds.has(id)) blockBranch(id);
+  }
+  for (const node of nodes) {
+    if (selectedIds.has(node.id) && (node.data.status === 'loading' || (nativeContext && node.data.mediaTaskState))) blockBranch(node.id);
+  }
+  const initialCount = executable.length;
+  executable = executable.filter((node) => !blocked.has(node.id));
+  let preparationSkipped = initialCount - executable.length;
   if (nativeContext) {
     const revision = initial.getCurrentRevision(), originalContext = queueContext(initial);
     const isPreparationCurrent = (state: AppState) => state.getCurrentRevision() === revision && queueContext(state) === originalContext
@@ -179,8 +207,9 @@ export async function batchExecuteNodes(
     for (const [id, snapshot] of expected) {
       if (getCanvasNodeById(initial.nodes, id)?.data !== snapshot.data) invalid.add(id);
     }
-    preparationSkipped = invalid.size;
-    executable = executable.filter((node) => !invalid.has(node.id)).map((node) => expected.get(node.id)!);
+    for (const id of invalid) blockBranch(id);
+    executable = executable.filter((node) => !blocked.has(node.id)).map((node) => expected.get(node.id)!);
+    preparationSkipped = initialCount - executable.length;
   }
   const selections = new Map<string, string>();
   const workflowNodes = new Set<Node<BaseNodeData>>();
@@ -261,9 +290,10 @@ export async function batchExecuteNodes(
         current = useAppStore.getState();
       }
       const node = getCanvasNodeById(current.nodes, queued.id);
-      if (!guard || !isCanvasDerivationFresh(guard, current) || !node || node.type !== queued.type
+      if (blocked.has(queued.id) || !guard || !isCanvasDerivationFresh(guard, current) || !node || node.type !== queued.type
         || node.data !== queued.data || node.data.status === 'loading' || queueContext(current) !== context
         || JSON.stringify(resolveGenerationSelection(resolveGenerationNodeData(node.data)!, current)) !== selections.get(node.id)) {
+        blockBranch(queued.id);
         skipped++;
         return;
       }
@@ -273,8 +303,8 @@ export async function batchExecuteNodes(
       try {
         const result = await task;
         if (result.success) ok++;
-        else fail++;
-      } catch { fail++; } finally { active.delete(task); }
+        else { blockBranch(node.id); fail++; }
+      } catch { blockBranch(node.id); fail++; } finally { active.delete(task); }
     };
     // 依赖链占一个 worker，其余独立节点共用同一并发上限，不重试付费请求。
     const jobs = [

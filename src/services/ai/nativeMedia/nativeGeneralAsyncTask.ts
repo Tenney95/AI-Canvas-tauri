@@ -5,6 +5,7 @@ import { useAppStore } from '../../../store/useAppStore';
 import { executeCharacterImageTask, isCharacterImageTaskContext } from '../../characterImageTaskContext';
 import { resolveGeneralModelConnection } from '../helpers';
 import { queryCompatibleMediaTask, readAsyncMediaResultUrls as nativeGeneralTaskUrls, type AsyncMediaResultField as ResultField } from '../asyncMediaResult';
+import { mediaSubmissionIds } from '../mediaTaskReceipt';
 import { corsSafeFetch } from '../httpTransport';
 import { classifyHttpResponseFailure, getHttpResponseError, HttpResponseError } from '../httpUtils';
 import { throwIfDefinitiveModelResponseFailure } from '../modelProtocolHttp';
@@ -25,16 +26,13 @@ export const NATIVE_GENERAL_ASYNC_KIND = 'general-async-v1';
 const categoryFor = (field: ResultField): MediaKind => field === 'videos' ? 'video' : field === 'audios' ? 'audio' : 'image';
 const fieldFor = (category: MediaKind): ResultField => category === 'video' ? 'videos' : category === 'audio' ? 'audios' : 'images';
 const digest = (modelId: string, field: ResultField) => sha256BytesHex(new TextEncoder().encode(projectModelSourceToken([NATIVE_GENERAL_ASYNC_KIND, modelId, field])));
-const recordObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const validId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 
 export { readAsyncMediaResultUrls as nativeGeneralTaskUrls } from '../asyncMediaResult';
-export function nativeGeneralTaskIds(payload: unknown): string[] {
-  if (!recordObject(payload)) return [];
-  const ids: unknown[] = Array.isArray(payload.data) ? payload.data.flatMap((item) => recordObject(item) && item.task_id !== undefined ? [item.task_id] : []) : [];
-  if (payload.task_id !== undefined) ids.push(payload.task_id);
-  if (ids.some((id) => !validId(id)) || ids.length > 128) throw new Error('原任务 ID 格式或数量异常，不能安全续查');
-  return [...new Set(ids as string[])];
+export function nativeGeneralTaskIds(payload: unknown, secret?: string): string[] {
+  const ids = mediaSubmissionIds(payload, secret);
+  if (ids.some((id) => !validId(id))) throw new Error('原任务 ID 格式或数量异常，不能安全续查');
+  return ids;
 }
 function originalConnection(record: NativeMediaTaskRecord) {
   const selected = record.modelRef && resolveGeneralModelConnection(record.modelRef, { forRecovery: true });
@@ -93,7 +91,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
           try { failure = await response.json(); } catch { /* 固定 HTTP 分类，不保留正文。 */ }
           throw new HttpResponseError(response.status, `通用媒体提交失败（HTTP ${response.status}）`, classifyHttpResponseFailure(response.status, failure));
         }
-        const payload: unknown = await response.json(), taskIds = nativeGeneralTaskIds(payload);
+        const payload: unknown = await response.json(), taskIds = nativeGeneralTaskIds(payload, input.apiKey);
         for (const taskId of taskIds) await received(taskId);
         if (!taskIds.length) {
           const urls = nativeGeneralTaskUrls(payload, 'images');
@@ -136,7 +134,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
       let failure: unknown; try { failure = await response.json(); } catch { /* 只保存固定HTTP分类，不带回正文。 */ }
       throw new HttpResponseError(response.status, `通用媒体提交失败（HTTP ${response.status}）`, classifyHttpResponseFailure(response.status, failure));
     }
-    const payload: unknown = await response.json(), taskIds = nativeGeneralTaskIds(payload);
+    const payload: unknown = await response.json(), taskIds = nativeGeneralTaskIds(payload, input.apiKey);
     if (taskIds.length) {
       if (input.apiKey && taskIds.some((id) => id.includes(input.apiKey))) throw new Error('提交响应任务身份包含凭据，不能保存或重投');
       record = await recordNativeMediaSubmission(record, record.lease, { taskId: taskIds[0], pollContext: { taskIds } }); acknowledged = true;

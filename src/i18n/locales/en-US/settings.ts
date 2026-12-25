@@ -320,6 +320,7 @@ const settings = {
   "我已在平台确认任务未提交或已经结束": "I confirmed on the platform that the task was not submitted or has ended",
   "清除本地恢复记录": "Clear local recovery record",
   "原任务回执会保留。再次生成会发起新的请求。": "The original task record is kept. Generating again starts a new request.",
+  "结果已生成，但本机缺少可恢复的文件或链接。请到平台核对，重新生成可能产生新费用。": "Generation finished, but no recoverable file or link is available on this device. Check the provider before generating again, as additional charges may apply.",
   "原媒体任务未能解除占用，请重新核对。": "The original media task could not be released. Please review it again.",
   "停止等待": "Stop waiting",
   "ComfyUI、RunningHub 与工作流 API": "ComfyUI, RunningHub and workflow APIs",

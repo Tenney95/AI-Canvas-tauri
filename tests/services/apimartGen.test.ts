@@ -471,7 +471,7 @@ describe('APIMart image polling', () => {
 
   it.each(['gemini-nano-banana-3', 'gemini-nano-banana-3-ext'])('posts %s with its actual aspect ratio and count fields', async (model) => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: 'fixture-banana' }] }))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: 'remote-banana' }] }))
       .mockResolvedValueOnce(jsonResponse({ code: 200, data: { status: 'completed',
         result: { images: [{ url: ['https://cdn.example/image.png'] }] } } }));
     vi.stubGlobal('fetch', fetchMock);
@@ -705,7 +705,7 @@ describe('APIMart image polling', () => {
       taskId: 'native-task-1',
       taskIds: ['native-task-1', 'native-task-2'],
       submitted: true,
-    }, '', 'attempt');
+    }, '', 'attempt', 'project-1');
   });
 
   it('splits multi-image requests into independent tasks when the model has no native batch support', async () => {
@@ -1509,7 +1509,7 @@ describe('媒体任务交付回执', () => {
     expect(pollingMocks.savePendingTask).toHaveBeenCalledWith(expect.objectContaining({ mediaDownloadAccess }));
     expect(result.allTasksSettled).toBe(true);
     expect(pollingMocks.removePendingTask).not.toHaveBeenCalled();
-    expect(pollingMocks.updatePendingTask).toHaveBeenCalledWith('image-node', { mediaRecoveryState: 'delivery_pending' }, 'image-delivery', 'attempt');
+    expect(pollingMocks.updatePendingTask).toHaveBeenCalledWith('image-node', { mediaRecoveryState: 'delivery_pending' }, 'image-delivery', 'attempt', 'project-1');
   });
 
   it('批量图片保留原连接描述，外部 CDN 下载不附厂商凭据', async () => {
@@ -1579,7 +1579,7 @@ describe('媒体任务交付回执', () => {
     vi.stubGlobal('fetch', fetchMock);
     await expect(generateApimartImagesBatch('key', 'https://api.example/v1', 'gpt-image', 'prompt', '2K', '1:1',
       { width: 2048, height: 2048 }, [], 2, 'image-node')).rejects.toMatchObject({ name: 'MediaTaskPausedError' });
-    expect(pollingMocks.updatePendingTask).toHaveBeenCalledWith('image-node', expect.objectContaining({ taskIds: ['ready', 'disconnected'] }), '', 'attempt');
+    expect(pollingMocks.updatePendingTask).toHaveBeenCalledWith('image-node', expect.objectContaining({ taskIds: ['ready', 'disconnected'] }), '', 'attempt', 'project-1');
     expect(pollingMocks.removePendingTask).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/images/generations'))).toHaveLength(1);
   });
@@ -1679,7 +1679,7 @@ describe('legacy general media requests', () => {
     vi.stubGlobal('fetch', fetchMock);
     await expect(executeGeneralAsyncTask('key', 'https://api.example/v1', 'video', 'prompt', 'videos', 'custom', 'node'))
       .rejects.toMatchObject({ name: 'MediaTaskPausedError' });
-    expect(pollingMocks.updatePendingTask).toHaveBeenCalledWith('node', { taskId: 'slow-task', submitted: true }, '', 'attempt');
+    expect(pollingMocks.updatePendingTask).toHaveBeenCalledWith('node', { taskId: 'slow-task', submitted: true }, '', 'attempt', 'project-1');
     expect(pollingMocks.removePendingTask).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
   });

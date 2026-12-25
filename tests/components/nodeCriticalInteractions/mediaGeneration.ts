@@ -162,7 +162,7 @@ export function registerMediaGenerationTests() {
     const expectedGenerator = generationType === 'ai-text' ? generateText : generationType === 'ai-video' ? generateVideo : generateAudio;
     expect(expectedGenerator).toHaveBeenCalledWith(expect.objectContaining({
       prompt: '参考 @{reference:原始素材} 生成', model: 'general/new-model', provider: 'general',
-    }));
+    }), ...(generationType === 'ai-text' ? [] : [undefined, expect.any(Function)]));
     expect([generateText, generateVideo, generateAudio].filter((generate) => generate.mock.calls.length)).toEqual([expectedGenerator]);
     expect(generateImage).not.toHaveBeenCalled();
     expect(store.nodes[0]).toMatchObject({ id: 'source-node', type, position: { x: 12, y: 34 },
@@ -731,7 +731,7 @@ export function registerMediaGenerationTests() {
       workflowId: 'workflow-video',
       workflowInputs: { motion: 9 },
       nodeId: 'video-node',
-    });
+    }, undefined, expect.any(Function));
     expect(store.updateNodeData).toHaveBeenCalledWith('video-node', expect.objectContaining({
       videoUrl: 'https://example.com/result.mp4',
       status: 'success',

@@ -3,6 +3,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const storage = vi.hoisted(() => ({ tauri: false, persist: vi.fn() }));
 const comfyFetchMock = vi.hoisted(() => vi.fn());
 const pollComfyHistoryMock = vi.hoisted(() => vi.fn());
 const submitNativeWorkflowMock = vi.hoisted(() => vi.fn<typeof import('../../../src/services/ai/nativeMedia/nativeWorkflowTasks').submitNativeWorkflowTask>());
@@ -12,9 +13,10 @@ vi.mock('../../../src/services/comfyWorkflow/comfyPolling', async (importOrigina
   comfyFetch: comfyFetchMock,
   pollComfyHistory: pollComfyHistoryMock,
 }));
-vi.mock('../../../src/services/fileService', () => ({
-  isTauriEnv: () => false,
-  persistMediaUrlToProjectData: vi.fn(),
+vi.mock('../../../src/services/fileService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/services/fileService')>(),
+  isTauriEnv: () => storage.tauri,
+  persistMediaUrlToProjectData: storage.persist,
   saveWorkflow: vi.fn(),
 }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeWorkflowTasks', async (importOriginal) => ({
@@ -22,6 +24,7 @@ vi.mock('../../../src/services/ai/nativeMedia/nativeWorkflowTasks', async (impor
   submitNativeWorkflowTask: submitNativeWorkflowMock,
 }));
 
+import { getRecoverableMessageTask, retryMediaMessageTask, completeMediaMessageDelivery } from '../../../src/services/ai/generationRuntime';
 import { useAppStore } from '../../../src/store/useAppStore';
 import {
   clearComfyAgentCachesForTests,
@@ -81,6 +84,9 @@ beforeEach(() => {
   useAppStore.setState((state) => ({
     config: { ...state.config, comfyUIUrl: 'http://127.0.0.1:8188/' },
   }));
+  localStorage.removeItem('ai_canvas_pending_tasks');
+  storage.tauri = false;
+  storage.persist.mockReset();
   clearComfyAgentCachesForTests();
   comfyFetchMock.mockReset();
   pollComfyHistoryMock.mockReset();
@@ -261,6 +267,48 @@ describe('ComfyUI assistant server selection', () => {
     await expect(first).resolves.toHaveProperty('artifact.url');
     expect(comfyFetchMock.mock.calls.filter(([url]) => url.endsWith('/prompt'))).toHaveLength(1);
     expect(pollComfyHistoryMock).toHaveBeenCalledWith(remoteUrl, 'mine', expect.any(String), expect.any(Function), undefined);
+  });
+
+  const target = { messageId: 'assistant-1', assertCurrent: () => {} };
+  const pending = () => getRecoverableMessageTask(target.messageId, executionArgs.projectId);
+  const submissions = () => comfyFetchMock.mock.calls.filter(([url]) => url.endsWith('/prompt'));
+
+  it.each([429, 503, 'lost'] as const)('助手动态工作流提交 %s 只留待核对，不可重投', async (failure) => {
+    const { validationId } = await validateComfyUIWorkflow({ ...validationArgs, workflow: workflow() });
+    useAppStore.setState({ currentProjectId: executionArgs.projectId });
+    if (failure === 'lost') comfyFetchMock.mockRejectedValueOnce(new TypeError('lost'));
+    else comfyFetchMock.mockResolvedValueOnce(jsonResponse({ error: 'gateway' }, failure));
+    await expect(executeValidatedComfyUIWorkflow({ ...executionArgs, validationId, target })).rejects.toThrow('提交结果未知');
+    expect(pending()).toMatchObject({ mediaRecoveryState: 'submit_unknown', submitted: false, taskId: '' });
+    await expect(retryMediaMessageTask(target.messageId)).rejects.toThrow('提交状态未知');
+    await expect(executeValidatedComfyUIWorkflow({ ...executionArgs, validationId, target })).rejects.toThrow('校验已失效');
+    expect(submissions()).toHaveLength(1);
+  });
+
+  it('助手收到带错误的原任务 ID 后保存失败，恢复只取缓存的 Comfy 输出文件', async () => {
+    const { validationId } = await validateComfyUIWorkflow({ ...validationArgs, workflow: workflow() });
+    useAppStore.setState({ currentProjectId: executionArgs.projectId, messages: [{
+      id: target.messageId, conversationId: executionArgs.conversationId,
+      content: '', role: 'assistant', timestamp: 1, status: 'done',
+    }] });
+    comfyFetchMock.mockResolvedValueOnce(jsonResponse({ error: 'bad gateway', prompt_id: 'original' }, 502));
+    storage.tauri = true;
+    storage.persist.mockRejectedValueOnce(new Error('disk')).mockResolvedValueOnce({
+      mediaUrl: 'asset://localhost/remote.png', filePath: 'project-1/remote.png', sourceUrl: 'remote.png',
+    });
+    const { artifact } = await executeValidatedComfyUIWorkflow({ ...executionArgs, validationId, target });
+    expect(artifact).toMatchObject({ persistence: 'failed', taskReceipt: { taskId: 'original' } });
+    useAppStore.getState().updateMessage(target.messageId, { mediaResult: artifact, mediaStatus: 'paused' });
+    await completeMediaMessageDelivery(target.messageId, artifact, true);
+    expect(pending()).toMatchObject({ comfyOutputFile: { filename: 'remote.png' }, mediaRecoveryState: 'delivery_pending' });
+    await retryMediaMessageTask(target.messageId);
+    expect(pending()).toBeUndefined();
+    expect(useAppStore.getState().messages[0]).toMatchObject({
+      mediaStatus: 'succeeded', mediaResult: { persistence: 'saved', filePath: 'project-1/remote.png' },
+    });
+    expect(storage.persist).toHaveBeenCalledTimes(2);
+    expect(pollComfyHistoryMock).toHaveBeenCalledTimes(1);
+    expect(submissions()).toHaveLength(1);
   });
 
   it('提交前取消和服务端明确拒绝时仍可使用原凭证', async () => {

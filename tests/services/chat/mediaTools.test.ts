@@ -114,7 +114,7 @@ describe('keyed media operation progress', () => {
       id: imageBatchArtifactId(receipt, index), taskReceipt: receipt,
       url: `asset://mj-${index}.png`, sourceUrl: `https://private.example/mj-${index}`, filePath: `mj-${index}.png`,
     }));
-    savePendingTask({ ...receipt, nodeType: 'ai-image', provider: 'general', taskType: 'custom-protocol', submitted: true,
+    const submit = () => savePendingTask({ ...receipt, nodeType: 'ai-image', provider: 'general', taskType: 'custom-protocol', submitted: true,
       batchCount: 4, expectedImageOutputs: 4, resultUrls: artifacts.map((item) => item.sourceUrl),
       mediaContext: { projectId: 'project-1', conversationId: toolContext.conversationId,
         messageId: 'receipt-message', deliveryMode: 'message' } });
@@ -131,8 +131,10 @@ describe('keyed media operation progress', () => {
       await writes[index].promise;
       durableMessageIds.add(message.id);
     });
-    const generate = vi.spyOn(generationRuntime, 'runMediaGeneration').mockResolvedValue({ ...artifacts[0],
-      expectedOutputCount: 4, additionalResults: artifacts.slice(1) });
+    const generate = vi.spyOn(generationRuntime, 'runMediaGeneration').mockImplementation(async () => {
+      submit();
+      return { ...artifacts[0], expectedOutputCount: 4, additionalResults: artifacts.slice(1) };
+    });
     let settled = false;
     const running = definition.execute(toolContext, input).then((result) => { settled = true; return result; });
     try {
@@ -305,6 +307,43 @@ describe('keyed media operation progress', () => {
     vi.spyOn(generationRuntime, 'runMediaGeneration').mockResolvedValue({ ...artifact, persistence: 'failed' });
     expect(await definition.execute(toolContext, input)).toMatchObject({ status: 'success' });
     expect(progress).toHaveBeenLastCalledWith(context.taskId, expect.objectContaining({ phase: 'partial', mediaStage: 'generated', persistence: 'failed' }));
+  });
+
+  it('MCP 同消息在进度落盘中重入或交付后重放，均不重复生成或创建占位', async () => {
+    const { definition, toolContext, input, artifact } = keyedMedia();
+    let release!: () => void;
+    const saving = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(operationProgress, 'recordMcpOperationProgress').mockResolvedValue(undefined).mockReturnValueOnce(saving);
+    const generate = vi.spyOn(generationRuntime, 'runMediaGeneration').mockResolvedValue(artifact);
+    const count = useAppStore.getState().nodes.length;
+    const running = definition.execute(toolContext, input);
+    try {
+      await expect(definition.execute(toolContext, input)).resolves.toMatchObject({ errorCode: 'AGENT_MEDIA_SLOT_OCCUPIED' });
+      expect(generate).not.toHaveBeenCalled();
+    } finally { release(); }
+    expect(await running).toMatchObject({ status: 'success' });
+    await expect(definition.execute(toolContext, input)).resolves.toMatchObject({ errorCode: 'AGENT_MEDIA_SLOT_OCCUPIED' });
+    expect(generate).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().nodes.length).toBe(count + 1);
+  });
+
+  it.each(['保留成功', '写入失败'])('普通助手顺序执行两次时先保存上一项，%s', async (phase) => {
+    const { definition, toolContext, input, artifact } = keyedMedia('chat');
+    useAppStore.setState({ agentTasks: [] });
+    const history = vi.spyOn(chatHistory, 'persistMessage').mockImplementation(async (card) => {
+      if (phase === '写入失败' && card.id === 'media-output-' + artifact.id) throw new Error('disk offline');
+    });
+    const generate = vi.spyOn(generationRuntime, 'runMediaGeneration').mockResolvedValueOnce(artifact)
+      .mockResolvedValueOnce({ ...artifact, id: 'second' });
+    expect(await definition.execute(toolContext, input)).toMatchObject({ status: 'success' });
+    const again = await definition.execute(toolContext, { ...input, prompt: '另一张图' });
+    const success = phase === '保留成功';
+    expect(again).toMatchObject({ status: success ? 'success' : 'error' });
+    expect(history).toHaveBeenCalledWith(expect.objectContaining({ id: 'media-output-' + artifact.id, mediaResult: artifact }),
+      context.projectId, toolContext.conversationId);
+    expect(generate).toHaveBeenCalledTimes(success ? 2 : 1);
+    const results = useAppStore.getState().messages.map((message) => message.mediaResult?.id);
+    expect(results).toEqual(success ? ['second', artifact.id] : [artifact.id]);
   });
 
   it('adds no metadata wait before ordinary no-key generation', async () => {
@@ -528,6 +567,7 @@ describe('media_generate display parameters', () => {
       { id: 'relay-b-image', name: 'Image', modelId: 'image-2.5-flare', category: 'image', providerConfigId: 'relay-b' },
     ] } }));
     const tool = getAgentTool('media_generate')!;
+    vi.spyOn(chatHistory, 'persistMessage').mockResolvedValue(undefined);
     const common = { kind: 'image', prompt: '山谷', deliveryMode: 'chat' };
     expect(tool.authorize?.(context, { ...common, modelRef: 'general/relay-a-image' }).allowed).toBe(false);
     expect(tool.authorize?.(context, { ...common, modelRef: 'general/relay-b-image' }).allowed).toBe(true);

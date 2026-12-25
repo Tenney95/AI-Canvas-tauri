@@ -359,6 +359,8 @@ export interface BaseNodeData {
   storyboardExtracted?: boolean[];      // 各格是否已被拖出提取（行优先），已提取的格显示空占位
   storyboardOverrides?: (StoryboardCellOverride | null)[]; // 各格被拖入的图片（覆盖源图裁片显示）
   // ── 分镜表（ai-shotlist）──
+  /** 未完成的补图绑定。镜头回填成功即移除，旧项目仍可按原连线查找待续任务。 */
+  shotlistFrameTarget?: { sheetId: string; rowId: string };
   shotlistRows?: ShotRow[];                 // 逐行镜头
   shotlistCinematography?: CinematographySettings; // 整表摄影默认；镜头逐项覆盖
   shotlistColumns?: ShotlistColumnKey[];    // 当前显示的列（常驻列恒在其中）

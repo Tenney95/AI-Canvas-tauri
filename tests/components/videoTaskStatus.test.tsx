@@ -45,7 +45,8 @@ const retryButton = () => elements(render()).find((element) => element.type === 
 
 beforeEach(() => {
   mocks.busy = false; mocks.state.currentProjectId = 'project'; mocks.state.nodes[0].data.videoTaskState = 'paused';
-  mocks.tasks = [{ nodeId: 'video', nodeType: 'ai-video', submitted: true, taskId: 'task', videoRecoveryState: 'paused' }];
+  mocks.tasks = [{ projectId: 'project', nodeId: 'video', nodeType: 'ai-video', submitted: true, taskId: 'task',
+    attemptId: 'original-attempt', videoRecoveryState: 'paused' }];
   mocks.resume.mockReset(); mocks.state.showToast.mockReset();
   mocks.automatic = false;
 });
@@ -104,7 +105,9 @@ describe('video task retry entry', () => {
     let finish!: () => void;
     mocks.resume.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
     (retryButton().props.onClick as () => void)();
-    expect(mocks.resume).toHaveBeenCalledWith('video');
+    expect(mocks.resume).toHaveBeenCalledWith('video', undefined, {
+      nodeId: 'video', projectId: 'project', taskId: 'task', attemptId: 'original-attempt',
+    });
     expect(retryButton().props.disabled).toBe(true);
     (retryButton().props.onClick as () => void)();
     expect(mocks.resume).toHaveBeenCalledOnce();

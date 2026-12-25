@@ -1064,7 +1064,7 @@ export function registerNodeExecutionTests(mocks: PluginRuntimeMocks) {
       .mockResolvedValueOnce({
         effect: { type: 'model.generate', modelId: 'general/image-1', prompt: '生成图片' },
       })
-      .mockResolvedValueOnce({ data: { outputs: { image: generatedUrl } } });
+      .mockImplementationOnce(async (_command, args) => ({ data: { outputs: { image: args.input.effectResult.value.url } } }));
     mocks.generateImage.mockResolvedValueOnce({ url: generatedUrl, width: 1024, height: 1024 });
     const available = getAvailablePluginNodes([mediaNodePlugin])[0];
 
@@ -1385,6 +1385,6 @@ export function registerNodeExecutionTests(mocks: PluginRuntimeMocks) {
       category: 'image',
     }]);
 
-    expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({ image_urls: [] }), expect.any(AbortSignal));
+    expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({ image_urls: [] }), expect.any(AbortSignal), expect.any(Function));
   });
 }

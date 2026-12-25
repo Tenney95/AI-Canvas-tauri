@@ -49,6 +49,8 @@ vi.mock('../../src/services/fileService', () => ({
   persistMediaUrlToProjectData: mocks.persistMediaUrlToProjectData,
 }));
 vi.mock('../../src/services/pollManager', () => ({
+  updatePendingTask: (nodeId: string, _patch: unknown, taskId: string, attemptId: string, projectId: string) =>
+    ({ projectId, nodeId, taskId, attemptId }),
   prepareMediaNodeGeneration: vi.fn(), completeMediaNodeTask: mocks.completeMedia, pauseMediaTask: mocks.pauseMedia,
   registerMediaNodeOperation: () => mocks.endOperation,
   registerNodePolling: (_nodeId: string, parentSignal?: AbortSignal) => parentSignal ?? new AbortController().signal,
@@ -61,8 +63,8 @@ vi.mock('../../src/services/pollManager', () => ({
     constructor() { super('视频查询已暂停'); }
   },
 }));
-vi.mock('../../src/services/workflowExecutionService', async (original) => ({ ...await original<typeof import('../../src/services/workflowExecutionService')>(), getCloudWorkflowPersistedOutput: () => undefined }));
-vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn(), getRunningHubPersistedOutput: () => undefined }));
+vi.mock('../../src/services/workflowExecutionService', async (original) => ({ ...await original<typeof import('../../src/services/workflowExecutionService')>(), savedWorkflowMedia: () => undefined }));
+vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn() }));
 vi.mock('../../src/services/shotlistService', () => ({ generateShotlistRows: vi.fn() }));
 vi.mock('../../src/services/workflowApi/workflowApiAdapter', () => ({ completeWorkflowApiNodeTask: vi.fn() }));
 
@@ -581,7 +583,7 @@ describe('batchExecuteNodes', () => {
       aspectRatio: '16:9',
       workflowId: 'workflow-image',
       workflowInputs: { steps: '30' },
-    }));
+    }), undefined, expect.any(Function));
     expect(mocks.generateVideo).toHaveBeenCalledWith(expect.objectContaining({
       nodeId: 'video',
       videoResolution: 1280,
@@ -593,7 +595,7 @@ describe('batchExecuteNodes', () => {
       generateAudio: true,
       workflowId: 'workflow-video',
       workflowInputs: { motion: '8' },
-    }));
+    }), undefined, expect.any(Function));
   });
 
   it('does not inject legacy video defaults into direct general batch requests', async () => {
@@ -617,7 +619,7 @@ describe('batchExecuteNodes', () => {
       seedanceResolution: undefined,
       seedanceRatio: undefined,
       seedanceDuration: undefined,
-    }));
+    }), undefined, expect.any(Function));
   });
 
   it('forwards audio parameters and persists the generated result', async () => {
@@ -663,11 +665,12 @@ describe('batchExecuteNodes', () => {
       autoGenerateLyrics: true,
       workflowId: 'workflow-audio',
       workflowInputs: { quality: 'high' },
-    }));
+    }), undefined, expect.any(Function));
     expect(mocks.persistAudioGenerationResult).toHaveBeenCalledWith(
       expect.objectContaining({ clipId: 'clip-1' }),
       'project-a',
       'audio',
+      expect.any(AbortSignal),
     );
     expect(ctx.recordOutputHistory).toHaveBeenCalledWith('audio', expect.objectContaining({
       params: expect.objectContaining({
@@ -739,13 +742,13 @@ describe('batchExecuteNodes', () => {
       prompt: 'animation:prompt-animation',
       imageSize: '4K',
       aspectRatio: '2:1',
-    }));
+    }), undefined, expect.any(Function));
     expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({
       nodeId: 'panorama',
       prompt: 'panorama:prompt-panorama',
       imageSize: '2K',
       aspectRatio: '21:9',
-    }));
+    }), undefined, expect.any(Function));
     expect(ctx.recordOutputHistory).toHaveBeenCalledWith('animation', expect.objectContaining({
       nodeType: 'ai-animation',
       params: expect.objectContaining({
@@ -786,7 +789,7 @@ describe('batchExecuteNodes', () => {
     expect(mocks.generateImagesBatch).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'general', model: 'general/default-image', runninghubModelParameters: { quality: 'high' },
       prompt: expect.stringContaining('统一后缀'),
-    }), 3);
+    }), 3, undefined, expect.any(Function));
     expect(mocks.generateImagesBatch.mock.calls[0][0].prompt).toContain('统一电影风格');
     expect(mocks.liveState.nodes.filter((item) => item.data.status === 'success')).toHaveLength(3);
     expect(ctx.commitToHistory).toHaveBeenCalledOnce();
@@ -823,6 +826,18 @@ describe('batchExecuteNodes', () => {
     expect(result.skipped).toBe(1);
     expect(mocks.generateImage).toHaveBeenCalledOnce();
     expect(mocks.liveState.nodes.find((node) => node.id === 'next')?.data.error).toBeUndefined();
+  });
+
+  it('上游失败跳过真实依赖链，保留独立作业并按唯一节点计数', async () => {
+    const nodes = ['a', 'b', 'c', 'independent'].map((id) => createNode(id));
+    mocks.generateImage.mockImplementation(async ({ nodeId }: { nodeId: string }) => {
+      if (nodeId === 'a') throw new Error('未保存原结果');
+      return { url: 'https://example.com/' + nodeId + '.png' };
+    });
+    const edges = [{ id: 'ab', source: 'a', target: 'b' }, { id: 'bc', source: 'b', target: 'c' }];
+    await expect(batchExecuteNodes(['a', 'a', 'b', 'c', 'independent'], nodes, edges, createContext()))
+      .resolves.toEqual({ ok: 1, fail: 1, skipped: 2 });
+    expect(mocks.generateImage.mock.calls.map(([input]) => input.nodeId).sort()).toEqual(['a', 'independent']);
   });
 
   it('有依赖的链与独立节点共用三个执行名额，失败后保留成功结果且不重试', async () => {

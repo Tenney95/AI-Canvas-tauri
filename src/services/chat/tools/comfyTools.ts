@@ -14,6 +14,8 @@ import {
   validateComfyUIWorkflow,
 } from '../../comfyWorkflow/comfyAgentService';
 import { completeCanvasDerivation, isCanvasDerivationTargetCurrent } from '../../canvasDerivationGuard';
+import { claimMediaSubmission } from '../../ai/mediaSubmissionGuard';
+import { completeMediaMessageDelivery, getRecoverableMessageTask } from '../../ai/generationRuntime';
 import { bindNativeMediaOrigin } from '../../ai/nativeMedia/nativeMediaOrigin';
 import { registerNativeVideoSubmissionGuard } from '../../ai/nativeMedia/nativeVideoSubmissionGuard';
 import { refreshNativeMediaNodeRecovery, trackNativeMediaNodeRun } from '../../pollManager';
@@ -354,28 +356,47 @@ export function registerComfyAgentTools(): Array<() => void> {
         if (mcp?.canvas.modelGeneration === 1) return runNativeComfyTool(context, mcp, assistantMessageId, input, summary.kind);
 
         const store = useAppStore.getState();
-        const intent: MediaGenerationIntent = {
-          kind: summary.kind,
-          prompt: input.prompt,
-          modelRef: summary.modelNames.join(', ') || 'comfyui/dynamic-workflow',
-          deliveryMode: input.deliveryMode,
+        const messageForTarget = () => {
+          const state = useAppStore.getState();
+          return state.currentProjectId === context.projectId && state.messages.find((message) =>
+            message.id === assistantMessageId && message.agentTaskId === context.taskId && message.role === 'assistant'
+            && message.conversationId === context.conversationId && (!('projectId' in message) || message.projectId === context.projectId));
         };
+        const original = messageForTarget();
+        if (!original || original.mediaResult || original.archiveMedia) return asError(null, '原项目或消息已变化，未提交工作流');
+        const isCurrent = () => {
+          const message = messageForTarget();
+          return Boolean(message && message.mediaResult === original.mediaResult);
+        };
+        const assertCurrent = () => {
+          if (!isCurrent()) throw new Error('原项目或消息已变化，未覆盖已有结果');
+        };
+        if (getRecoverableMessageTask(assistantMessageId, context.projectId)) {
+          return asError(null, '原消息有待取回或待核对的任务，请勿重新提交工作流');
+        }
+        const release = claimMediaSubmission(context.projectId, [], assistantMessageId);
+        if (!release) return asError(null, '这条消息正在生成，未重复提交工作流');
         const needsCanvas = input.deliveryMode !== 'chat';
         let targetNodeId: string | undefined;
         let lifecycle: MediaPlaceholderLifecycle | null = null;
-        if (needsCanvas) {
-          targetNodeId = store.createMediaPlaceholder(intent);
-          lifecycle = registerMediaPlaceholderLifecycle(targetNodeId);
-        }
-        store.updateMessage(assistantMessageId, {
-          mediaStatus: 'generating',
-          mediaError: undefined,
-          canvasStatus: needsCanvas ? 'pending' : 'none',
-          canvasNodeId: targetNodeId,
-          canvasError: undefined,
-        });
-
         try {
+          const intent: MediaGenerationIntent = {
+            kind: summary.kind,
+            prompt: input.prompt,
+            modelRef: summary.modelNames.join(', ') || 'comfyui/dynamic-workflow',
+            deliveryMode: input.deliveryMode,
+          };
+          if (needsCanvas) {
+            targetNodeId = store.createMediaPlaceholder(intent);
+            lifecycle = registerMediaPlaceholderLifecycle(targetNodeId);
+          }
+          store.updateMessage(assistantMessageId, {
+            mediaStatus: 'generating',
+            mediaError: undefined,
+            canvasStatus: needsCanvas ? 'pending' : 'none',
+            canvasNodeId: targetNodeId,
+            canvasError: undefined,
+          });
           const { artifact: result, saveOffer } = await executeValidatedComfyUIWorkflow({
             validationId: input.validationId,
             taskId: context.taskId,
@@ -384,25 +405,31 @@ export function registerComfyAgentTools(): Array<() => void> {
             prompt: input.prompt,
             deliveryMode: input.deliveryMode,
             signal: context.signal,
+            target: { nodeId: targetNodeId, messageId: assistantMessageId, assertCurrent },
             ...(mcp ? { mcp } : {}),
           });
+          assertCurrent();
           const currentStore = useAppStore.getState();
-          const nodeCreated = lifecycle
+          const failed = result.persistence === 'failed';
+          const nodeCreated = !failed && (lifecycle
             ? settleMediaPlaceholderLifecycle(lifecycle, result)
-            : targetNodeId ? currentStore.settleMediaPlaceholder(targetNodeId, result) : false;
+            : targetNodeId ? currentStore.settleMediaPlaceholder(targetNodeId, result) : false);
+          if (failed && lifecycle) failMediaPlaceholderLifecycle(lifecycle, '结果已生成，请继续保存原任务');
+          lifecycle = null;
+          const canvasReady = !targetNodeId || nodeCreated;
           currentStore.updateMessage(assistantMessageId, {
             mediaResult: result,
-            mediaStatus: 'succeeded',
-            mediaError: undefined,
+            mediaStatus: failed || !canvasReady ? 'paused' : 'succeeded',
+            mediaError: failed ? '结果已生成，请继续保存原任务' : undefined,
             canvasStatus: targetNodeId ? (nodeCreated ? 'created' : 'failed') : 'none',
             canvasNodeId: targetNodeId,
-            canvasError: targetNodeId && !nodeCreated ? '结果已生成，但目标占位节点已不存在' : undefined,
-          });
+            canvasError: canvasReady ? undefined : failed ? '结果尚未保存' : '原占位节点已变化',
+          }, result.taskReceipt && result.persistence !== 'failed' && canvasReady ? { persistence: 'manual' } : undefined);
+          await completeMediaMessageDelivery(assistantMessageId, result, canvasReady);
+          const pending = getRecoverableMessageTask(assistantMessageId, context.projectId);
           return {
             status: 'success',
-            summary: result.persistence === 'failed'
-              ? 'ComfyUI 已生成内容，但未能保存到项目目录'
-              : 'ComfyUI 已生成内容',
+            summary: pending || failed ? 'ComfyUI 已生成内容，请继续取回原任务，勿重新生成' : 'ComfyUI 已生成内容',
             modelContent: modelContent({
               artifactId: result.id,
               kind: result.kind,
@@ -410,24 +437,30 @@ export function registerComfyAgentTools(): Array<() => void> {
               canvasNodeId: targetNodeId,
               persistence: result.persistence,
               persistError: result.persistError,
+              ...(pending ? { recovery: '请继续取回原任务，勿重新生成' } : {}),
               ...saveOfferContent(saveOffer),
             }),
           };
         } catch (error) {
           const stopped = context.signal.aborted || (error instanceof DOMException && error.name === 'AbortError');
+          const pending = getRecoverableMessageTask(assistantMessageId, context.projectId);
           const message = stopped
             ? '已停止等待 ComfyUI 动态工作流，可在原服务器的队列和历史中核对任务状态'
             : error instanceof Error ? error.message : 'ComfyUI 动态工作流执行失败';
-          const currentStore = useAppStore.getState();
-          if (lifecycle) failMediaPlaceholderLifecycle(lifecycle, message);
-          else if (targetNodeId) currentStore.failMediaPlaceholder(targetNodeId, message);
-          currentStore.updateMessage(assistantMessageId, {
-            mediaStatus: 'failed',
-            mediaError: message,
-            canvasStatus: targetNodeId ? 'failed' : 'none',
-            canvasError: targetNodeId ? message : undefined,
-          });
-          return { status: 'error', summary: message, modelContent: message };
+          if (isCurrent()) {
+            const currentStore = useAppStore.getState();
+            if (lifecycle) failMediaPlaceholderLifecycle(lifecycle, message);
+            else if (targetNodeId) currentStore.failMediaPlaceholder(targetNodeId, message);
+            currentStore.updateMessage(assistantMessageId, {
+              mediaStatus: pending ? pending.taskId ? 'paused' : 'submit_unknown' : 'failed',
+              mediaError: message,
+              canvasStatus: targetNodeId ? 'failed' : 'none',
+              canvasError: targetNodeId ? message : undefined,
+            });
+          } else if (lifecycle) completeCanvasDerivation(lifecycle.guard);
+          return { status: 'error', summary: message, modelContent: pending ? `${message}。请核对原任务，勿重新提交。` : message };
+        } finally {
+          release();
         }
       },
     }),

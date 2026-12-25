@@ -9,7 +9,8 @@ import { sha256BytesHex } from '../../mediaDataUrl';
 import { PollTaskFailedError } from '../../pollTask';
 import { queryApimartImageResult } from '../apimartImageResult';
 import { createMediaDownloadAccess } from '../mediaDownloadAccess';
-import { persistMediaUrlToProjectData, type FileTransferOptions } from '../../fileService';
+import type { FileTransferOptions } from '../../fileService';
+import { persistMediaResult } from '../mediaResultPersistence';
 import { inspectStagedNativeMediaResult, isMissingNativeMediaLocalResult, publishStagedNativeMediaResult, readNativeMediaLocalResult,
   withNativeMediaResultStaging } from './nativeMediaLocalResult';
 import { persistNativeMediaResult } from './nativeMediaResultPersistence';
@@ -22,7 +23,8 @@ async function restoreMissingBatchFiles(canvasId: string, urls: string[], origin
   return withNativeMediaResultStaging(canvasId, async (stage) => {
     const candidates: NativeMediaLocalResult[] = [];
     for (const [ordinal, url] of urls.entries()) {
-      const saved = await persistMediaUrlToProjectData(url, canvasId, 'ai-image', `原批次 ${ordinal + 1}`, { ...options, nativeResultStaging: stage });
+      const saved = await persistMediaResult({ url }, { projectId: canvasId, nodeType: 'ai-image',
+        label: `原批次 ${ordinal + 1}`, transfer: { ...options, nativeResultStaging: stage } });
       if (!saved.filePath) throw new Error('候选未完整保存，原task可继续查询');
       candidates.push(await inspectStagedNativeMediaResult(stage, saved.filePath));
     }

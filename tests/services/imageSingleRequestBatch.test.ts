@@ -31,9 +31,9 @@ vi.mock('../../src/services/dramaAssetExtract', () => ({ postProcessDramaExtract
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: vi.fn() }));
 vi.mock('../../src/services/ai/videoRequestResolver', () => ({ resolveVideoSubmissionControls: vi.fn() }));
 vi.mock('../../src/services/shotlistService', () => ({ generateShotlistRows: vi.fn() }));
-vi.mock('../../src/services/workflowExecutionService', () => ({ isCloudWorkflow: () => false, getCloudWorkflowPersistedOutput: () => undefined }));
+vi.mock('../../src/services/workflowExecutionService', () => ({ isCloudWorkflow: () => false, savedWorkflowMedia: () => undefined }));
 vi.mock('../../src/services/workflowApi/workflowApiAdapter', () => ({ completeWorkflowApiNodeTask: vi.fn() }));
-vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn(), getRunningHubPersistedOutput: () => undefined }));
+vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn() }));
 vi.mock('../../src/services/videoBatchPlanning', () => ({ videoInputFingerprint: vi.fn() }));
 vi.mock('../../src/services/ai/mediaModelCapabilities', () => ({
   resolveImageParameterCapability: mocks.capability, resolveImageOutputsPerJob: () => 1,
@@ -43,6 +43,8 @@ vi.mock('../../src/utils/cinematography', async (original) => ({
   ...await original<typeof import('../../src/utils/cinematography')>(), buildGenerationCameraPrompt: mocks.camera,
 }));
 vi.mock('../../src/services/pollManager', () => ({
+  updatePendingTask: (nodeId: string, _patch: unknown, taskId: string, attemptId: string, projectId: string) =>
+    ({ projectId, nodeId, taskId, attemptId }),
   prepareMediaNodeGeneration: mocks.prepare,
   registerMediaNodeOperation: () => vi.fn(), completeMediaNodeTask: mocks.completeMedia,
   registerNodePolling: mocks.registerPolling, cleanupNodePolling: mocks.cleanupPolling,

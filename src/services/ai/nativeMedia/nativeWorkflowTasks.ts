@@ -18,7 +18,7 @@ import { NativeMediaResultMissingError, readNativeMediaLocalResult } from './nat
 import { persistNativeMediaResult } from './nativeMediaResultPersistence';
 import { PollTaskFailedError } from '../../pollTask';
 import { getHttpResponseError } from '../httpUtils';
-import { createMediaDownloadAccess } from '../mediaDownloadAccess';
+import { createMediaDownloadAccess, workflowDownloadAccess } from '../mediaDownloadAccess';
 import { isSafeNativeProtocolTaskId, validateNativeProtocolContext } from './nativeProtocolContext';
 import { COMFY_AUDIO_OUTPUT_KINDS, findComfyOutputFile, findComfyOutputFiles, buildComfyFileUrl, type ComfyOutputFile, type ComfyOutputs } from '../../comfyWorkflow/comfyOutputs';
 import { maybeAutoReleaseComfyMemory } from '../../comfyWorkflow/comfyMemory';
@@ -389,14 +389,13 @@ export function nativeComfyOutputFiles(outputs: ComfyOutputs, category: MediaKin
   if (files.length > 128) throw new Error('ComfyUI 产物超过上限，未截断交付');
   return files;
 }
-async function workflowDownloadAccess(descriptor: NativeWorkflowDescriptor): Promise<MediaDownloadAccess | undefined> {
+async function nativeWorkflowDownloadAccess(descriptor: NativeWorkflowDescriptor): Promise<MediaDownloadAccess | undefined> {
   if (descriptor.adapter === 'comfyui' || descriptor.adapter === 'muse-webview') return undefined;
   if (descriptor.adapter !== 'workflow-api') return createMediaDownloadAccess(descriptor.connectionId, descriptor.providerBase, { type: 'bearer' });
   const workflow = useAppStore.getState().workflows.find((item) => item.id === descriptor.workflowId);
-  if (!workflow?.workflowApi) throw new Error('原工作流 API 下载合同缺失');
-  const { parseModelExecutionProtocol } = await import('../modelProtocol');
-  const auth = workflow.workflowApi.version === 2 ? parseModelExecutionProtocol(workflow.workflowApi.protocol).auth : { type: 'header' as const, name: 'Authorization', prefix: '' };
-  return createMediaDownloadAccess(descriptor.connectionId, descriptor.providerBase, auth);
+  if (!workflow?.workflowApi || workflow.workflowApi.connectionId !== descriptor.connectionId
+    || !await matchesNativeWorkflowDigest(descriptor, workflow)) throw new Error('原工作流 API 下载合同已变化');
+  return workflowDownloadAccess(workflow.workflowApi, descriptor.providerBase);
 }
 interface RetainedComfyVideoDelivery {
   expected: Pick<NativeMediaTaskRecord, 'lease' | 'revision'>;
@@ -483,7 +482,7 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
           });
           assertCurrent();
           await markComfyVideoSaving();
-          const files = await saveOutputs(record, outputs, controller.signal, assertCurrent, await workflowDownloadAccess(receipt.descriptor), taskId, retained);
+          const files = await saveOutputs(record, outputs, controller.signal, assertCurrent, await nativeWorkflowDownloadAccess(receipt.descriptor), taskId, retained);
           if (task.outputs) {
             const signature = (values: NativeMediaLocalOutput[]) => values.map((file) => `${file.category}:${file.sha256}:${file.bytes}`).sort().join('|');
             if (signature(task.outputs) !== signature(files)) throw new Error('原平台返回了另一份候选集合，未替换已有本机产物');

@@ -966,8 +966,10 @@ describe('declarative model execution protocol', () => {
       model: { id: 'runtime-model', name: 'Runtime model', modelId: 'video-model', category: 'video', providerConfigId: 'output',
         executionProfile: { preset: 'custom', protocol } }, variables: { model: 'video-model', prompt: 'video' } });
     if (mode === 'sync') {
-      await expect(pending).rejects.toThrow(failure === 'json' ? 'MIME' : '64 MiB');
-      expect(getPendingTasksForProject(projectId)).toEqual([]);
+      await expect(pending).rejects.toMatchObject({ name: 'MediaTaskPausedError', reason: 'submit_unknown',
+        cause: { message: expect.stringContaining(failure === 'json' ? 'MIME' : '64 MiB') } });
+      expect(getPendingTasksForProject(projectId)).toMatchObject([{ taskId: '', submitted: false,
+        attemptId: expect.any(String), mediaRecoveryState: 'submit_unknown' }]);
     } else {
       await expect(pending).rejects.toMatchObject({ name: 'MediaTaskPausedError', taskReceipt: {
         taskId: 'original-binary-task', attemptId: expect.any(String),

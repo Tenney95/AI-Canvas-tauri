@@ -9,11 +9,14 @@ import type { MediaGenerationResult } from '../types/media';
 import { MAX_IMAGE_BATCH_COUNT, MAX_IMAGE_LAYER_COUNT } from '../types/aiTypes';
 import { generateId } from '../store/store.utils';
 import { useAppStore } from '../store/useAppStore';
-import { persistMediaUrlToProjectData, type PersistedProjectMedia } from './fileService';
+import type { PersistedProjectMedia } from './fileService';
+import { mediaOutputStamp, sameMediaReceipt } from './ai/mediaTaskReceipt';
+import { persistMediaResult } from './ai/mediaResultPersistence';
+import { savedWorkflowMedia } from './workflowExecutionService';
 import { runBatchTasks } from './ai/batchUtils';
 import { getPerformanceModeBudget } from './performanceModeRuntime';
-import { completeRunningHubNodeTask, getRunningHubPersistedOutput } from './ai/providers/runninghubWorkflow';
-import { completeComfyNodeTask, completeMediaNodeTask, pauseMediaTask } from './pollManager';
+import { completeComfyNodeTask, completeMediaNodeTask, getPendingTasksForProject, isMediaTargetAvailable,
+  pauseMediaTask, updatePendingTask } from './pollManager';
 import { getNodeHistoryEntries } from './indexedDbService';
 import { BATCH_NODE_GAP, BATCH_COLUMNS_RIGHT_OF_SOURCE } from './imageBatchLayout';
 
@@ -238,24 +241,45 @@ export async function applyImageBatchResults({
   if (!sourceNode) throw new Error('生成节点不存在');
   const sourceData = sourceNode.data;
   const outputCount = Math.max(batch.expectedOutputCount ?? batch.requestedCount, batch.results.length);
+  const resultSlots = batch.outputIndexes ?? batch.results.map((_, index) => index);
+  if (resultSlots.length !== batch.results.length || resultSlots.some((slot, i) =>
+    !Number.isInteger(slot) || slot < 0 || slot >= outputCount || (i > 0 && slot <= resultSlots[i - 1]))) {
+    throw new Error('批量图片与原任务位置不匹配，未覆盖画布');
+  }
+  const bySlot = new Map(resultSlots.map((slot, i) => [slot, { result: batch.results[i], artifact: artifacts?.[i] }]));
   const fixedCandidates = Boolean(batch.expectedOutputCount);
-  const fixedReceipt = fixedCandidates ? batch.taskReceipt ?? batch.results.find((result) => result.taskReceipt)?.taskReceipt : undefined;
+  const batchReceipt = batch.taskReceipt ?? batch.results.find((result) => result.taskReceipt)?.taskReceipt;
+  const fixedReceipt = fixedCandidates ? batchReceipt : undefined;
+  const tasks = projectId && batchReceipt ? getPendingTasksForProject(projectId) : [];
+  const pending = tasks.find((task) => sameMediaReceipt(batchReceipt, task));
+  if (pending && pending.nodeId === nodeId && !isMediaTargetAvailable(pending, sourceData)) {
+    throw new Error('原节点已被其他结果占用，批量产物已保留');
+  }
+  const ownsBatch = pending && pending.nodeId === nodeId
+    && batch.results.every((item) => !item.taskReceipt || sameMediaReceipt(item.taskReceipt, pending));
   const artifactIds = Array.from({ length: outputCount }, (_, index) => {
-    const receipt = batch.results[index]?.taskReceipt ?? batch.taskReceipt ?? fixedReceipt;
-    return artifacts?.[index]?.id ?? (receipt ? imageBatchArtifactId(receipt, index) : undefined);
+    const item = bySlot.get(index);
+    const receipt = item?.result.taskReceipt ?? batch.taskReceipt ?? fixedReceipt;
+    return item?.artifact?.id ?? (receipt ? imageBatchArtifactId(receipt, index) : undefined);
   });
   const outputGroupId = batch.layeredImageOutput ? `image-layers:${artifactIds[0] ?? generateId()}`
     : fixedCandidates ? `image-candidates:${artifactIds[0] ?? nodeId}` : undefined;
-  const previousTargetIds = fixedCandidates ? targetNodeIds ?? [] : resolveBatchTargetNodeIds(sourceNode, outputCount, targetNodeIds);
+  const slots = ownsBatch ? pending.imageBatchSlots : undefined;
+  const previousTargetIds = slots?.map((slot) => slot.nodeId) ?? (fixedCandidates
+    ? targetNodeIds ?? [] : resolveBatchTargetNodeIds(sourceNode, outputCount, targetNodeIds));
   let resolvedTargetNodeIds = Array.from({ length: outputCount }, (_, index) => {
-    const matching = artifactIds[index] ? initialStore.nodes.find((node) => node.data.artifactId === artifactIds[index]) : undefined;
-    if (matching) return matching.id;
-    const candidate = initialStore.nodes.find((node) => node.id === previousTargetIds[index]);
-    if (!candidate || index > 0 && candidate.data.artifactId
-      && (fixedCandidates || artifactIds.includes(candidate.data.artifactId))) return '';
+    if (!index) return nodeId;
+    const matching = artifactIds[index] && !slots ? initialStore.nodes.find((node) =>
+      node.id !== nodeId && node.data.artifactId === artifactIds[index]) : undefined;
+    const candidate = matching || initialStore.nodes.find((node) => node.id === previousTargetIds[index]);
+    if (!candidate || candidate.id === nodeId || candidate.data.type !== 'ai-image'
+      || tasks.some((task) => task.nodeId === candidate.id && !sameMediaReceipt(task, pending))) return '';
+    if (slots && (candidate.data.batchGroupId !== sourceData.batchGroupId
+      || mediaOutputStamp(candidate.data) !== slots[index]?.stamp)) return '';
+    if (mediaOutputStamp(candidate.data) !== 'empty' && (!artifactIds[index] || candidate.data.artifactId !== artifactIds[index])) return '';
     return candidate.id;
   });
-  resolvedTargetNodeIds[0] = nodeId;
+  resolvedTargetNodeIds = resolvedTargetNodeIds.map((id, index, ids) => id && ids.indexOf(id) !== index ? '' : id);
   if (resolvedTargetNodeIds.some((id) => !id)) {
     const limit = batch.layeredImageOutput ? MAX_IMAGE_LAYER_COUNT : MAX_IMAGE_BATCH_COUNT;
     resolvedTargetNodeIds = prepareOutputNodes({ nodeId, count: outputCount, projectId,
@@ -274,29 +298,47 @@ export async function applyImageBatchResults({
       reusable.set(index, { mediaUrl: node.data.imageUrl, sourceUrl: node.data.sourceUrl || node.data.imageUrl,
         filePath: node.data.filePath, width: node.data.imageWidth, height: node.data.imageHeight });
     }
-    beforeSaving.updateNodeDataTransient(resolvedTargetNodeIds[index], { ...(!matches ? emptyImageOutput() : {}), artifactId });
+    // 已存在的旧图在新图落盘前保留。空占位可先绑定产物身份，便于重开时定位。
+    if (node && mediaOutputStamp(node.data) === 'empty') beforeSaving.updateNodeDataTransient(node.id, { artifactId });
   });
   if (batch.results.some((result) => result.taskReceipt)) initialStore.updateNodeDataTransient(nodeId, { mediaTaskStage: 'saving' });
 
+  // 只有仍属于本次交付的槽位才可回写。下载期间用户可以删除、换图或另开作业。
+  const prepared = useAppStore.getState();
+  const initialSlots = resolvedTargetNodeIds.map((id) => {
+    const data = prepared.nodes.find((node) => node.id === id)?.data;
+    return data && { stamp: mediaOutputStamp(data), groupId: data.batchGroupId };
+  });
+  const writeSlots = (delivered?: ReadonlySet<number>) => {
+    if (!pending || !ownsBatch) return;
+    const state = useAppStore.getState();
+    const imageBatchSlots = resolvedTargetNodeIds.map((id, index) => ({
+      nodeId: id,
+      stamp: delivered?.has(index)
+        ? mediaOutputStamp(state.nodes.find((node) => node.id === id)?.data ?? {})
+        : initialSlots[index]?.stamp ?? 'empty',
+    }));
+    if (!updatePendingTask(pending.nodeId, { imageBatchSlots }, pending.taskId, pending.attemptId, pending.projectId)) {
+      throw new Error('批量任务身份已变化，未覆盖当前内容');
+    }
+  };
+  writeSlots();
   let firstSaveError: unknown;
   // 与画布准备图片共用并发预算，降低多张生成图同时下载、落盘时的峰值。模型提交不受影响。
   const saveConcurrency = getPerformanceModeBudget().display.maxPreparing;
-  const savedBatch = await runBatchTasks(batch.results.length, saveConcurrency, async (index): Promise<SavedBatchItem> => {
+  const savedBatch = await runBatchTasks(batch.results.length, saveConcurrency, async (resultIndex): Promise<SavedBatchItem> => {
     signal?.throwIfAborted();
-    const result = batch.results[index];
+    const index = resultSlots[resultIndex];
+    const result = batch.results[resultIndex];
     try {
-      const artifact = artifacts?.[index];
+      const artifact = artifacts?.[resultIndex];
       if (artifact?.persistence === 'failed') throw new Error(artifact.persistError || '图片已生成，但尚未保存到项目');
       const persisted = reusable.get(index) ?? (artifact ? { mediaUrl: artifact.url, sourceUrl: artifact.sourceUrl,
-        filePath: artifact.filePath, width: artifact.width, height: artifact.height } : undefined) ?? getRunningHubPersistedOutput(result.runninghubOutputs, result.url) ?? (projectId
-        ? await persistMediaUrlToProjectData(
-            result.url,
-            projectId,
-            'ai-image',
-            `${sourceData.label}-${index + 1}`,
-            { mediaDownloadAccess: result.mediaDownloadAccess, ...(signal ? { signal } : {}) },
-          )
-        : { mediaUrl: result.url, sourceUrl: result.url });
+        filePath: artifact.filePath, width: artifact.width, height: artifact.height } : undefined)
+        ?? savedWorkflowMedia(result) ?? await persistMediaResult(result, {
+          projectId, nodeType: 'ai-image', label: `${sourceData.label}-${index + 1}`,
+          transfer: signal ? { signal } : undefined,
+        });
       signal?.throwIfAborted();
       return { index, result, persisted };
     } catch (error) {
@@ -312,7 +354,11 @@ export async function applyImageBatchResults({
   if (!liveSource || store.currentProjectId !== projectId) throw new Error('任务已被取消');
 
   const items = savedBatch.results;
-  const liveNodeIds = new Set(store.nodes.map((node) => node.id));
+  const liveNodeIds = new Set(resolvedTargetNodeIds.filter((id, index) => {
+    const data = store.nodes.find((node) => node.id === id)?.data;
+    const slot = initialSlots[index];
+    return data && slot && data.batchGroupId === slot.groupId && mediaOutputStamp(data) === slot.stamp;
+  }));
   const deliveredIndexes = new Set<number>();
   items.forEach((item) => {
     const targetNodeId = resolvedTargetNodeIds[item.index];
@@ -340,18 +386,23 @@ export async function applyImageBatchResults({
     deliveredIndexes.add(item.index);
   });
 
+  writeSlots(deliveredIndexes);
   resolvedTargetNodeIds.forEach((targetNodeId, index) => {
     if (!deliveredIndexes.has(index) && liveNodeIds.has(targetNodeId)) {
       store.updateNodeDataTransient(targetNodeId, {
         status: 'error',
-        error: batch.results[index] ? '图片已生成，但未能保存到项目；请继续保存原结果'
+        error: bySlot.has(index) ? '图片已生成，但未能保存到项目；请继续保存原结果'
           : batch.allTasksSettled ? '上游任务已结束，该图片生成失败或未返回结果' : MISSING_BATCH_RESULT_ERROR,
-        ...(batch.allTasksSettled && !batch.results[index] ? { mediaTaskState: undefined, mediaTaskStage: undefined } : {}),
+        ...(batch.allTasksSettled && !bySlot.has(index) ? { mediaTaskState: undefined, mediaTaskStage: undefined } : {}),
       });
     }
   });
 
-  await Promise.all(items.map((item) => {
+  const deliveredStamps = new Map(Array.from(deliveredIndexes, (index) => {
+    const target = useAppStore.getState().nodes.find((node) => node.id === resolvedTargetNodeIds[index]);
+    return [index, target && mediaOutputStamp(target.data)] as const;
+  }));
+  const histories = await Promise.allSettled(items.map((item) => {
     const index = item.index;
     const targetNodeId = resolvedTargetNodeIds[index];
     if (!targetNodeId || !liveNodeIds.has(targetNodeId)) return Promise.resolve();
@@ -390,7 +441,14 @@ export async function applyImageBatchResults({
   }));
 
   signal?.throwIfAborted();
-  if (useAppStore.getState().currentProjectId !== projectId || (isCurrent && !isCurrent())) {
+  const failedHistory = histories.find((result) => result.status === 'rejected');
+  if (failedHistory) throw failedHistory.reason;
+  const final = useAppStore.getState();
+  const changed = Array.from(deliveredStamps).some(([index, stamp]) => {
+    const node = final.nodes.find((item) => item.id === resolvedTargetNodeIds[index]);
+    return !node || !stamp || node.data.batchGroupId !== initialSlots[index]?.groupId || mediaOutputStamp(node.data) !== stamp;
+  });
+  if (changed || final.currentProjectId !== projectId || (isCurrent && !isCurrent())) {
     throw new Error('画布已变化，批量产物已保留');
   }
   // 聚合任务的任一产物仍待保存或回填时，不能用一张成功图清掉整批远端身份。
@@ -409,8 +467,6 @@ export async function applyImageBatchResults({
   if (deliveryComplete && !deferTaskCompletion) for (const result of batch.results) {
     if (result.comfyTaskId) completeComfyNodeTask(nodeId, result.comfyTaskId);
   }
-  if (deliveryComplete && !deferTaskCompletion && !batch.results.some((result) => result.taskReceipt)
-    && ['runninghub', 'runninghubwf'].includes(provider ?? sourceData.provider ?? '')) completeRunningHubNodeTask(nodeId);
 
   const failedCount = Math.max(batch.failedCount, outputCount - deliveredIndexes.size);
   if (!silent) store.showToast(

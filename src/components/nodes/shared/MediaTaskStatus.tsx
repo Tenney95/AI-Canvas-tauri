@@ -8,6 +8,7 @@ import { RotateCw } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { discardMediaTask, getNativeMediaNodeRecovery, getNativeVideoRecoveryDiagnostic, getPendingTasksForProject, hasMuseQueryIdentity, listNativeMediaNodeImages,
   resumeMediaNodeTask, resumeNativeMediaFromNode, revealNativeMediaNodeImage, reviewNativeMediaFromNode, type NativeMediaNodeImage } from '../../../services/pollManager';
+import { canRetrieveKnownImages, isUnavailableLocalResult, receiptForTask } from '../../../services/ai/mediaTaskReceipt';
 import { isVideoAutoResuming, subscribeVideoAutoResume } from '../../../services/ai/polling/videoAutoResume';
 import { isTauriEnv } from '../../../services/fs/core';
 import { MediaPersistenceError } from '../../../services/fileService';
@@ -59,9 +60,10 @@ function formatResumeFailure(t: Translate, error: unknown): string | undefined {
 function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string; overlay?: boolean; children?: ReactNode }) {
   const t = useT();
   const projectId = useAppStore((state) => state.currentProjectId);
-  const { taskState, videoPaused, loading, nodeType, comfy } = useAppStore(useShallow((state) => {
+  const { taskState, videoPaused, loading, nodeType, comfy, nativeMedia } = useAppStore(useShallow((state) => {
     const data = getCanvasNodeById(state.nodes, nodeId)?.data;
-    return { taskState: data?.mediaTaskState, videoPaused: data?.videoTaskState === 'paused',
+    return { nativeMedia: state.projectExecutionContext?.modelGeneration === 1 && data?.type !== 'ai-text',
+      taskState: data?.mediaTaskState, videoPaused: data?.videoTaskState === 'paused',
       loading: data?.status === 'loading', nodeType: data?.type, comfy: data?.provider === 'comfyui' };
   }));
   const nativeOperationId = useAppStore((state) => getNativeMediaNodeRecovery(nodeId, state));
@@ -86,7 +88,7 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
   const originals = saved && saved.key === imageKey && !saved.signal.aborted ? saved : undefined;
   const selected = originals?.images.find((image) => image.ordinal === originals.ordinal) ?? originals?.images[0];
   const opening = !!originals && revealing === originals.signal;
-  const task = !nativeOperationId && projectId && (taskState || videoPaused) ? getPendingTasksForProject(projectId).find((item) => item.nodeId === nodeId
+  const task = !nativeMedia && !nativeOperationId && projectId && (taskState || videoPaused) ? getPendingTasksForProject(projectId).find((item) => item.nodeId === nodeId
     || item.mediaContext?.canvasNodeId === nodeId) : undefined;
   const taskNodeType = task?.nodeType ?? nodeType;
   const relayVideo = taskNodeType === 'ai-video' && !comfy && task?.taskType !== 'comfyui' && !task?.mediaContext?.messageId;
@@ -116,7 +118,7 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
   const resume = () => {
     if (busy || opening || isAutoResuming()) return;
     const result = nativeOperationId && selected ? resumeNativeMediaFromNode(nodeId, nativeOperationId, selected)
-      : task ? resumeMediaNodeTask(task.nodeId)
+      : task ? resumeMediaNodeTask(task.nodeId, undefined, receiptForTask(task))
       : nativeOperationId ? resumeNativeMediaFromNode(nodeId, nativeOperationId) : undefined;
     if (!result) return;
     setBusy(true);
@@ -139,12 +141,14 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
     }).finally(() => setBusy(false));
   };
 
+  const canRetrievePartial = task && canRetrieveKnownImages(task);
   const canQuery = task ? hasMuseQueryIdentity(task)
-    || task.submitted && !!task.taskId && !task.mediaSubmissionUncertain && task.mediaRecoveryState !== 'submit_unknown'
+    || task.submitted && !!task.taskId && !task.mediaSubmissionUncertain && !isUnavailableLocalResult(task)
+      && task.mediaRecoveryState !== 'submit_unknown'
     : !!nativeOperationId && taskState !== 'submit_unknown';
   const authorizationMessage = getComfyQueryAuthorizationMessage(task?.comfyQueryHttpStatus);
-  const message = !canQuery
-    ? t('提交状态未知，请到对应平台核对；应用不会自动重新生成。')
+  const message = task && isUnavailableLocalResult(task) ? t('结果已生成，但本机缺少可恢复的文件或链接。请到平台核对，重新生成可能产生新费用。')
+    : !canQuery ? t('提交状态未知，请到对应平台核对；应用不会自动重新生成。')
     : autoResuming ? t('正在自动查询原任务')
     : relayVideo ? formatVideoRecoveryHint(t, { task, diagnostic: nativeDiagnostic, state: taskState })
     : task?.taskType === 'comfyui' && task.comfyRecoveryState === 'output_unavailable'
@@ -161,7 +165,13 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
   const review = () => {
     if (!identity || confirmedIdentity !== identity || busy || canQuery) return;
     if (task) {
-      discardMediaTask({ projectId: task.projectId, nodeId: task.nodeId, taskId: task.taskId, attemptId: task.attemptId });
+      try {
+        if (!discardMediaTask(receiptForTask(task))) showToast(t('原媒体任务未能解除占用，请重新核对。'), 'error');
+      } catch {
+        showToast(t('原媒体任务未能解除占用，请重新核对。'), 'error');
+      } finally {
+        setConfirmedIdentity(undefined);
+      }
       return;
     }
     if (!nativeOperationId) return;
@@ -203,7 +213,7 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
       <button type="button" className="ui-btn ui-btn--sm ui-btn--secondary" disabled={opening}
         onClick={() => void reveal()}>{t('查看已保存原图')}</button>
     </div>}
-    {canQuery && !autoResuming && !useProviderPanel && <button type="button" className={`ui-btn ui-btn--sm ui-btn--node-${kind} shrink-0 nodrag nopan`} disabled={busy || opening}
+    {(canQuery || canRetrievePartial) && !autoResuming && !useProviderPanel && <button type="button" className={`ui-btn ui-btn--sm ui-btn--node-${kind} shrink-0 nodrag nopan`} disabled={busy || opening}
       aria-label={resumeLabel} onClick={resume}>
       <RotateCw size={14} aria-hidden="true" />{resumeLabel}
     </button>}

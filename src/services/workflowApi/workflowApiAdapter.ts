@@ -21,7 +21,7 @@ import { buildSameOriginUrl } from '../ai/modelProtocolRequest';
 import { pollTask, PollTaskFailedError } from '../pollTask';
 import {
   cancelNodePolling, cleanupNodePolling, getPendingTasksForProject, registerNodePolling,
-  removePendingTask, savePendingTask, updatePendingTask,
+  completeMediaNodeTask, removeFailedMediaTask, savePendingTask, updatePendingTask,
 } from '../pollManager';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../canvasDerivationGuard';
 import { saveCloudWorkflowOutputs } from '../workflowExecutionService';
@@ -29,7 +29,9 @@ import { normalizeWorkflowApiBaseUrl, AUTODL_H3_WORKFLOW, resolveWorkflowApiInpu
 import { getGenerationNodeType } from '../../utils/nodeGeneration';
 import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../ai/nativeMedia/nativeWorkflowExecution';
 import { captureNativeProtocolContext, nativeProtocolQueryPaths } from '../ai/nativeMedia/nativeModelProtocolTask';
-import { createMediaDownloadAccess } from '../ai/mediaDownloadAccess';
+import type { MediaTaskReceipt } from '../../types/aiTypes';
+import { assertMediaQueryIdentity, sameMediaReceipt, type MediaOutputs, withMediaReceipt } from '../ai/mediaTaskReceipt';
+import { workflowDownloadAccess } from '../ai/mediaDownloadAccess';
 
 const TASK_ID = /^[\w-]{1,128}$/;
 const RETRY_HTTP = new Set([408, 429, 500, 502, 503, 504]);
@@ -268,19 +270,32 @@ export function validateWorkflowApiTaskDescriptor(value: unknown): asserts value
   if (url.origin !== value.origin || !['http:', 'https:'].includes(url.protocol)) throw new Error('工作流任务连接绑定无效');
 }
 
+/** 本地已保存的结果与远端查询必须通过同一项任务来源校验。 */
+export function assertWorkflowApiTaskConnection(
+  connection: WorkflowApiConnection, taskId: string, descriptor: WorkflowApiTaskDescriptor,
+) {
+  validateWorkflowApiTaskDescriptor(descriptor);
+  if (descriptor.adapter === 'declarative') {
+    if (!/^[\w.:-]{1,256}$/.test(taskId) || new URL(connection.baseUrl).origin !== descriptor.origin) throw new Error('工作流任务 ID 或连接地址不匹配');
+    return;
+  }
+  if (!TASK_ID.test(taskId)) throw new Error('工作流任务 ID 无效，请在平台核对');
+  if (connection.baseUrl !== descriptor.origin) throw new Error('工作流连接地址已变化，请使用提交时的连接继续查询');
+}
+
 export async function queryWorkflowApiTask(
   connection: WorkflowApiConnection, taskId: string, descriptor: WorkflowApiTaskDescriptor,
   signal?: AbortSignal, onStatus?: (status: string) => void,
 ): Promise<CloudWorkflowOutput[]> {
-  validateWorkflowApiTaskDescriptor(descriptor);
+  assertWorkflowApiTaskConnection(connection, taskId, descriptor);
   if (descriptor.adapter === 'declarative') {
     const manifest = descriptor.manifest!;
-    if (!/^[\w.:-]{1,256}$/.test(taskId) || new URL(connection.baseUrl).origin !== descriptor.origin) throw new Error('工作流任务 ID 或连接地址不匹配');
     if (descriptor.outputs) return declaredWorkflowOutputs(descriptor.outputs.map((output) => output.url), manifest);
     const poll = descriptor.poll ?? manualTaskPoll(manifest, connection.baseUrl, taskId);
     onStatus?.('查询任务');
     try {
       const result = await pollResolvedModelProtocol(poll, connection.apiKey, signal, connection.baseUrl, (payload) => {
+        assertMediaQueryIdentity(payload, taskId);
         validateWorkflowBusinessStatus(manifest, payload, true);
         const status = String(readModelProtocolFirstScalar(payload, poll.statusPath) ?? '').trim().toLowerCase();
         if (poll.failureValues.some((value) => String(value).trim().toLowerCase() === status)) {
@@ -294,8 +309,6 @@ export async function queryWorkflowApiTask(
       throw error;
     }
   }
-  if (!TASK_ID.test(taskId)) throw new Error('工作流任务 ID 无效，请在平台核对');
-  if (connection.baseUrl !== descriptor.origin) throw new Error('工作流连接地址已变化，请使用提交时的连接继续查询');
   let retries = 0;
   return pollTask<Record<string, unknown> | null, CloudWorkflowOutput[]>({
     signal, interval: 3000, maxDuration: 2 * 60 * 60 * 1000,
@@ -346,7 +359,7 @@ export async function executeWorkflowApi(params: {
   taskContext?: import('../../types/workflowApi').CloudWorkflowTaskContext;
   inputs?: WorkflowApiInputValues; references?: WorkflowApiReferences;
   beforeSubmit?: () => void | Promise<void>;
-}, externalSignal?: AbortSignal): Promise<CloudWorkflowOutput[]> {
+}, externalSignal?: AbortSignal): Promise<MediaOutputs<CloudWorkflowOutput>> {
   const store = useAppStore.getState();
   const nativeMode = isNativeWorkflowExecution(params.beforeSubmit);
   const workflow = store.workflows.find((item) => item.id === params.workflowId);
@@ -363,7 +376,7 @@ export async function executeWorkflowApi(params: {
     || (params.nodeId && !nativeChat && (!node || node.data.workflowId !== workflow.id || getGenerationNodeType(node.data.type) !== nodeType))
     || workflow.category !== nodeType) throw new Error('工作流与当前项目或节点输出类型不匹配');
   const trackingId = params.nodeId ?? `workflow-api-message-${context!.messageId}`;
-  if (getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId)) throw new Error('已有工作流任务，请先继续查询或在平台确认远端任务结束');
+  if (!nativeMode && getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId)) throw new Error('已有工作流任务，请先继续查询或在平台确认远端任务结束');
   const connection = workflowApiConnection(store.config.providers[manifest.connectionId], manifest);
   const signal = registerNodePolling(trackingId, externalSignal);
   const guard = params.nodeId && !nativeChat ? registerCanvasDerivation(store, params.nodeId) : null;
@@ -374,8 +387,9 @@ export async function executeWorkflowApi(params: {
     origin: new URL(connection.baseUrl).origin, state: 'submit_unknown',
     ...(manifest.version === 2 ? { manifest } : {}),
   };
+  let receipt: MediaTaskReceipt | undefined;
   const ownsRecord = (expectedTaskId = taskId) => getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId
-    && task.taskId === expectedTaskId && task.taskType === 'workflow-api' && task.workflowApi?.attemptId === descriptor.attemptId);
+    && task.attemptId === receipt?.attemptId && task.taskId === expectedTaskId && task.taskType === 'workflow-api' && task.workflowApi?.attemptId === descriptor.attemptId);
   const fresh = () => !signal.aborted && useAppStore.getState().currentProjectId === projectId
     && (!params.nodeId || nativeChat || (!!guard && isCanvasDerivationFresh(guard, useAppStore.getState())
       && useAppStore.getState().nodes.some((item) => item.id === params.nodeId && item.data.workflowId === workflow.id)))
@@ -400,8 +414,7 @@ export async function executeWorkflowApi(params: {
         synchronous: protocol?.mode === 'sync', requestMaterial: variables ?? body,
         descriptor: { adapter: 'workflow-api', workflowId: workflow.id, connectionId: manifest.connectionId, providerBase: connection.baseUrl,
           category: outputKind, digest: await nativeWorkflowDigest(['workflow-api-v1', workflow.id, manifest]) },
-        mediaDownloadAccess: createMediaDownloadAccess(manifest.connectionId, connection.baseUrl,
-          protocol?.auth ?? (manifest.version === 1 ? { type: 'header', name: 'Authorization', prefix: '' } : { type: 'bearer' })),
+        mediaDownloadAccess: workflowDownloadAccess(manifest, connection.baseUrl),
         isDefinitiveFailure: (error) => error instanceof WorkflowApiRequestError && error.rejected,
         submit: async (_index, requestSignal) => {
           if (manifest.version === 1) {
@@ -417,7 +430,8 @@ export async function executeWorkflowApi(params: {
           return { taskId: submitted.taskId, recoveryContext: submitted.recoveryContext };
         } });
     }
-    savePendingTask({ nodeId: trackingId, projectId, nodeType, provider: 'workflow-api',
+    const mediaDownloadAccess = workflowDownloadAccess(manifest, connection.baseUrl);
+    receipt = savePendingTask({ nodeId: trackingId, projectId, nodeType, provider: 'workflow-api', mediaDownloadAccess, attemptId: descriptor.attemptId,
       taskType: 'workflow-api', providerConfigId: manifest.connectionId, taskId, submitted: false, workflowApi: descriptor, workflowApiMessage: context });
     submitting = true;
     if (manifest.version === 2) {
@@ -434,16 +448,19 @@ export async function executeWorkflowApi(params: {
       taskId = id;
     }
     if (!ownsRecord('')) throw new Error('原工作流任务记录已变化，请到平台核对提交结果');
-    updatePendingTask(trackingId, { taskId, submitted: true, workflowApi: { ...descriptor, state: 'disconnected' } }, '');
+    receipt = updatePendingTask(trackingId, { taskId, submitted: true, workflowApi: { ...descriptor, state: 'disconnected' } },
+      '', receipt.attemptId, receipt.projectId);
+    if (!receipt) throw new Error('原工作流回执已变化，已停止查询');
     const outputs = await queryWorkflowApiTask(connection, taskId, descriptor, signal, stage);
     if (!fresh()) throw new Error('画布已变化，工作流结果已保留，请继续查询');
     if (manifest.version === 2) descriptor.outputs = outputs;
-    updatePendingTask(trackingId, { workflowApi: { ...descriptor, state: 'save_pending' } }, taskId);
+    updatePendingTask(trackingId, { workflowApi: { ...descriptor, state: 'save_pending' } }, taskId, receipt.attemptId, receipt.projectId);
     stage('保存产物');
-    const saved = await saveCloudWorkflowOutputs(outputs, projectId, workflow.name, fresh, '工作流 API');
+    const saved = await saveCloudWorkflowOutputs(outputs, projectId, workflow.name, fresh, '工作流 API',
+      { receipt, mediaDownloadAccess, signal });
     if (!fresh()) throw new Error('画布已变化，工作流结果已保留，请继续查询');
     if (params.nodeId) useAppStore.getState().updateNodeDataTransient(params.nodeId, { workflowApiOutputs: saved });
-    return saved;
+    return withMediaReceipt(saved, receipt);
   } catch (error) {
     if (nativeMode) throw error;
     if (manifest.version === 2 && error instanceof Error) error.message = responseMessage(error.message, connection.apiKey || '\u0000');
@@ -453,7 +470,8 @@ export async function executeWorkflowApi(params: {
       && (!submitting || ownsRecord())
       && current.nodes.some((item) => item.id === params.nodeId && getGenerationNodeType(item.data.type) === nodeType
         && item.data.workflowId === workflow.id && item.data.status === 'loading');
-    if (ownsRecord() && (error instanceof WorkflowApiTaskFailed || (submitting && !taskId && error instanceof WorkflowApiRequestError && error.rejected))) removePendingTask(trackingId, taskId);
+    if (receipt && ownsRecord() && (error instanceof WorkflowApiTaskFailed
+      || (submitting && !taskId && error instanceof WorkflowApiRequestError && error.rejected))) removeFailedMediaTask(receipt);
     if (params.nodeId && canReport) useAppStore.getState().updateNodeDataTransient(params.nodeId, {
       status: 'error', error: error instanceof Error ? error.message : '工作流执行失败',
       workflowApiStage: taskId ? '查询已停止' : submitting ? '提交状态待确认' : '未提交',
@@ -467,10 +485,8 @@ export async function executeWorkflowApi(params: {
 
 export async function executeWorkflowApiMedia(params: Parameters<typeof executeWorkflowApi>[0], signal?: AbortSignal) {
   const outputs = await executeWorkflowApi(params, signal);
-  const projectId = params.taskContext?.projectId ?? useAppStore.getState().currentProjectId;
-  const trackingId = params.nodeId ?? `workflow-api-message-${params.taskContext?.messageId}`;
-  const taskId = projectId ? getPendingTasksForProject(projectId).find((task) => task.nodeId === trackingId && task.taskType === 'workflow-api')?.taskId : undefined;
-  return { url: outputs[0].url, workflowApiOutputs: outputs, workflowApiTaskId: taskId };
+  return { url: outputs[0].url, workflowApiOutputs: outputs,
+    workflowApiTaskId: outputs.taskReceipt?.taskId, taskReceipt: outputs.taskReceipt };
 }
 
 /** 没有配置取消协议；仅停止本地等待，保留远端任务身份。 */
@@ -483,11 +499,10 @@ export function stopWorkflowApiNodeTask(nodeId: string): void {
     : { status: 'idle', error: undefined, workflowApiStage: '未提交' });
 }
 
-/** 调用方保存并回填后按精确 taskId 确认，旧请求不能结束新任务。 */
-export function completeWorkflowApiNodeTask(nodeId: string, taskId: string): void {
+/** 历史调用若只传了远端任务号，不再据此推断本地尝试。 */
+export function completeWorkflowApiNodeTask(nodeId: string, taskId: string, expected?: MediaTaskReceipt): void {
   const store = useAppStore.getState();
   const task = store.currentProjectId ? getPendingTasksForProject(store.currentProjectId).find((item) => item.nodeId === nodeId && item.taskType === 'workflow-api' && item.taskId === taskId) : undefined;
-  if (task?.workflowApi?.state !== 'save_pending') return;
-  removePendingTask(nodeId, taskId);
-  store.updateNodeDataTransient(nodeId, { workflowApiStage: '已完成' });
+  if (task?.workflowApi?.state !== 'save_pending' || !sameMediaReceipt(task, expected)) return;
+  completeMediaNodeTask(task);
 }

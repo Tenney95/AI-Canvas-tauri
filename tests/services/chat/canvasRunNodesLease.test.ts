@@ -195,6 +195,23 @@ describe('keyed canvas_run_nodes progress', () => {
     expect(progress).toHaveBeenLastCalledWith('mcp-task', expect.objectContaining({ items }));
   });
 
+  it('native failure classification never reads or modifies a damaged legacy queue', async () => {
+    keyedTask();
+    useAppStore.setState({ projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'new',
+      projectId: 'owner', projectEpoch: 1, canvasId: 'p', episodeId: null, canvasEpoch: 1, canvasRevision: 0 },
+      normalizeNativeMediaGenerationInputs: vi.fn(async () => ({ targetPatch: {}, nodePatches: new Map() })) });
+    generate.mockResolvedValueOnce({ success: false, message: '明确拒绝' });
+    localStorage.setItem('ai_canvas_pending_tasks', '{invalid-json');
+    try {
+      const result = await getAgentTool('canvas_run_nodes')!.execute(context(new AbortController().signal), { nodeIds: ['first'] });
+      expect(JSON.parse(result.modelContent).items).toEqual([
+        { nodeId: 'first', status: 'failed', errorCode: 'CANVAS_NODE_GENERATION_FAILED' },
+      ]);
+      expect(generate).toHaveBeenCalledOnce();
+      expect(localStorage.getItem('ai_canvas_pending_tasks')).toBe('{invalid-json');
+    } finally { localStorage.removeItem('ai_canvas_pending_tasks'); }
+  });
+
   it('stops a native run when the same canvas reopens with another runtime epoch', async () => {
     keyedTask();
     const nativeContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'first-open',

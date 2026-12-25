@@ -340,6 +340,33 @@ describe('downloadUrlAndSave', () => {
     expect(mocks.resolveUniqueDestPath).not.toHaveBeenCalled();
   });
 
+  it('同一目录按申请顺序进入跨窗口锁，首项准备慢或失败不会拖住其他目录或丢掉下一项', async () => {
+    const { withOriginalRootLock } = await import('../../src/services/fs/managedOriginal');
+    const hashes = await import('../../src/services/mediaDataUrl');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const firstName = '1'.repeat(64);
+    const digest = vi.spyOn(hashes, 'sha256BytesHex').mockImplementationOnce(async () => {
+      await gate;
+      return firstName;
+    }).mockImplementation(async (key) => new TextDecoder().decode(key).endsWith('/data') ? firstName : '2'.repeat(64));
+    const request = vi.fn((_name: string, run: () => Promise<void>) => run());
+    vi.stubGlobal('navigator', { locks: { request } });
+    const order: string[] = [];
+    const failure = new Error('first failed');
+    const finished = Promise.allSettled([
+      withOriginalRootLock('/project/data/', async () => { order.push('first'); throw failure; }),
+      withOriginalRootLock('/project/data', async () => { order.push('second'); }),
+    ]);
+    try {
+      await withOriginalRootLock('/another/root', async () => { order.push('independent'); });
+      expect(order).toEqual(['independent']);
+    } finally { release(); await finished; digest.mockRestore(); }
+    expect(await finished).toEqual([{ status: 'rejected', reason: failure }, { status: 'fulfilled', value: undefined }]);
+    expect(order).toEqual(['independent', 'first', 'second']);
+    expect(request.mock.calls.map(([key]) => key)).toEqual(['2'.repeat(64), firstName, firstName].map((key) => 'ai-canvas-original-' + key));
+  });
+
   it('serializes same-byte imports under different names with one verified publication', async () => {
     const nonce = process.env.ORIGINAL_PROBE || crypto.randomUUID();
     const first = nonce + '.mp4';

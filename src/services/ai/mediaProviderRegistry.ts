@@ -7,50 +7,57 @@ import type {
   AIVideoGenParams,
   AudioGenerationResult,
   BatchImageResult,
+  MediaDownloadAccess,
+  MediaReference,
+  MediaTaskReceipt,
   VideoGenerationReferenceInput,
 } from '../../types/aiTypes';
+import type { MediaKind } from '../../types/media';
+import type { RunningHubOutput } from '../../types/runninghub';
 import { apimartMediaProviderAdapter } from './providers/apimartMedia';
 import { runninghubMediaProviderAdapter } from './providers/runninghubMedia';
 import { grsaiMediaProviderAdapter } from './providers/grsaiMedia';
 import { museMediaProviderAdapter } from './providers/museMedia';
 import { volcengineAudioProviderAdapter } from './providers/volcengineAudio';
 
-export type MediaProviderCapability = 'image' | 'video' | 'audio';
+export type MediaProviderCapability = MediaKind;
 
-export interface ImageProviderRequest {
-  params: AIImageGenParams;
+interface MediaProviderRequest<Params> {
+  params: Params;
   prompt: string;
-  imageUrls: string[];
-  referenceMedia?: import('../../types/aiTypes').MediaReference[];
-  requestedCount: number;
-  signal?: AbortSignal;
-  beforeSubmit?: () => void | Promise<void>;
-}
-
-export interface VideoProviderRequest {
-  params: AIVideoGenParams;
-  prompt: string;
-  resolveReferenceInput: () => Promise<VideoGenerationReferenceInput>;
   signal?: AbortSignal;
   /** 参考素材准备完成后、实际付费提交前复核宿主输入与执行租约。 */
   beforeSubmit?: () => void | Promise<void>;
 }
 
-export interface AudioProviderRequest {
-  params: AIAudioGenParams;
-  prompt: string;
+export interface ImageProviderRequest extends MediaProviderRequest<AIImageGenParams> {
+  imageUrls: string[];
+  referenceMedia?: MediaReference[];
+  requestedCount: number;
+}
+
+export interface VideoProviderRequest extends MediaProviderRequest<AIVideoGenParams> {
+  resolveReferenceInput: () => Promise<VideoGenerationReferenceInput>;
+}
+
+export interface AudioProviderRequest extends MediaProviderRequest<AIAudioGenParams> {
   /** 连入该节点的音频（角色库绑定的声音走这条线）；能吃音色参考的 adapter 自行映射 */
   referenceAudioUrls: string[];
-  referenceMedia?: import('../../types/aiTypes').MediaReference[];
-  signal?: AbortSignal;
-  beforeSubmit?: () => void | Promise<void>;
+  referenceMedia?: MediaReference[];
+}
+
+export interface VideoProviderResult {
+  url: string;
+  taskReceipt?: MediaTaskReceipt;
+  mediaDownloadAccess?: MediaDownloadAccess;
+  runninghubOutputs?: RunningHubOutput[];
 }
 
 export interface MediaProviderAdapter {
   providerId: string;
   capabilities: readonly MediaProviderCapability[];
   generateImage?: (request: ImageProviderRequest) => Promise<BatchImageResult>;
-  generateVideo?: (request: VideoProviderRequest) => Promise<{ url: string; taskReceipt?: import('../../types/aiTypes').MediaTaskReceipt; runninghubOutputs?: import('../../types/runninghub').RunningHubOutput[] }>;
+  generateVideo?: (request: VideoProviderRequest) => Promise<VideoProviderResult>;
   generateAudio?: (request: AudioProviderRequest) => Promise<AudioGenerationResult>;
 }
 

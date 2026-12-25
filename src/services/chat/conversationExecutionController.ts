@@ -10,11 +10,10 @@ import { subscribeAgentLifecycle } from './agentLifecycle';
  */
 import { completeMediaMessageDelivery, deliverMediaMessageGroup, isMediaDeliveryGroup, MEDIA_PERSIST_FAILED_MESSAGE, runMediaGeneration } from '../ai/generationRuntime';
 import { getPendingTasksForProject, isMediaTaskPausedError } from '../pollManager';
+import { hasPendingMessageTask } from '../ai/mediaTaskReceipt';
+import { claimMediaSubmission, reserveMediaMessage } from '../ai/mediaSubmissionGuard';
 import { completeCanvasDerivation } from '../canvasDerivationGuard';
-import { completeRunningHubNodeTask } from '../ai/providers/runninghubWorkflow';
-import { persistMessage } from './chatHistoryService';
 import { workflowExecution } from '../workflowExecutionService';
-import { completeWorkflowApiNodeTask } from '../workflowApi/workflowApiAdapter';
 import {
   buildAssistantSystemPrompt,
   resolveAssistantModel,
@@ -886,15 +885,41 @@ export async function triggerMediaGeneration(
   const store = useAppStore.getState();
   const projectId = store.currentProjectId;
   const originMessage = store.messages.find((message) => message.id === messageId);
-  if (store.projectExecutionContext?.modelGeneration === 1 && (originMessage?.mediaResult || originMessage?.archiveMedia)) {
+  if (!originMessage || originMessage.role !== 'assistant') return;
+  if (originMessage.mediaResult || originMessage.archiveMedia) {
     store.showToast('此消息已有媒体产物，请从新消息发起生成', 'info'); return;
   }
-  const apiWorkflow = store.workflows.find((workflow) => workflow.adapterType === 'workflow-api' && `workflow-api/${workflow.id}` === intent.modelRef);
-  const taskContext = projectId && originMessage ? {
+  if (projectId && store.projectExecutionContext?.modelGeneration !== 1) {
+    try {
+      if (hasPendingMessageTask(getPendingTasksForProject(projectId), messageId)) {
+        store.showToast('原消息有待取回或待核对的任务，请勿重新提交', 'info');
+        return;
+      }
+    } catch {
+      store.showToast('无法核对原消息的任务记录，已停止提交，请先检查本地存储', 'error');
+      return;
+    }
+  }
+  const taskContext = projectId ? {
     projectId, conversationId: originMessage.conversationId, messageId, deliveryMode: intent.deliveryMode,
   } : undefined;
-  const isCurrentApiMessage = () => useAppStore.getState().currentProjectId === projectId
-    && useAppStore.getState().messages.some((message) => message.id === messageId && message.conversationId === originMessage?.conversationId);
+  const release = taskContext ? reserveMediaMessage(taskContext) : claimMediaSubmission(projectId, [], messageId);
+  if (!release) return;
+  try { await generateForMessage(originMessage, intent, projectId, taskContext); }
+  finally { release(); }
+}
+
+async function generateForMessage(
+  originMessage: ChatMessage, intent: MediaGenerationIntent, projectId: string | null,
+  taskContext?: import('../../types/runninghub').RunningHubTaskContext,
+) {
+  const store = useAppStore.getState();
+  const messageId = originMessage.id;
+  const apiWorkflow = store.workflows.find((workflow) => workflow.adapterType === 'workflow-api' && `workflow-api/${workflow.id}` === intent.modelRef);
+  const isCurrentApiMessage = (allowDelivered = false) => useAppStore.getState().currentProjectId === projectId
+    && useAppStore.getState().messages.some((message) => message.id === messageId && message.conversationId === originMessage.conversationId
+      && message.archiveMedia === originMessage.archiveMedia && (allowDelivered
+        || message.mediaResult === originMessage.mediaResult && message.canvasNodeId === targetNodeId));
   const needsCanvas = intent.deliveryMode === 'canvas' || intent.deliveryMode === 'both';
   let targetNodeId: string | undefined;
   let placeholderLifecycle: MediaPlaceholderLifecycle | null = null;
@@ -919,11 +944,14 @@ export async function triggerMediaGeneration(
   try {
     store.updateMessage(messageId, { mediaStatus: 'generating' });
     const result = await runMediaGeneration(intent, projectId, undefined, targetNodeId, taskContext);
-    if (!isCurrentApiMessage()) return;
+    if (!isCurrentApiMessage()) {
+      if (placeholderLifecycle) completeCanvasDerivation(placeholderLifecycle.guard);
+      return;
+    }
     if (isMediaDeliveryGroup(result)) {
       try {
         const delivered = await deliverMediaMessageGroup(messageId, result, { targetNodeId,
-          guard: placeholderLifecycle?.guard, isCurrent: isCurrentApiMessage,
+          guard: placeholderLifecycle?.guard, isCurrent: () => isCurrentApiMessage(true),
           allowCanvas: !targetNodeId || Boolean(placeholderLifecycle) });
         if (targetNodeId && delivered.canvasReady) useAppStore.getState().incrementRevision();
         if (!delivered.complete) store.showToast('候选图片已生成，部分保存或回填尚未完成，可继续取回原结果', 'info');
@@ -942,26 +970,8 @@ export async function triggerMediaGeneration(
       canvasStatus: targetNodeId ? (nodeCreated ? 'created' : 'failed') : 'none',
       canvasNodeId: targetNodeId,
       canvasError: targetNodeId && !nodeCreated ? MEDIA_PLACEHOLDER_STALE_ERROR : undefined,
-    });
+    }, result.taskReceipt && result.persistence !== 'failed' && (!targetNodeId || nodeCreated) ? { persistence: 'manual' } : undefined);
     await completeMediaMessageDelivery(messageId, result, !targetNodeId || nodeCreated);
-    if (projectId && ['runninghub', 'runninghubwf'].includes(result.provider)
-      && result.persistence !== 'failed' && (!targetNodeId || nodeCreated)) {
-      const trackingId = targetNodeId ?? `runninghub-message-${messageId}`;
-      const originalTask = getPendingTasksForProject(projectId).find((task) => task.nodeId === trackingId
-        && task.runninghubMessage?.messageId === messageId);
-      const deliveredMessage = useAppStore.getState().messages.find((message) => message.id === messageId
-        && message.mediaResult?.id === result.id);
-      if (originalTask && deliveredMessage) {
-        await persistMessage(deliveredMessage, projectId, deliveredMessage.conversationId);
-        if (isCurrentApiMessage()
-          && useAppStore.getState().messages.some((message) => message.id === messageId && message.mediaResult?.id === result.id)
-          && getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId
-            && task.taskId === originalTask.taskId && task.attemptId === originalTask.attemptId)) {
-          completeRunningHubNodeTask(trackingId);
-        }
-      }
-    }
-    if (result.workflowApiTaskId && (!targetNodeId || nodeCreated)) completeWorkflowApiNodeTask(targetNodeId ?? `workflow-api-message-${messageId}`, result.workflowApiTaskId);
     // 生成成功不代表已可靠保存，落盘失败必须让用户知道并能重试
     if (result.persistence === 'failed') {
       store.showToast(
@@ -970,7 +980,10 @@ export async function triggerMediaGeneration(
       );
     }
   } catch (error) {
-    if (!isCurrentApiMessage()) return;
+    if (!isCurrentApiMessage()) {
+      if (placeholderLifecycle) completeCanvasDerivation(placeholderLifecycle.guard);
+      return;
+    }
     const { captureLegacyCanvasContext } = await import('../projectExecutionContext');
     const nativeContext = captureLegacyCanvasContext(useAppStore.getState());
     if (nativeContext?.modelGeneration === 1 && nativeContext.canvasId === projectId && originMessage) {

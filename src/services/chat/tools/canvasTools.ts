@@ -1246,7 +1246,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
               const sameCanvas = isTargetCanvas(current);
               if (sameCanvas) operationRevision = current.incrementRevision();
               const unconfirmed = !result.success && (result.recovery !== undefined || leaseInvalidated || context.signal.aborted || !sameCanvas
-                || getPendingTasksForProject(context.projectId).some((task) => task.nodeId === nodeId));
+                || !nativeContext && getPendingTasksForProject(context.projectId).some((task) => task.nodeId === nodeId));
               updateItem(nodeId, result.success ? 'succeeded' : unconfirmed ? 'unknown' : 'failed',
                 result.success ? undefined : unconfirmed ? 'CANVAS_NODE_RESULT_UNCONFIRMED' : 'CANVAS_NODE_GENERATION_FAILED');
               results.push({ nodeId, status: result.success ? 'success' : 'failed', message: result.message });

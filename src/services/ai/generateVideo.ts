@@ -13,12 +13,8 @@ import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../
 import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
 import { isRunningHubWorkflow } from '../workflowExecutionService';
 import { runningHubParameterKey, workflowInputNodes } from '../runninghubWorkflowService';
-import { executeRunningHubWorkflow } from './providers/runninghubWorkflow';
 import { splitRunningHubPrompt, resolveRunningHubInputRouting } from './providers/runninghubWorkflowInputs';
 import { getRunningHubModel, parseRunningHubModelParameter, runningHubFrameRole } from './providers/runninghubModelManifest';
-import { executeWorkflowApi } from '../workflowApi/workflowApiAdapter';
-import { parseWorkflowApiFields } from '../workflowApi/workflowApiConfig';
-import { getPendingTasksForProject } from '../pollManager';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import { resolveNodeReferencesAsync } from '../nodeReferenceService';
 import { expandShotlistRowMentions } from '../shotlistPromptService';
@@ -37,7 +33,6 @@ import type {
   VideoGenerationReferenceInput,
   VideoModelCapability,
   MediaTaskReceipt,
-  MediaDownloadAccess,
 } from '../../types/aiTypes';
 import { extractModelName, resolveGeneralModel, resolveGeneralModelConnection } from './helpers';
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
@@ -63,13 +58,15 @@ import {
   resolveModelExecutionProfile,
   type ModelProtocolVariables,
 } from './modelProtocol';
-import { mediaProviderRegistry } from './mediaProviderRegistry';
+import { dispatchCloudMedia, dispatchRegisteredMedia, resolveCloudMediaRoute } from './mediaGenerationDispatch';
+import type { VideoProviderResult } from './mediaProviderRegistry';
 import {
   normalizeVideoFps,
   resolveVideoDurationSeconds,
   videoFramesFromDuration,
 } from '../aiDimensions';
-import { savePendingTask, updatePendingTask, removePendingTask, registerNodePolling, cleanupNodePolling, pauseMediaTask, VIDEO_POLL_MAX_DURATION_MS } from '../pollManager';
+import { advanceMediaReceipt } from './legacyMediaSubmission';
+import { savePendingTask, removeFailedMediaTask, registerNodePolling, cleanupNodePolling, pauseMediaTask, VIDEO_POLL_MAX_DURATION_MS } from '../pollManager';
 import { corsSafeFetch } from './httpTransport';
 import { IMAGE_GENERATION_DATA_URL_BUDGET, resolveImageDataUrlArray, resolveImageUrlArray } from './imageUtils';
 import { mapSequentially, resolveImageUrlsSequentially } from './referenceMediaPreparation';
@@ -863,13 +860,18 @@ export function tianheVideoVariables(request: CanonicalVideoRequest, variables: 
   };
 }
 
+interface VideoGenerationResult extends VideoProviderResult {
+  comfyTaskId?: string;
+  workflowApiOutputs?: import('../../types/workflowApi').CloudWorkflowOutput[];
+  workflowApiTaskId?: string;
+}
+
 export async function generateVideo(
   params: AIVideoGenParams,
   signal?: AbortSignal,
   /** 宿主任务在素材准备完成后、实际提交前复核运行时租约。 */
   beforeSubmit?: () => void | Promise<void>,
-): Promise<{ url: string; taskReceipt?: MediaTaskReceipt; mediaDownloadAccess?: MediaDownloadAccess; comfyTaskId?: string; runninghubOutputs?: import('../../types/runninghub').RunningHubOutput[];
-  workflowApiOutputs?: import('../../types/workflowApi').CloudWorkflowOutput[]; workflowApiTaskId?: string }> {
+): Promise<VideoGenerationResult> {
   if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1
     && !isNativeVideoSubmissionGuard(beforeSubmit)) {
     throw new Error('请从原画布视频节点发起任务，无法验证输入时不提交');
@@ -975,30 +977,13 @@ export async function generateVideo(
       legacyPrompt: workflow?.adapterType === 'workflow-api' || runninghubWorkflow ? undefined : prompt,
     });
     const references = referenceInput.references ?? [];
+    const route = resolveCloudMediaRoute('video', provider, workflow);
+    if (route) {
+      return dispatchCloudMedia({
+        kind: 'video', route, params, prompt: referenceInput.prompt, rawWorkflowPrompt, references, signal, beforeSubmit,
+      });
+    }
     const videoUrls = getMediaReferenceUrls(references, 'video', 'local');
-    if (workflow?.adapterType === 'workflow-api') {
-      const outputs = await executeWorkflowApi({ workflowId: params.workflowId, nodeId: params.nodeId, beforeSubmit,
-        taskContext: params.workflowApiTaskContext, prompt: referenceInput.prompt, inputs: {
-          ...parseWorkflowApiFields(params.workflowInputs, workflow.workflowApi),
-          ...(workflow.workflowApi?.version === 2 || params.seedanceDuration === undefined ? {} : { duration: params.seedanceDuration }),
-          ...(workflow.workflowApi?.version === 2 || params.seedanceResolution === undefined ? {} : { resolution: params.seedanceResolution }),
-          ...(workflow.workflowApi?.version === 2 || params.seedanceRatio === undefined ? {} : { ratio: params.seedanceRatio }),
-        }, references: {
-          image: getMediaReferenceUrls(references, 'image', 'local'), video: videoUrls,
-          audio: getMediaReferenceUrls(references, 'audio', 'local'),
-        } }, signal);
-      const projectId = params.workflowApiTaskContext?.projectId ?? useAppStore.getState().currentProjectId;
-      const trackingId = params.nodeId ?? `workflow-api-message-${params.workflowApiTaskContext?.messageId}`;
-      const task = projectId ? getPendingTasksForProject(projectId).find((item) => item.nodeId === trackingId && item.taskType === 'workflow-api') : undefined;
-      return { url: outputs[0].url, workflowApiOutputs: outputs, workflowApiTaskId: task?.taskId };
-    }
-    if (provider === 'workflow-api' || (workflow?.adapterType && !['comfyui', 'runninghub'].includes(workflow.adapterType))) throw new Error('工作流定义缺失或执行类型不支持');
-    if (isRunningHubWorkflow(workflow)) {
-      const outputs = await executeRunningHubWorkflow({ ...params, workflowId: params.workflowId, rawWorkflowPrompt, beforeSubmit, prompt: referenceInput.prompt, kind: 'video', references: {
-        image: getMediaReferenceUrls(references, 'image', 'local'), video: videoUrls, audio: getMediaReferenceUrls(references, 'audio', 'local'),
-      } }, signal);
-      return { url: outputs[0].url, runninghubOutputs: outputs };
-    }
     const comfyArgs = [
       { ...params, prompt: referenceInput.prompt },
       signal,
@@ -1013,27 +998,24 @@ export async function generateVideo(
       : executeComfyUIVideoGenerate(...comfyArgs);
   }
 
-  if (provider === 'workflow-api') throw new Error('请先配置并选择工作流 API');
-  const registeredAdapter = mediaProviderRegistry.getVideoAdapter(provider);
-  if (registeredAdapter) {
-    return registeredAdapter.generateVideo({
-      params,
-      prompt,
-      resolveReferenceInput: async () => {
-        return resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], {
-          signal, target: provider === 'runninghub' || provider === 'muse' ? 'local' : 'remote',
-          preserveDeclaredRoles: provider === 'runninghub' || provider === 'muse',
-          provider,
-          apimartModel: provider === 'apimart' ? extractModelName(model, provider) : undefined,
-          frameFields: grsaiFrameFields,
-          preferLocalMedia: grsaiFrameFields,
-          roleAwareReferences: grsaiFrameFields || provider === 'runninghub',
-        });
-      },
-      signal,
-      beforeSubmit,
-    });
-  }
+  const registered = dispatchRegisteredMedia('video', provider, () => ({
+    params,
+    prompt,
+    resolveReferenceInput: async () => {
+      return resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], {
+        signal, target: provider === 'runninghub' || provider === 'muse' ? 'local' : 'remote',
+        preserveDeclaredRoles: provider === 'runninghub' || provider === 'muse',
+        provider,
+        apimartModel: provider === 'apimart' ? extractModelName(model, provider) : undefined,
+        frameFields: grsaiFrameFields,
+        preferLocalMedia: grsaiFrameFields,
+        roleAwareReferences: grsaiFrameFields || provider === 'runninghub',
+      });
+    },
+    signal,
+    beforeSubmit,
+  }));
+  if (registered) return registered;
 
   // 即梦视频：按参考素材自动路由文生、图生、首尾帧或全模态 CLI 子命令
   if (provider === 'dreamina') {
@@ -1530,7 +1512,7 @@ export async function generateVideo(
           await assertVideoInputConstraints(validationInput, videoCapability, gm.name, { signal });
         }
         if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
-        if (beforeSubmit) await beforeSubmit();
+        if (isNativeVideoSubmissionGuard(beforeSubmit)) await beforeSubmit?.();
         if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
         if (usesMetasoProtocol) assertMetasoConnectionCurrent();
         const canonicalVariables = buildCanonicalVideoProtocolVariables(canonicalRequest);
@@ -1729,9 +1711,7 @@ async function generateVolcengineVideo(
     }
 
     // 回填 taskId
-    if (nodeId) {
-      receipt = updatePendingTask(nodeId, { taskId, submitted: true }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-    }
+    if (receipt) receipt = advanceMediaReceipt(receipt, { taskId, submitted: true });
     billingRun = await updateBillingRun(billingRun, { status: 'running', taskId });
 
     // 轮询
@@ -1753,7 +1733,7 @@ async function generateVolcengineVideo(
       amountConfidence: measured === null ? 'unknown' : 'usage',
       inputJson: JSON.stringify({ ...JSON.parse(billingRun?.inputJson || '{}'), completionTokens: completed.completionTokens ?? null }),
     });
-    if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;
+    if (receipt) receipt = advanceMediaReceipt(receipt, { mediaRecoveryState: 'delivery_pending' });
     return { url: completed.url, ...(receipt ? { taskReceipt: receipt } : {}) };
 
   } catch (error) {
@@ -1775,7 +1755,7 @@ async function generateVolcengineVideo(
     }
     if (receipt) {
       if (remoteFailed || !requestSent) {
-        removePendingTask(receipt.nodeId, receipt.taskId, receipt.attemptId);
+        removeFailedMediaTask(receipt);
       } else {
         const paused = pauseMediaTask(receipt, safeError, receipt.taskId ? undefined : 'submit_unknown');
         if (paused) throw paused;

@@ -1,6 +1,7 @@
 /** 旧媒体任务恢复使用的查询与结果解析；任务状态仍由 pollManager 管理。 */
 import { fetchApimartTask, type ApimartTaskResult } from './ai/apimartImageResult';
 import { queryAsyncMediaResult, readAsyncMediaResultUrls } from './ai/asyncMediaResult';
+import { assertMediaQueryIdentity } from './ai/mediaTaskReceipt';
 import { corsSafeFetch } from './ai/httpTransport';
 import { parseRunningHubModelOutputs, readRunningHubModelStatus } from './ai/providers/runninghubModelResult';
 import { pollTask } from './pollTask';
@@ -10,7 +11,7 @@ export function queryLegacyApimartAudioResult(
   apiKey: string, baseUrl: string, taskId: string, maxDuration: number, signal: AbortSignal,
 ): Promise<string[]> {
   return queryAsyncMediaResult({
-    fetchState: (querySignal) => fetchApimartTask(apiKey, baseUrl.replace(/\/+$/, ''), encodeURIComponent(taskId), querySignal, true),
+    fetchState: (querySignal) => fetchApimartTask(apiKey, baseUrl.replace(/\/+$/, ''), taskId, querySignal, true),
     readUrls: (task) => {
       const result = task.result as ApimartTaskResult['result'];
       const urls = readAsyncMediaResultUrls({ audios: result?.audios }, 'audios', true, true);
@@ -52,6 +53,7 @@ async function fetchRunningHubTask(
     const message = typeof payload.msg === 'string' ? payload.msg : `HTTP ${response.status}`;
     throw new Error(`RunningHub 任务查询失败：${message}`);
   }
+  assertMediaQueryIdentity(payload, taskId);
   const data = payload.data;
   return data && typeof data === 'object' && !Array.isArray(data)
     ? data as RunningHubTaskResult

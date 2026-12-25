@@ -7,8 +7,8 @@ import type { UiSliceGenerationTarget, UiSliceImageCandidate, UiSlicePreparedIma
 import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
 import { inspectStagedNativeMediaResult, publishStagedNativeMediaResult, withNativeMediaResultStaging } from '../ai/nativeMedia/nativeMediaLocalResult';
 
-export const UI_SLICE_PLUGIN_ID = 'ai-canvas.ui-slice';
-export const UI_SLICE_TOOL_ID = 'slice-image';
+import { UI_SLICE_TOOL_ID } from './pluginMediaDestination';
+export { UI_SLICE_PLUGIN_ID, UI_SLICE_TOOL_ID } from './pluginMediaDestination';
 
 const CANDIDATE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const MAX_PLACED_PNG_BYTES = 32 * 1024 * 1024;

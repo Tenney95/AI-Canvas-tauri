@@ -73,3 +73,16 @@ it('准备后取消释放窗口并封存未发送槽位，零POST且不留下pre
   expect(submit).not.toHaveBeenCalled(); expect(driver.leases[0].release).toHaveBeenCalledOnce();
   expect((await listNativeMediaTasks(context.projectId))[0].status).toBe('failed');
 });
+
+it('跨请求返回相同任务号时封存原批次，不提交第三个请求，不把两个提交合并为成功', async () => {
+  const { context, nodeId } = await fixture();
+  const submit = vi.fn(async () => ['same-task', 'same-task']);
+  await expect(submitNativeApimartImageBatch({ nodeId, model: 'fixture-model', baseUrl: 'https://fixture.example', requestedCount: 3,
+    bodies: [{ prompt: 'first' }, { prompt: 'second' }, { prompt: 'third' }], imageUrls: [], beforeSubmit: () => {}, submit }))
+    .rejects.toMatchObject({ name: 'NativeMediaTaskPending' });
+  expect(submit).toHaveBeenCalledTimes(2);
+  const row = (await listNativeMediaTasks(context.projectId))[0];
+  expect(row.status).toBe('outcome-unknown');
+  expect(row.apimartImageBatch?.submissions.map((item) => item.state)).toEqual(['submitted', 'unknown', 'not-started']);
+  expect(row.apimartImageBatch?.tasks.map((task) => task.taskId)).toEqual(['same-task']);
+});

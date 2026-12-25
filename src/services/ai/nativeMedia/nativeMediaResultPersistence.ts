@@ -1,7 +1,8 @@
 import type { MediaKind, NativeMediaLocalOutput } from '../../../types/media';
 import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { sha256BytesHex } from '../../mediaDataUrl';
-import { persistMediaUrlToProjectData, type FileTransferOptions } from '../../fileService';
+import type { FileTransferOptions } from '../../fileService';
+import { persistMediaResult } from '../mediaResultPersistence';
 import { captureNativeMediaLocalResult, inspectStagedNativeMediaResult, publishStagedNativeMediaResult,
   withNativeMediaResultStaging } from './nativeMediaLocalResult';
 
@@ -42,7 +43,7 @@ export async function persistNativeMediaResult(
     ])));
   }
   const save = async (transfer: FileTransferOptions) => {
-    const saved = await persistMediaUrlToProjectData(url, canvasId, `ai-${category}`, label, transfer);
+    const saved = await persistMediaResult({ url }, { projectId: canvasId, nodeType: `ai-${category}`, label, transfer });
     if (!saved.filePath) throw new Error(missingFileMessage);
     options.signal?.throwIfAborted();
     return saved.filePath;

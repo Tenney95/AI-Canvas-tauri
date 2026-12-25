@@ -7,7 +7,8 @@ import { buildRunningHubModelRequest, executeRunningHubModel, parseRunningHubMod
 import { RUNNINGHUB_MODEL_MANIFEST, getRunningHubModel } from '../../src/services/ai/providers/runninghubModelManifest';
 import { generateVideo } from '../../src/services/ai/generateVideo';
 import { cancelRunningHubNodeTask, completeRunningHubNodeTask } from '../../src/services/ai/providers/runninghubWorkflow';
-import { cancelNodePolling, getPendingTasksForProject, resumeRunningHubNodeTask, resumePendingTasks } from '../../src/services/pollManager';
+import * as chatHistory from '../../src/services/chat/chatHistoryService';
+import { cancelNodePolling, getPendingTasksForProject, resumeRunningHubNodeTask, resumePendingTasks, savePendingTask, resumeMediaNodeTask } from '../../src/services/pollManager';
 import type { RunningHubMediaKind } from '../../src/types/runninghub';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), persist: vi.fn(), upload: vi.fn() }));
@@ -50,6 +51,17 @@ beforeEach(() => {
 afterEach(() => { cancelNodePolling('n1'); cancelNodePolling('runninghub-message-m1'); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('RunningHub 标准媒体执行', () => {
+  it('新项目隔离损坏的旧队列，缺少原生守卫仍在提交前拒绝', async () => {
+    useAppStore.setState({ projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1,
+      runtimeEpoch: 'new', projectId: 'owner', projectEpoch: 1, canvasId: 'p1', canvasEpoch: 1, canvasRevision: 0, episodeId: null } });
+    localStorage.setItem('ai_canvas_pending_tasks', '{invalid-json');
+    try {
+      await expect(generate()).rejects.toThrow('工作流缺少原生画布提交守卫');
+      expect(submitted()).toHaveLength(0);
+      expect(localStorage.getItem('ai_canvas_pending_tasks')).toBe('{invalid-json');
+    } finally { localStorage.removeItem('ai_canvas_pending_tasks'); }
+  });
+
   it('视频查询瞬断后只读同站同任务，上传和提交各一次', async () => {
     setup('video');
     const original = mocks.fetch.getMockImplementation()!;
@@ -353,7 +365,7 @@ describe('RunningHub 标准媒体执行', () => {
     if (value === 'video') expect(body).toMatchObject({ firstFrameUrl: uploadedUrl('https://input.test/first.png'), duration: '5', resolution: '768p' });
     expect(pending()[0]).toMatchObject({ taskId, taskType: 'runninghub-model', runninghubModelId: ids[value], runninghubRecoveryState: 'save_pending' });
     expect(JSON.stringify(pending())).not.toContain(connection.apiKey);
-    completeRunningHubNodeTask('n1'); expect(pending()).toEqual([]);
+    completeRunningHubNodeTask('n1', result.taskReceipt); expect(pending()).toEqual([]);
   });
   it('全部目录操作通过类型转换与 RH 上传边界，不发送任务请求', async () => {
     for (const model of RUNNINGHUB_MODEL_MANIFEST) {
@@ -528,6 +540,45 @@ describe('RunningHub 标准媒体执行', () => {
     await vi.waitFor(() => expect(useAppStore.getState().messages[0].mediaStatus).toBe('succeeded'));
     expect(pending()).toEqual([]); expect(submitted()).toHaveLength(1); expect(useAppStore.getState().messages[0].mediaResult?.provider).toBe('runninghub');
   });
+  it('批次第一项终态失败，第二项仍回填原第二个节点，续查不补投', async () => {
+    useAppStore.setState((store) => ({ recordOutputHistory: vi.fn(), nodes: [
+      { ...store.nodes[0], data: { ...store.nodes[0].data, batchCount: 2, batchGroupId: 'batch' } },
+      { ...store.nodes[0], id: 'n2', data: { ...store.nodes[0].data, batchGroupId: 'batch' } },
+    ] }));
+    const original = mocks.fetch.getMockImplementation()!;
+    let offline = true;
+    mocks.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/query')) {
+        if (offline) throw new Error('offline');
+        if (JSON.parse(String(init.body)).taskId === taskId) return json({ taskId, status: 'FAILED' });
+      }
+      return original(url, init);
+    });
+    await expect(generate(2)).rejects.toThrow('模型连接中断，任务保留');
+    offline = false;
+    await resumeRunningHubNodeTask('n1');
+    expect(useAppStore.getState().nodes.map((node) => node.data.status)).toEqual(['error', 'success']);
+    expect(useAppStore.getState().nodes[1].data.imageUrl).toContain(String(BigInt(taskId) + 1n));
+    expect(pending()).toEqual([]);
+    expect(submitted()).toHaveLength(2);
+    expect(mocks.persist).toHaveBeenCalledOnce();
+  });
+
+  it('所有子任务都明确失败后才可结束该批次', async () => {
+    state = 'FAILED';
+    await expect(generate(3)).rejects.toThrow('失败');
+    expect(pending()).toHaveLength(0);
+    expect(submitted()).toHaveLength(3);
+    expect(mocks.persist).not.toHaveBeenCalled();
+  });
+
+  it('多次独立提交返回同一任务号时中止后续请求，保留原 ID 供核对', async () => {
+    mocks.fetch.mockImplementation(async () => json({ taskId, status: 'QUEUED' }));
+    await expect(generate(4)).rejects.toThrow('重复任务号');
+    expect(submitted()).toHaveLength(2);
+    expect(pending()[0]).toMatchObject({ taskIds: [taskId], runninghubSubmissionUncertain: true });
+  });
+
   it('查询兼容包装响应，批次失败不阻止其余成功任务保存', async () => {
     mocks.fetch.mockResolvedValueOnce(json({ data: { taskId, status: 'FAILED' }, code: 200 })).mockResolvedValueOnce(json({ code: 0, data: { taskId: '2', status: 'SUCCESS', results: [{ url: 'https://cdn.test/ok.png' }] } }));
     await expect(queryRunningHubModel(connection, [taskId, '2'], 'image')).resolves.toEqual([{ url: 'https://cdn.test/ok.png', kind: 'image' }]);
@@ -540,5 +591,85 @@ describe('RunningHub 标准媒体执行', () => {
     expect(pending()).toEqual([expect.objectContaining({ taskId })]);
     expect(mocks.persist).not.toHaveBeenCalled();
     expect(submitted()).toHaveLength(1);
+  });
+});
+
+describe('RunningHub 原作业交付', () => {
+  it('批次保存中断后复用已有文件，原计划的四个作业各提交一次', async () => {
+    const save = mocks.persist.getMockImplementation()!;
+    mocks.persist.mockImplementation(async (...args) => {
+      if (mocks.persist.mock.calls.length === 3) throw new Error('disk offline');
+      return save(...args);
+    });
+    await expect(generate(4)).rejects.toThrow();
+    const ids = pending()[0].taskIds!;
+    await resumeRunningHubNodeTask('n1');
+    expect(submitted()).toHaveLength(4);
+    expect(mocks.persist.mock.calls.map(([url]) => new URL(url).pathname))
+      .toEqual([ids[0], ids[1], ids[2], ids[2], ids[3]].map((id) => `/${id}.png`));
+    expect(pending()).toEqual([]);
+  });
+  it('旧回执与只指定节点的确认均不能清除新回执', async () => {
+    const original = await generate();
+    savePendingTask({ ...pending()[0], attemptId: 'another' });
+    completeRunningHubNodeTask('n1');
+    completeRunningHubNodeTask('n1', original.taskReceipt);
+    expect(pending()[0].attemptId).toBe('another');
+  });
+  it.each(['原结果', '已替换'])('画布回填后对话保存失败，%s断网时不再查询、提交或重复写历史', async (mode) => {
+    const context = { projectId: 'p1', conversationId: 'c1', messageId: 'm1', deliveryMode: 'both' as const };
+    useAppStore.setState({ messages: [{ id: 'm1', conversationId: 'c1', role: 'assistant', content: '', timestamp: 1, status: 'done' }] });
+    const history = vi.fn(async () => {});
+    useAppStore.setState({ recordOutputHistory: history });
+    const write = vi.spyOn(chatHistory, 'persistMessage').mockImplementation(async (current) => {
+      if (current.mediaStatus === 'succeeded') throw new Error('disk offline');
+    });
+    try {
+      await executeRunningHubModel({ provider: 'runninghub', model: ids.image, prompt: '测试模型内容', nodeId: 'n1',
+        runninghubTaskContext: context }, 'image', '测试模型内容', {});
+      const requests = mocks.fetch.mock.calls.length;
+      mocks.fetch.mockRejectedValue(new Error('offline'));
+      await resumeRunningHubNodeTask('n1');
+      expect(pending()[0].deliveredNodeStamp).toBeTruthy();
+      expect(useAppStore.getState().nodes[0].data.status).toBe('success');
+      expect(useAppStore.getState().messages[0].mediaStatus).toBe('paused');
+      expect(history).toHaveBeenCalledOnce();
+      write.mockResolvedValue(undefined);
+      if (mode === '已替换') useAppStore.getState().updateNodeDataTransient('n1', { imageUrl: 'asset://localhost/other' });
+      await resumeRunningHubNodeTask('n1');
+      expect(history).toHaveBeenCalledOnce();
+      expect(mocks.fetch).toHaveBeenCalledTimes(requests);
+      expect(mocks.persist).toHaveBeenCalledOnce();
+      expect(submitted()).toHaveLength(1);
+      if (mode === '已替换') {
+        expect(useAppStore.getState().nodes[0].data.imageUrl).toBe('asset://localhost/other');
+        expect(pending()).toHaveLength(1);
+      } else {
+        expect(pending()).toEqual([]);
+        expect(useAppStore.getState().messages[0].mediaStatus).toBe('succeeded');
+      }
+    } finally { write.mockRestore(); }
+  });
+
+  it('纯对话的消息写入失败后，只恢复消息，不重复提交或下载', async () => {
+    const context = { projectId: 'p1', conversationId: 'c1', messageId: 'm1', deliveryMode: 'chat' as const };
+    const message = { id: 'm1', conversationId: 'c1', role: 'assistant' as const, content: '', timestamp: 1, status: 'done' as const };
+    useAppStore.setState({ nodes: [], messages: [message] });
+    const write = vi.spyOn(chatHistory, 'persistMessage').mockImplementation(async (item) => {
+      if (item.mediaStatus === 'succeeded') throw new Error('disk offline');
+    });
+    try {
+      const original = await executeRunningHubModel({ provider: 'runninghub', model: ids.image, prompt: '测试模型内容',
+        runninghubTaskContext: context }, 'image', '测试模型内容', {});
+      const tracking = original.taskReceipt!.nodeId;
+      await expect(resumeMediaNodeTask(tracking, undefined, original.taskReceipt)).rejects.toThrow('保留');
+      expect(pending()[0].runninghubRecoveryState).toBe('save_pending');
+      expect(useAppStore.getState().messages[0].mediaStatus).not.toBe('succeeded');
+      write.mockResolvedValue(undefined);
+      await resumeMediaNodeTask(tracking, undefined, original.taskReceipt);
+      expect(pending()).toEqual([]);
+      expect(mocks.persist).toHaveBeenCalledOnce();
+      expect(submitted()).toHaveLength(1);
+    } finally { write.mockRestore(); }
   });
 });

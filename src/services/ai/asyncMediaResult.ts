@@ -3,6 +3,7 @@ import { pollTask, PollTimeoutError, type PollTaskOptions } from '../pollTask';
 import { MAX_NATIVE_MEDIA_OUTPUTS } from './nativeMedia/nativeMediaCollection';
 import { toImageDataUrl } from './helpers';
 import { corsSafeFetch } from './httpTransport';
+import { assertMediaQueryIdentity } from './mediaTaskReceipt';
 import { redactModelProtocolError } from './modelProtocolHttp';
 
 export type AsyncMediaResultField = 'videos' | 'audios' | 'images';
@@ -114,7 +115,9 @@ async function fetchCompatibleTaskState(
     });
     if (timeoutAsPause && [408, 504].includes(response.status)) throw new PollTimeoutError();
     if (!response.ok) throw new Error(`原通用查询失败（HTTP ${response.status}）`);
-    return await response.json() as unknown;
+    const payload: unknown = await response.json();
+    assertMediaQueryIdentity(payload, taskId);
+    return payload;
   } catch (error) {
     throw redactModelProtocolError(error, apiKey);
   }

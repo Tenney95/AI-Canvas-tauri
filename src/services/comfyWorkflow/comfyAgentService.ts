@@ -12,12 +12,15 @@ import type {
   MediaGenerationResult,
   MediaKind,
 } from '../../types/media';
-import { isTauriEnv, persistMediaUrlToProjectData } from '../fileService';
+import { isTauriEnv } from '../fileService';
+import type { MediaTaskReceipt } from '../../types/aiTypes';
+import { persistMediaResult } from '../ai/mediaResultPersistence';
+import { sameMediaReceipt } from '../ai/mediaTaskReceipt';
+import { getPendingTasksForProject, pauseMediaTask, removeFailedMediaTask, savePendingTask, updatePendingTask } from '../ai/polling/pendingTaskLedger';
 import { comfyFetch, pollComfyHistory } from './comfyPolling';
-import { classifyHttpResponseFailure } from '../ai/httpUtils';
 import { maybeAutoReleaseComfyMemory } from './comfyMemory';
 import { COMFY_AUDIO_OUTPUT_KINDS, resolveComfyOutputUrl, type ComfyOutputKind } from './comfyOutputs';
-import { cancelComfyPrompt, formatComfyPromptError, promptComfyUIWorkflow } from './comfyWorkflowService';
+import { cancelComfyPrompt, promptComfyUIWorkflow } from './comfyWorkflowService';
 import { extractComfyUIIONodes, sanitizeWorkflowFileName } from '../comfyUIWindowService';
 import { assertComfyResponse } from './comfyQuery';
 import { listConfiguredComfyServers, resolveComfyServerSelection, type ComfyServerSelection } from './comfyServers';
@@ -598,6 +601,7 @@ export async function executeValidatedNativeComfyUIWorkflow(args: ComfyExecution
 export async function executeValidatedComfyUIWorkflow(args: ComfyExecutionRequest & {
   prompt: string;
   deliveryMode: MediaDeliveryMode;
+  target?: { nodeId?: string; messageId: string; assertCurrent: () => void };
 }): Promise<ComfyDynamicExecutionResult> {
   const entry = findValidatedWorkflow(args.validationId, args);
   if (!entry || args.mcp?.canvas.modelGeneration) {
@@ -606,29 +610,45 @@ export async function executeValidatedComfyUIWorkflow(args: ComfyExecutionReques
   assertServerSelectionCurrent(entry);
   if (args.signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
 
-  const requestBody = JSON.stringify({ prompt: entry.workflow });
+  args.target?.assertCurrent();
   // 在首次异步等待前领取凭证，响应丢失或并发调用均不能再次提交。
   validatedWorkflows.delete(args.validationId);
+  const modelId = entry.modelNames.join(', ') || 'comfyui/dynamic-workflow';
+  let receipt: MediaTaskReceipt | undefined;
+  let sending = false;
   let rejected = false;
+  let completed = false;
   let promptId = '';
+  const assertCurrent = () => {
+    args.signal?.throwIfAborted();
+    args.target?.assertCurrent();
+    if (receipt && !getPendingTasksForProject(args.projectId).some((task) => sameMediaReceipt(receipt, task))) {
+      throw new Error('ComfyUI 原任务已变化，未写入当前对话');
+    }
+  };
   try {
-    const response = await comfyFetch(`${entry.baseUrl}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: requestBody,
-      signal: args.signal,
+    const target = args.target;
+    if (target) {
+      receipt = savePendingTask({
+        projectId: args.projectId, nodeId: target.nodeId ?? `media-message-${target.messageId}-${generateId()}`,
+        nodeType: `ai-${entry.kind}`, provider: 'comfyui', baseUrl: entry.baseUrl,
+        taskId: '', taskType: 'comfyui', submitted: false,
+        mediaContext: {
+          projectId: args.projectId, messageId: target.messageId, conversationId: args.conversationId,
+          canvasNodeId: target.nodeId, deliveryMode: target.nodeId ? 'node+message' : 'message', modelId,
+        },
+      });
+    }
+    promptId = await promptComfyUIWorkflow(entry.baseUrl, entry.workflow, args.signal, undefined, undefined, () => {
+      assertCurrent();
+      assertServerSelectionCurrent(entry);
+    }, receipt, {
+      sending: () => { sending = true; },
+      rejected: () => { rejected = true; },
+      received: async (id) => { promptId = id; },
     });
-    if (!response.ok) {
-      rejected = classifyHttpResponseFailure(response.status, undefined);
-      const body = await response.text().catch(() => '');
-      throw new Error(formatComfyPromptError(response.status, body));
-    }
-    const submitted = await response.json() as { prompt_id?: unknown; error?: unknown };
-    if (typeof submitted.prompt_id !== 'string' || !submitted.prompt_id.trim()) {
-      rejected = classifyHttpResponseFailure(response.status, submitted);
-      throw new Error(typeof submitted.error === 'string' ? submitted.error : 'ComfyUI 未返回 prompt_id');
-    }
-    promptId = submitted.prompt_id;
+    if (receipt) receipt = { ...receipt, taskId: promptId };
+    assertCurrent();
     const output = await pollComfyHistory(
       entry.baseUrl,
       promptId,
@@ -636,11 +656,15 @@ export async function executeValidatedComfyUIWorkflow(args: ComfyExecutionReques
       (outputs) => resolveComfyOutputUrl(entry.baseUrl, outputs, outputKinds(entry.kind)),
       args.signal,
     );
+    completed = true;
+    if (receipt && !updatePendingTask(receipt.nodeId, {
+      comfyRecoveryState: 'save_pending', comfyOutputFile: output.file, mediaRecoveryState: 'delivery_pending',
+    }, promptId, receipt.attemptId, receipt.projectId)) throw new Error('ComfyUI 原任务已变化，未覆盖新结果');
     await maybeAutoReleaseComfyMemory(
       entry.baseUrl,
       useAppStore.getState().config.comfyMemoryPolicy ?? 'smart',
     ).catch(() => {});
-    if (args.signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+    assertCurrent();
 
     const id = `media-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     let url = output.url;
@@ -650,12 +674,11 @@ export async function executeValidatedComfyUIWorkflow(args: ComfyExecutionReques
     let persistError: string | undefined;
     if (isTauriEnv()) {
       try {
-        const persisted = await persistMediaUrlToProjectData(
-          output.url,
-          args.projectId,
-          entry.kind,
-          `助手-ComfyUI-${id}`,
-        );
+        const persisted = await persistMediaResult(output, {
+          projectId: args.projectId, nodeType: entry.kind, label: `助手-ComfyUI-${id}`,
+          transfer: { signal: args.signal, assertCurrent },
+        });
+        if (!persisted.filePath) throw new Error('ComfyUI 已生成内容，但保存失败');
         url = persisted.mediaUrl;
         sourceUrl = persisted.sourceUrl;
         filePath = persisted.filePath;
@@ -665,8 +688,9 @@ export async function executeValidatedComfyUIWorkflow(args: ComfyExecutionReques
         persistError = error instanceof Error ? error.message : 'ComfyUI 已生成内容，但保存失败';
       }
     }
+    assertCurrent();
     const artifact: MediaGenerationResult = {
-      id,
+      id, taskReceipt: receipt,
       kind: entry.kind,
       deliveryMode: args.deliveryMode,
       url,
@@ -675,7 +699,7 @@ export async function executeValidatedComfyUIWorkflow(args: ComfyExecutionReques
       persistence,
       persistError,
       prompt: args.prompt,
-      modelId: entry.modelNames.join(', ') || 'comfyui/dynamic-workflow',
+      modelId,
       provider: 'comfyui',
       ...inferDimensions(entry.workflow),
       createdAt: Date.now(),
@@ -683,13 +707,17 @@ export async function executeValidatedComfyUIWorkflow(args: ComfyExecutionReques
     return { artifact, saveOffer: createSaveOffer(entry, args.conversationId) };
   } catch (error) {
     const aborted = args.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError');
-    if (rejected) {
+    if (receipt) {
+      if (!sending || rejected) removeFailedMediaTask(receipt);
+      else pauseMediaTask(receipt, error, completed ? 'delivery_pending' : promptId ? 'query_interrupted' : 'submit_unknown');
+    }
+    if (!sending || rejected) {
       if (entry.expiresAt > Date.now()) validatedWorkflows.set(args.validationId, entry);
     } else if (!promptId && !aborted) {
       throw new Error('ComfyUI 提交结果未知，请先核对原服务器的队列和历史，再决定是否生成。', { cause: error });
-    } else if (promptId && aborted) {
+    } else if (promptId && aborted && !completed) {
       await cancelComfyPrompt(entry.baseUrl, promptId).catch(() => false);
-    } else if (promptId) {
+    } else if (promptId && !completed) {
       await maybeAutoReleaseComfyMemory(
         entry.baseUrl,
         useAppStore.getState().config.comfyMemoryPolicy ?? 'smart',

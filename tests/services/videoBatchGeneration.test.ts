@@ -29,7 +29,7 @@ it('uses each node duration and waits for output history before completing', asy
   const task = executeGeneration('v').then((r) => { done = true; return r; });
   await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(1));
   expect(done).toBe(false);
-  expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ seedanceDuration: 9 }));
+  expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ seedanceDuration: 9 }), undefined, expect.any(Function));
   finish(); expect((await task).success).toBe(true);
   expect(useAppStore.getState().nodes[0].data.videoBatchFingerprint).toBeTruthy();
 });
@@ -39,7 +39,7 @@ it('forwards the captured H3 settings proof and node override without adding the
   expect(result.success).toBe(true);
   expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({
     comfyH3MemoryPreset: 'safe12', comfyH3ExpectedSettings: 'checked-h3-proof',
-  }));
+  }), undefined, expect.any(Function));
   expect(useAppStore.getState().nodes[0].data).not.toHaveProperty('comfyH3ExpectedSettings');
 });
 it('does not overwrite another project if it switches during persistence', async () => {

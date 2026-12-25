@@ -17,6 +17,7 @@ import { runMediaGeneration } from '../../src/services/ai/generationRuntime';
 import { supportsNativeMediaProtocol } from '../../src/services/ai/nativeMedia/nativeMediaCapabilities';
 import { generateText } from '../../src/services/ai/generateText';
 import { reversePromptAndTags } from '../../src/services/ai/reversePrompt';
+import { completeMediaNodeTask } from '../../src/services/pollManager';
 import { generateVideo } from '../../src/services/ai/generateVideo';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -992,7 +993,7 @@ describe('model request transport boundary', () => {
     for (const [ratio, size, orientation] of [['16:9', '3648x2048', '横屏'], ['9:16', '2048x3648', '竖屏'], ['3:4', '2048x2736', '竖屏'], ['1:1', '2048x2048', '正方形']]) {
       useAppStore.getState().updateNodeData('image', { aspectRatio: ratio, prompt: '@{reference:参考图} 修改后的场景' });
       const data = useAppStore.getState().nodes.find((node) => node.id === 'image')!.data;
-      await generateImagesBatch({ prompt: data.prompt!, model: data.model!, provider: data.provider!,
+      const result = await generateImagesBatch({ prompt: data.prompt!, model: data.model!, provider: data.provider!,
         imageSize: data.imageSize, aspectRatio: data.aspectRatio, nodeId: 'image',
       }, 1);
       const [url, init] = transportMocks.corsSafeFetch.mock.calls.at(-1)! as [string, RequestInit];
@@ -1001,14 +1002,18 @@ describe('model request transport boundary', () => {
       expect(body.get('size')).toBe(size);
       expect(body.getAll('image[]')).toHaveLength(1);
       expect(body.get('prompt')).toContain(`${ratio}（${orientation}，宽:高）`);
+      expect(result.taskReceipt).toBeDefined();
+      completeMediaNodeTask(result.taskReceipt!);
       expect(body.get('prompt')).toContain('不继承参考图或旧图的宽高比');
       expect(body.get('prompt')).not.toContain('复制版式、构图与设计语言时以对应参考图为准');
     }
-    await generateImagesBatch({ prompt: '@{reference:参考图} 修改后的场景',
+    const adaptiveResult = await generateImagesBatch({ prompt: '@{reference:参考图} 修改后的场景',
       model: 'general/ccc-image', provider: 'general', aspectRatio: '自适应', nodeId: 'image',
     }, 1);
     const adaptive = transportMocks.corsSafeFetch.mock.calls.at(-1)![1].body as FormData;
     expect(adaptive.get('prompt')).not.toContain('【输出画幅】');
+    expect(adaptiveResult.taskReceipt).toBeDefined();
+    completeMediaNodeTask(adaptiveResult.taskReceipt!);
   });
 
   it.each([true, false])('preserves a custom multipart endpoint and response mapping (explicit mode: %s)', async (explicitMode) => {

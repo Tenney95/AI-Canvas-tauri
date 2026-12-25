@@ -27,8 +27,8 @@ const savedHistory = new Map<string, Array<{ status: string; params?: Record<str
 vi.mock('../../src/services/indexedDbService', () => ({
   getNodeHistoryEntries: async (_projectId: string, nodeId: string) => savedHistory.get(nodeId) ?? [],
 }));
-vi.mock('../../src/services/pollManager', () => ({ completeMediaNodeTask, pauseMediaTask, completeComfyNodeTask: vi.fn() }));
-vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ getRunningHubPersistedOutput: () => undefined, completeRunningHubNodeTask: vi.fn() }));
+vi.mock('../../src/services/pollManager', () => ({ getPendingTasksForProject: () => [], completeMediaNodeTask, pauseMediaTask, completeComfyNodeTask: vi.fn() }));
+vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn() }));
 
 vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: {
@@ -294,6 +294,30 @@ describe('imageBatchService', () => {
     expect(store.nodes.map((node) => node.id)).toEqual(targetIds);
     expect(persistMediaUrlToProjectData).not.toHaveBeenCalled();
     expect(store.recordOutputHistory).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['workflowApiOutputs', 'runninghubOutputs'] as const)('%s 按原候选匹配，混合批次只保存缺少的结果', async (origin) => {
+    const { applyImageBatchResults } = await import('../../src/services/imageBatchService');
+    const batch = fourCandidates();
+    const saved = [3, 0, 1].map((index) => ({
+      kind: 'image' as const, url: `asset://saved-${index}.png`, sourceUrl: batch.results[index].url, filePath: `saved-${index}.png`,
+    }));
+    for (const result of batch.results) result[origin] = saved;
+    for (const output of saved) {
+      const candidate = batch.results.find((result) => result.url === output.sourceUrl)!;
+      candidate.url = output.url;
+    }
+    const missing = batch.results[2].url;
+    persistMediaUrlToProjectData.mockResolvedValueOnce({ mediaUrl: 'asset://third.png', sourceUrl: missing, filePath: 'third.png' });
+    const delivered = await applyImageBatchResults({
+      nodeId: 'source', batch, projectId: 'project-a', prompt: 'cat', imageSize: '1K', aspectRatio: '1:1',
+    });
+    expect(delivered).toBe(true);
+    expect(persistMediaUrlToProjectData).toHaveBeenCalledOnce();
+    expect(persistMediaUrlToProjectData.mock.calls[0][0]).toBe(missing);
+    expect(store.nodes.map((node) => node.data.filePath)).toEqual(['saved-0.png', 'saved-1.png', 'third.png', 'saved-3.png']);
+    expect(store.nodes.map((node) => node.data.sourceUrl)).toEqual([1, 2, 3, 4].map((n) => `https://example.com/${n}.png`));
+    expect(completeMediaNodeTask).toHaveBeenCalledExactlyOnceWith(receipt);
   });
 
   it('keeps each batch result download access isolated during persistence', async () => {

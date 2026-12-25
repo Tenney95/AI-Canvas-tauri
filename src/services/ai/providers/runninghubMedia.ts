@@ -11,8 +11,9 @@ import { pollTask, redactPollNetworkError } from '../../pollTask';
 import { runningHubConnection } from '../../workflowExecutionService';
 import { runningHubSiteId } from '../../runninghubSiteCredentials';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../../canvasDerivationGuard';
-import { registerNodePolling, cleanupNodePolling, getPendingTasksForProject, getVideoEditorTransitionAnchor, savePendingTask, updatePendingTask, removeFailedMediaTask } from '../../pollManager';
+import { registerNodePolling, cleanupNodePolling, getPendingTasksForProject, getVideoEditorTransitionAnchor, getPluginMediaAnchor, savePendingTask, updatePendingTask, removeFailedMediaTask } from '../../pollManager';
 import { uploadRunningHubMedia } from './runninghubClient';
+import { assertMediaQueryIdentity, imageResultPositions, sameMediaReceipt, withMediaReceipt, type MediaOutputs } from '../mediaTaskReceipt';
 import { saveRunningHubOutputs, RunningHubTaskFailed, type RunningHubReferences } from './runninghubWorkflow';
 import { getRunningHubModel, isLegacyRunningHubModel, parseRunningHubModelParameter, runningHubFrameRole, type RunningHubModelDefinition, type RunningHubModelValue } from './runninghubModelManifest';
 import { parseRunningHubModelOutputs, readRunningHubModelStatus } from './runninghubModelResult';
@@ -256,15 +257,17 @@ export async function buildRunningHubModelRequest(
   return body;
 }
 
-export async function queryRunningHubModel(connection: RunningHubConnection, taskIds: string[], kind: RunningHubMediaKind, signal?: AbortSignal, onStatus?: (stage: string) => void): Promise<RunningHubOutput[]> {
+export async function queryRunningHubModel(connection: RunningHubConnection, taskIds: string[], kind: RunningHubMediaKind, signal?: AbortSignal, onStatus?: (stage: string) => void): Promise<MediaOutputs<RunningHubOutput>> {
   const outputs: RunningHubOutput[] = [];
-  for (const taskId of taskIds) {
+  const positions: { count: number; index: number }[] = [];
+  for (const [index, taskId] of [...new Set(taskIds)].entries()) {
     try {
       const result = await pollTask<Record<string, unknown>, RunningHubOutput[]>({
         signal, interval: 3000, maxDuration: 2 * 60 * 60 * 1000, timeoutMsg: 'RunningHub 查询超时，任务已保留，可继续查询',
         onFetchError: kind === 'video' ? 'retry-native-network' : 'throw',
         fetchState: (querySignal) => modelRequest(connection, 'query', { taskId }, querySignal),
         isComplete: (task) => {
+          assertMediaQueryIdentity(task, taskId);
           const status = readRunningHubModelStatus(task.status);
           if (status === 'FAILED') throw new RunningHubTaskFailed('RunningHub 模型任务失败或已取消');
           if (status === 'SUCCESS') return parseRunningHubModelOutputs(task.results, kind);
@@ -272,15 +275,16 @@ export async function queryRunningHubModel(connection: RunningHubConnection, tas
           onStatus?.(status === 'QUEUED' ? '排队中' : '生成中'); return null;
         },
       });
+      positions.push({ count: result.length, index });
       outputs.push(...result);
     } catch (error) { if (!(error instanceof RunningHubTaskFailed)) throw error; }
   }
   if (!outputs.length) throw new RunningHubTaskFailed('RunningHub 模型任务失败或已取消');
-  return outputs;
+  return withMediaReceipt(outputs, undefined, kind === 'image' ? imageResultPositions(positions, taskIds.length).outputIndexes : undefined);
 }
 
 type ModelParams = AIImageGenParams | AIVideoGenParams | AIAudioGenParams;
-export async function executeRunningHubModel(params: ModelParams, kind: RunningHubMediaKind, prompt: string, references: RunningHubRoleAwareReferences, count = 1, externalSignal?: AbortSignal, connectionOverride?: RunningHubConnection, beforeSubmit?: () => void | Promise<void>): Promise<RunningHubOutput[]> {
+export async function executeRunningHubModel(params: ModelParams, kind: RunningHubMediaKind, prompt: string, references: RunningHubRoleAwareReferences, count = 1, externalSignal?: AbortSignal, connectionOverride?: RunningHubConnection, beforeSubmit?: () => void | Promise<void>): Promise<MediaOutputs<RunningHubOutput>> {
   const store = useAppStore.getState();
   const nativeMode = isNativeWorkflowExecution(beforeSubmit);
   const explicitImage = getRunningHubModel(params.model, true)?.parameters.some((field) => field.binding === 'image' && params.runninghubModelParameters?.[field.name]?.trim());
@@ -293,14 +297,16 @@ export async function executeRunningHubModel(params: ModelParams, kind: RunningH
   const nodeId = params.nodeId;
   const nativeChat = nativeMode && context?.deliveryMode === 'chat';
   const editorAnchor = getVideoEditorTransitionAnchor(nodeId);
+  const pluginAnchor = getPluginMediaAnchor(nodeId);
   const trackingId = nodeId ?? (context ? `runninghub-message-${context.messageId}` : undefined);
-  if (trackingId && projectId && getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId)) throw new Error('已有 RunningHub 任务，请先继续查询或确认远端任务结束');
+  if (!nativeMode && trackingId && projectId && getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId)) throw new Error('已有 RunningHub 任务，请先继续查询或确认远端任务结束');
   const nodeSignal = trackingId ? registerNodePolling(trackingId, externalSignal) : undefined;
   const signal = nodeSignal ?? externalSignal;
-  const guard = nodeId && !nativeChat ? registerCanvasDerivation(store, editorAnchor ?? nodeId) : null;
-  const fresh = () => !signal?.aborted && (!nodeId || nativeChat || (!!guard && isCanvasDerivationFresh(guard, useAppStore.getState())))
+  const guard = nodeId && !nativeChat ? registerCanvasDerivation(store, editorAnchor ?? pluginAnchor ?? nodeId) : null;
+  const fresh = () => !signal?.aborted && (!receipt || getPendingTasksForProject(receipt.projectId).some((task) => sameMediaReceipt(task, receipt)))
+    && (!nodeId || nativeChat || (!!guard && isCanvasDerivationFresh(guard, useAppStore.getState())))
     && (!context || (useAppStore.getState().currentProjectId === context.projectId && useAppStore.getState().messages.some((message) => message.id === context.messageId && message.conversationId === context.conversationId)));
-  const stage = (runninghubStage: string) => { if (nodeId && !nativeChat && !editorAnchor && fresh()) useAppStore.getState().updateNodeDataTransient(nodeId, { runninghubStage }); };
+  const stage = (runninghubStage: string) => { if (nodeId && !nativeChat && !editorAnchor && !pluginAnchor && fresh()) useAppStore.getState().updateNodeDataTransient(nodeId, { runninghubStage }); };
   const taskIds: string[] = [];
   let receipt: MediaTaskReceipt | undefined;
   let submitting = false;
@@ -346,29 +352,39 @@ export async function executeRunningHubModel(params: ModelParams, kind: RunningH
       await beforeSubmit?.(); signal?.throwIfAborted();
       if (!fresh()) throw new Error('画布已变化，未继续提交任务');
       submitting = true;
-      if (trackingId) updatePendingTask(trackingId, { runninghubRecoveryState: 'submit_unknown', runninghubSubmissionUncertain: true });
+      if (receipt && !updatePendingTask(receipt.nodeId, { runninghubRecoveryState: 'submit_unknown', runninghubSubmissionUncertain: true },
+        receipt.taskId, receipt.attemptId, receipt.projectId)) throw new Error('原 RunningHub 回执已变化，未继续提交');
       const response = await modelRequest(connection, definition.id, body, signal);
       if (typeof response.taskId !== 'string' || !/^\d{1,30}$/.test(response.taskId)) throw new Error('RunningHub 未返回有效任务 ID，请到平台确认提交状态');
-      taskIds.push(response.taskId); submitting = false;
-      if (trackingId) receipt = updatePendingTask(trackingId, { taskId: taskIds[0], taskIds: [...taskIds], submitted: true, runninghubRecoveryState: 'disconnected', runninghubSubmissionUncertain: false }, receipt?.taskId, receipt?.attemptId) ?? receipt;
+      if (taskIds.includes(response.taskId)) throw new Error('RunningHub 返回了重复任务号，请核对原批次，未继续提交');
+      taskIds.push(response.taskId);
+      submitting = false;
+      if (receipt) {
+        const current = updatePendingTask(receipt.nodeId, { taskId: taskIds[0], taskIds: [...taskIds], submitted: true,
+          runninghubRecoveryState: 'disconnected', runninghubSubmissionUncertain: false }, receipt.taskId, receipt.attemptId, receipt.projectId);
+        if (!current) throw new Error('原 RunningHub 回执已变化，已停止批次');
+        receipt = current;
+      }
     }
     const outputs = await queryRunningHubModel(connection, taskIds, kind, signal, stage);
     // 转场结果由宿主统一耐久保存和交付；查询成功后不再用旧锚点租约丢弃原付费结果。
     if (editorAnchor) return outputs;
     if (!fresh()) throw new Error('画布或对话已变化，任务已保留');
-    if (trackingId) updatePendingTask(trackingId, { runninghubRecoveryState: 'save_pending' }, taskIds[0]);
+    if (receipt) updatePendingTask(receipt.nodeId, { runninghubRecoveryState: 'save_pending' }, receipt.taskId, receipt.attemptId, receipt.projectId);
     stage('保存产物');
-    const saved = await saveRunningHubOutputs(outputs, projectId, definition.label, fresh);
-    if (nodeId && fresh()) useAppStore.getState().updateNodeDataTransient(nodeId, { runninghubOutputs: saved });
-    return saved;
+    const saved = await saveRunningHubOutputs(outputs, projectId, definition.label, fresh, { signal, receipt });
+    if (nodeId && !pluginAnchor && fresh()) useAppStore.getState().updateNodeDataTransient(nodeId, { runninghubOutputs: saved });
+    return withMediaReceipt(saved, receipt, outputs.outputIndexes);
   } catch (error) {
     if (nativeMode) throw error;
     const certainRejection = getHttpResponseError(error)?.definitiveFailure === true;
-    const terminalFailure = error instanceof RunningHubTaskFailed && taskIds.length === 1;
+    const terminalFailure = error instanceof RunningHubTaskFailed && !submitting && taskIds.length === count;
     if (trackingId) {
-      if ((!taskIds.length && certainRejection) || terminalFailure) {
+      if ((!taskIds.length && (certainRejection || !submitting)) || terminalFailure) {
         if (receipt) removeFailedMediaTask(receipt);
-      } else if (submitting) updatePendingTask(trackingId, { runninghubRecoveryState: 'submit_unknown', runninghubSubmissionUncertain: !certainRejection });
+      } else if (receipt && submitting) updatePendingTask(trackingId, {
+        runninghubRecoveryState: certainRejection ? 'disconnected' : 'submit_unknown', runninghubSubmissionUncertain: !certainRejection,
+      }, receipt.taskId, receipt.attemptId, receipt.projectId);
     }
     if (nodeId && fresh()) stage((!taskIds.length && certainRejection) || terminalFailure
       ? '生成失败' : taskIds.length || submitting ? '任务已保留，可继续查询' : '任务未提交');
@@ -388,7 +404,10 @@ export const runninghubMediaProviderAdapter: MediaProviderAdapter = {
       audio: referenceMedia ? getMediaReferenceUrls(referenceMedia, 'audio', 'local') : undefined,
     }, requestedCount, signal, undefined, beforeSubmit);
     const dimensions = mapImageDimensions(params.imageSize ?? '2K', params.aspectRatio ?? '1:1');
-    return { requestedCount, failedCount: Math.max(0, requestedCount - outputs.length), results: outputs.map((output) => ({ url: output.url, ...dimensions, runninghubOutputs: outputs })) };
+    const identity = outputs.taskReceipt ? { taskReceipt: outputs.taskReceipt } : {};
+    return { requestedCount, ...identity, ...(outputs.outputIndexes ? { outputIndexes: outputs.outputIndexes } : {}),
+      allTasksSettled: true, failedCount: Math.max(0, requestedCount - outputs.length),
+      results: outputs.map((output) => ({ url: output.url, ...identity, ...dimensions, runninghubOutputs: outputs })) };
   },
   generateVideo: async ({ params, resolveReferenceInput, signal, beforeSubmit }) => {
     const input = await resolveReferenceInput();
@@ -400,12 +419,12 @@ export const runninghubMediaProviderAdapter: MediaProviderAdapter = {
       video: references.length ? getMediaReferenceUrls(references, 'video', 'local') : input.videoUrls,
       audio: references.length ? getMediaReferenceUrls(references, 'audio', 'local') : input.audioUrls,
     }, 1, signal, undefined, beforeSubmit);
-    return { url: outputs[0].url, runninghubOutputs: outputs };
+    return { url: outputs[0].url, runninghubOutputs: outputs, ...(outputs.taskReceipt ? { taskReceipt: outputs.taskReceipt } : {}) };
   },
   generateAudio: async ({ params, prompt, referenceAudioUrls, referenceMedia, signal, beforeSubmit }) => {
     const outputs = await executeRunningHubModel(params, 'audio', prompt, referenceMedia ? {
       image: getMediaReferenceUrls(referenceMedia, 'image', 'local'), video: getMediaReferenceUrls(referenceMedia, 'video', 'local'), audio: getMediaReferenceUrls(referenceMedia, 'audio', 'local'),
     } : { audio: referenceAudioUrls }, 1, signal, undefined, beforeSubmit);
-    return { url: outputs[0].url, runninghubOutputs: outputs };
+    return { url: outputs[0].url, runninghubOutputs: outputs, ...(outputs.taskReceipt ? { taskReceipt: outputs.taskReceipt } : {}) };
   },
 };

@@ -30,6 +30,7 @@ import {
   type CanvasDerivationGuard,
 } from '../canvasDerivationGuard';
 import { buildPluginModelCatalog, collectDeclaredModelCategories } from './pluginModelCatalog';
+import { pluginMediaDestination, pluginModelChoices } from './pluginMediaDestination';
 import { assertPluginCompatibility, PLUGIN_HOST } from './pluginHost';
 import {
   collectTrustedNodeMediaReferences,
@@ -220,10 +221,9 @@ function resolveLivePlugin(session: PluginUiSession, checkCanvas = true): Instal
 
 function modelCatalog(plugin: InstalledPlugin, tool: PluginNodeToolManifest) {
   if (!plugin.manifest.permissions.includes('models.read')) return [];
-  return buildPluginModelCatalog(
-    useAppStore.getState().config,
-    collectDeclaredModelCategories(tool.dialog?.fields ?? []),
-  );
+  const state = useAppStore.getState();
+  return pluginModelChoices(buildPluginModelCatalog(state.config, collectDeclaredModelCategories(tool.dialog?.fields ?? [])),
+    state.projectExecutionContext?.modelGeneration === 1, pluginMediaDestination(plugin, tool));
 }
 
 function availableTool(plugin: InstalledPlugin, session: PluginUiSession) {

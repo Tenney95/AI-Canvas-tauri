@@ -69,6 +69,42 @@ beforeEach(async () => {
     projects: [{ id: 'project-1', name: 'project', createdAt: 1, updatedAt: 1 }] });
 });
 
+describe('同名副本与对话占位', () => {
+  it('两个项目复制了同一尝试和任务号时，过时的无项目回调不能改写任何一条', () => {
+    const base = { nodeId: 'same', nodeType: 'ai-image', taskId: 'remote', submitted: true,
+      provider: 'general', taskType: 'custom-protocol', attemptId: 'cloned' } as const;
+    const first = savePendingTask({ ...base, projectId: 'project-1' });
+    savePendingTask({ ...base, projectId: 'project-2' });
+    expect(updatePendingTask('same', { taskId: 'wrong' }, 'remote', 'cloned')).toBeUndefined();
+    removePendingTask('same', 'remote', 'cloned');
+    useAppStore.setState({ currentProjectId: 'project-2' });
+    pauseMediaTask(first, undefined, 'delivery_pending');
+    expect(getPendingTasksForProject('project-1')).toEqual([expect.objectContaining({ ...first, mediaRecoveryState: 'delivery_pending' })]);
+    expect(getPendingTasksForProject('project-2')).toEqual([expect.objectContaining(base)]);
+    expect(getPendingTasksForProject('project-2')[0].mediaRecoveryState).toBeUndefined();
+  });
+
+  it.each(['custom-protocol', 'comfyui', 'workflow-api', 'runninghub-model'] as const)(
+    '删除 %s 的画布占位后只保留原消息和同一次提交，未确认的候选不重投', async (taskType) => {
+      const context = { projectId: 'project-1', conversationId: 'chat-1', messageId: 'original', deliveryMode: 'both' as const };
+      const receipt = savePendingTask({ projectId: 'project-1', nodeId: 'placeholder', nodeType: 'ai-image',
+        provider: 'general', taskType, submitted: false, taskId: '', expectedImageOutputs: 4, mediaSubmissionUncertain: true,
+        ...(taskType === 'workflow-api' ? { workflowApiMessage: context }
+          : taskType === 'runninghub-model' ? { runninghubMessage: context }
+            : { mediaContext: { ...context, deliveryMode: 'node+message', canvasNodeId: 'placeholder' } }),
+      });
+      cancelNodePolling(receipt.nodeId, { deletedFrom: 'project-1' });
+      const [pending] = getPendingTasksForProject('project-1');
+      expect(pending).toMatchObject({ ...receipt, submitted: false, expectedImageOutputs: 4 });
+      expect(pending.mediaContext ?? pending.workflowApiMessage ?? pending.runninghubMessage).toEqual({
+        ...context, deliveryMode: pending.mediaContext ? 'message' : 'chat',
+      });
+      expect(getPendingTaskCoveredNodeIds([], [pending])).toEqual(new Set());
+      await expect(resumeMediaNodeTask(receipt.nodeId, undefined, receipt)).rejects.toMatchObject({ reason: 'submit_unknown' });
+      expect(getPendingTasksForProject('project-1')).toEqual([pending]);
+    });
+});
+
 describe('新画布异步任务提交边界', () => {
   it.each(['apimart', 'apimart-flow-music', 'dreamina', 'volcengine', 'runninghub-workflow', 'runninghub-model', 'workflow-api'] as const)(
     '%s 提交前失败关闭，保留已有旧任务', (taskType) => {
@@ -569,6 +605,30 @@ describe('independent editor transition recovery', () => {
 });
 
 describe('pending task read compatibility and runtime context', () => {
+  it('旧任务查询失败不能暂停相同节点上没有尝试 ID 的另一项任务', async () => {
+    const { handleResumeError } = await import('../../src/services/ai/polling/providerTaskRecovery');
+    const task: PendingTask = { projectId: 'project-1', nodeId: 'reused', taskId: 'new',
+      nodeType: 'ai-image', taskType: 'apimart', provider: 'apimart', submitted: true, providerConfigId: 'apimart' };
+    const raw = JSON.stringify([task]);
+    localStorage.setItem('ai_canvas_pending_tasks', raw);
+    await handleResumeError({ ...task, taskId: 'old' }, new Error('旧任务查询中断'));
+    expect(localStorage.getItem('ai_canvas_pending_tasks')).toBe(raw);
+    await handleResumeError(task, new Error('当前任务查询中断'));
+    expect(getPendingTasksForProject(task.projectId)[0]).toMatchObject({ taskId: 'new', mediaRecoveryState: 'query_paused' });
+  });
+
+  it('原节点复用了同一视频任务 ID 时，旧提交的结果不能继续交付', async () => {
+    const { isCurrentVideoTask } = await import('../../src/services/ai/polling/pendingTaskLedger');
+    const task: PendingTask = { projectId: 'project-1', nodeId: 'reused', taskId: 'same', attemptId: 'new',
+      nodeType: 'ai-video', taskType: 'general', provider: 'general', submitted: true };
+    useAppStore.setState({ nodes: [{ id: task.nodeId, type: 'ai-video', position: { x: 0, y: 0 },
+      data: { type: 'ai-video', label: '视频', status: 'loading' } }] });
+    savePendingTask(task);
+    expect(isCurrentVideoTask({ ...task, attemptId: 'old' })).toBe(false);
+    expect(isCurrentVideoTask({ ...task, attemptId: undefined })).toBe(false);
+    expect(isCurrentVideoTask(task)).toBe(true);
+  });
+
   it('projects old identities without normalizing or writing the original paid/unknown queue', () => {
     const raw = JSON.stringify([{ projectId: 'project-1', nodeId: 'old-node', taskId: 'already-submitted',
       nodeType: 'ai-image', taskType: 'apimart', provider: 'apimart', submitted: true,
