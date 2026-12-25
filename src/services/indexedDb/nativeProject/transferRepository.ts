@@ -24,7 +24,8 @@ import {
   EXCHANGE,
   TRANSFER,
   TRANSFER_BY_PROJECT_PHASE,
-  TRANSFER_BY_MODE_PHASE,
+  NATIVE_PENDING_IMPORT_PHASES,
+  collectTransferSummaries,
   canvasPreviewKey,
   STORES,
   rootRefPattern,
@@ -264,43 +265,12 @@ export interface NativeProjectExportJournal extends ProjectModelTransferExportJo
 }
 
 const PENDING_EXPORT_PHASES = ['prepared', 'packing', 'published'] as const;
-export const NATIVE_PENDING_IMPORT_PHASES = ['prepared', 'media_publishing', 'media_ready', 'db_committed'] as const;
+export { NATIVE_PENDING_IMPORT_PHASES, summarizeNativePendingNewImports } from './projectRepository';
 export type NativeProjectPendingTransfer = { operationId: string; updatedAt: number } & (
   { kind: 'export'; phase: typeof PENDING_EXPORT_PHASES[number] }
   | { kind: 'update' | 'restore'; phase: typeof NATIVE_PENDING_IMPORT_PHASES[number] }
   | { kind: 'shared-sync'; phase: 'prepared' }
 );
-
-/** 逐条投影摘要，避免同时持有多个待续接操作的完整画布和归档。 */
-function collectTransferSummaries<Row, Summary>(index: IDBIndex, key: IDBValidKey,
-  summarize: (row: Row) => Summary | undefined): Promise<Summary[]> {
-  return new Promise((resolve, reject) => {
-    const rows: Summary[] = [];
-    const reading = index.openCursor(key);
-    reading.onerror = () => reject(reading.error ?? new Error('读取项目操作失败'));
-    reading.onsuccess = () => {
-      const cursor = reading.result;
-      if (!cursor) { resolve(rows); return; }
-      try {
-        const summary = summarize(cursor.value as Row);
-        if (summary !== undefined) rows.push(summary);
-        cursor.continue();
-      } catch (error) { reject(error); }
-    };
-  });
-}
-
-/** 新建导入还没有作品目录，只读全库中这一模式的待处理阶段。 */
-export async function summarizeNativePendingNewImports<T>(tx: IDBTransaction,
-  summarize: (row: NativeProjectImportJournal, phase: typeof NATIVE_PENDING_IMPORT_PHASES[number]) => T | undefined): Promise<T[]> {
-  const index = tx.objectStore(TRANSFER).index(TRANSFER_BY_MODE_PHASE);
-  const results: T[][] = [];
-  for (const phase of NATIVE_PENDING_IMPORT_PHASES) {
-    results.push(await collectTransferSummaries(index, ['project-model-import', 'import-new', phase],
-      (row: NativeProjectImportJournal) => summarize(row, phase)));
-  }
-  return results.flat();
-}
 
 /** 恢复入口只读取指定作品的待完成操作元数据。 */
 export async function listNativeProjectPendingTransfers(projectId: string, options: NativeProjectOptions = {}): Promise<NativeProjectPendingTransfer[]> {

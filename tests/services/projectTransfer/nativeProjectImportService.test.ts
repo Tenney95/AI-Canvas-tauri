@@ -302,7 +302,7 @@ describe('目录项目归档导入', () => {
     expect(JSON.stringify(input)).not.toMatch(/selected-grant|场景 \[一\]|\/preview/);
     const creates = io.invoke.mock.calls.filter(([command]) => command === 'project_store_create');
     expect(creates).toHaveLength(2);
-    for (const [, args] of creates) expect(args.input).toEqual({ name, kind: 'standalone',
+    for (const [, args] of creates) expect(args.input).toEqual({ name, kind: 'standalone', materializing: true,
       projectId: input.targetProjectId, canvasId: input.next.canvases[0].id, parentCandidate: options.targetParentCandidate });
     console.info('ARCHIVE_IMPORT_CANVAS', name, input.targetProjectId, input.next.canvases[0].id);
   });
@@ -317,7 +317,7 @@ describe('目录项目归档导入', () => {
     });
     await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('已到媒体阶段');
     const create = io.invoke.mock.calls.find(([command]) => command === 'project_store_create');
-    expect(create?.[1].input).toEqual({ name: '指定位置', kind, projectId, parentCandidate: { candidateId: 'new-grant' },
+    expect(create?.[1].input).toEqual({ name: '指定位置', kind, projectId, materializing: true, parentCandidate: { candidateId: 'new-grant' },
       ...(kind === 'standalone' ? { canvasId } : {}) });
     expect(io.invoke.mock.calls.map(([command]) => command)).toContain('claim_native_project_media_root');
   });

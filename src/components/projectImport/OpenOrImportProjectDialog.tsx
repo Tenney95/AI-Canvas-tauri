@@ -11,6 +11,9 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { FolderOpen, FileCode2, Upload } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import type { NativeProjectViewItem } from '../../store/nativeProjectView';
+import { resolveProjectCardTargetId } from '../../store/store.utils';
+import { readPendingNewImportProjectIds } from '../../services/indexedDb/nativeProject/projectRepository';
 import {
   projectStoreInspectCandidate,
   projectStorePickDirectory,
@@ -75,7 +78,10 @@ export default function OpenOrImportProjectDialog({
   const [selectedBackup, setSelectedBackup] = useState('');
 
   const inspectCandidate = (nextCandidate: CandidateInput) =>
-    projectStoreInspectCandidate(nextCandidate).then((result) => {
+    projectStoreInspectCandidate(nextCandidate).then(async (result) => {
+      if ('projectId' in result && (await readPendingNewImportProjectIds()).has(result.projectId)) {
+        throw new Error(t('这个项目尚未完成导入，请先继续原导入操作'));
+      }
       setCandidate(nextCandidate);
       setInspection(result);
       if (result.kind === 'plain-folder') {
@@ -212,13 +218,14 @@ export default function OpenOrImportProjectDialog({
   };
 
   const handleRecoverAndOpen = async () => {
-    if (!inspection || inspection.kind !== 'corrupt-project' || !candidate || busy) return;
+    if (!inspection || inspection.kind !== 'corrupt-project' || !candidate || !selectedBackup || busy) return;
     setBusy(true);
     setError('');
     try {
       const recovered = await recoverFolderProjectBackup(
         inspection.projectId,
-        selectedBackup || undefined,
+        selectedBackup,
+        candidate,
       );
       if (!recovered) return;
       const openedId = await openExternalFolderProject({
@@ -234,18 +241,23 @@ export default function OpenOrImportProjectDialog({
   };
 
   const handleUpgradeLegacyAndOpen = async () => {
-    if (!inspection || inspection.kind !== 'legacy-native-v11' || busy) return;
+    if (!inspection || inspection.kind !== 'legacy-native-v11' || !candidate || busy) return;
     setBusy(true);
     setError('');
     try {
-      const upgraded = await upgradeLegacyNativeProjectToFolder(inspection.projectId);
-      await refreshProjectCatalog();
+      const upgraded = await upgradeLegacyNativeProjectToFolder(inspection.projectId, candidate);
       if (!upgraded) {
         setError(t('无法将该旧目录原地升级，请确认目录权限后重试'));
         return;
       }
-      const openedId = await switchProject(inspection.projectId);
+      await refreshProjectCatalog();
+      const projects = useAppStore.getState().projects;
+      const owner = projects.find(item => !item.parentId
+        && (item as NativeProjectViewItem).nativeView?.projectId === inspection.projectId);
+      if (!owner) throw new Error(t('项目已登记，但目录刷新失败，请重试'));
+      const openedId = await switchProject(resolveProjectCardTargetId(projects, owner.id));
       if (openedId) onOpened();
+      else setError(t('升级并打开项目失败'));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('升级并打开项目失败'));
     } finally {
@@ -532,6 +544,9 @@ export default function OpenOrImportProjectDialog({
           >
             <div className="ui-alert ui-alert--warning flex-col items-start gap-1.5 text-xs">
               <div className="font-semibold text-canvas-text">{t('该文件夹还不是 AI Canvas 项目目录')}</div>
+              {inspection.entryCount > 0 && (
+                <p className="leading-5">{t('如果要找回旧画布，请在原电脑的「设置 → 文件与应用」中升级。初始化只会新建空白项目。')}</p>
+              )}
               <p className="leading-5 text-canvas-text-secondary">
                 {t('未检测到 project.aicproj 工程文件（当前文件夹内包含 {count} 个条目）。如需将此目录初始化为新项目，仅会在原地新增 project.aicproj 与 .aicanvas/，不会删除或移动已有文件。', { count: inspection.entryCount })}
               </p>

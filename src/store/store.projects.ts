@@ -1114,7 +1114,7 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
   deleteProject: async (id, options) => {
     const target = get().projects.find((project) => project.id === id);
     await projectNavigationActions.deleteProject(id, options);
-    if (target && !get().projects.some((project) => project.id === id)) forgetDeletedSeriesEpisode(target);
+    if (!options?.unregisterOnly && target && !get().projects.some((project) => project.id === id)) forgetDeletedSeriesEpisode(target);
   },
   switchProject: projectNavigationActions.switchProject,
   returnToStartPage: projectNavigationActions.returnToStartPage,

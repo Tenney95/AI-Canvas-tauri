@@ -31,6 +31,8 @@ pub(crate) const MAX_COVER_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectManifest {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub materializing: bool,
     pub format: String,
     pub schema_version: u32,
     pub project_id: String,
@@ -51,6 +53,7 @@ impl ProjectManifest {
         has_cover: bool,
     ) -> StoreResult<Self> {
         let manifest = Self {
+            materializing: false,
             format: MANIFEST_FORMAT.to_string(),
             schema_version: MANIFEST_SCHEMA_VERSION,
             project_id,
@@ -62,6 +65,15 @@ impl ProjectManifest {
         };
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    pub(super) fn ensure_published(&self) -> StoreResult<()> {
+        if self.materializing {
+            return Err(ProjectStoreError::version_conflict(
+                "项目仍在升级或导入中，请从原操作继续，完成后再打开",
+            ));
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> StoreResult<()> {
@@ -398,6 +410,34 @@ pub(crate) fn write_manifest_atomic(
         .map_err(|_| ProjectStoreError::internal("序列化 project.aicproj 失败"))?;
     bytes.push(b'\n');
     atomic_write_bytes(&manifest_path(project_root), &bytes, "写入 project.aicproj 失败")
+}
+
+/// 封面与工作线程都要修改已存在的清单。串行读改写，避免一方用旧副本覆盖另一方。
+pub(super) fn update_manifest(
+    project_root: &Path,
+    project_id: &str,
+    edit: impl FnOnce(&mut ProjectManifest) -> StoreResult<()>,
+) -> StoreResult<ProjectManifest> {
+    static UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = UPDATE_LOCK.lock()
+        .map_err(|_| ProjectStoreError::internal("项目清单更新锁不可用"))?;
+    let current = read_manifest(project_root)?
+        .filter(|value| value.project_id == project_id)
+        .ok_or_else(|| ProjectStoreError::version_conflict("项目清单已变化，已停止更新"))?;
+    let mut next = current.clone();
+    edit(&mut next)?;
+    if next != current {
+        write_manifest_atomic(project_root, &next)?;
+    }
+    Ok(next)
+}
+
+pub(super) fn declare_primary_cover(project_root: &Path, project_id: &str) -> StoreResult<()> {
+    update_manifest(project_root, project_id, |manifest| {
+        manifest.cover = Some(EXPECTED_COVER_RELATIVE.to_owned());
+        Ok(())
+    })?;
+    Ok(())
 }
 
 fn valid_cover_image_bytes(bytes: &[u8]) -> bool {

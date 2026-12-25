@@ -5,14 +5,17 @@ import { createProjectNavigationActions } from '../../src/store/projects/project
 import { projectNativeCatalogEntry } from '../../src/store/nativeProjectView';
 import * as registry from '../../src/services/projectStore/registryCache';
 import * as client from '../../src/services/projectStore/client';
+import { unregisterFolderProject } from '../../src/services/projectStore/folderProjectRepository';
+import { hideLegacyFolderFallback, readNativeProjectCapture, retireLegacyNativeIdbCopyIfPresent } from '../../src/services/indexedDb/nativeProjectRepository';
+import { deleteProjectAuxiliaryDomainData } from '../../src/services/indexedDbService';
 
 vi.mock('../../src/services/projectStore/client', () => ({
   projectStoreRelocate: vi.fn(), projectStoreProbeRoots: vi.fn(), projectStoreList: vi.fn(),
-  projectStoreInspectCandidate: vi.fn(), projectStoreRollbackRelocation: vi.fn(),
+  projectStoreInspectCandidate: vi.fn(), projectStoreRollbackRelocation: vi.fn(), projectStoreRecoverBackup: vi.fn(),
 }));
 vi.mock('../../src/services/projectStore/folderProjectRepository', () => ({
   clearPersistedFolderCanvasCache: vi.fn(), deleteLocalOverviewSummary: vi.fn(),
-  activateRegisteredFolderProject: vi.fn(), readFolderProjectOverview: vi.fn(),
+  activateRegisteredFolderProject: vi.fn(), readFolderProjectOverview: vi.fn(), unregisterFolderProject: vi.fn(),
 }));
 vi.mock('../../src/services/projectStore/transferGuard', () => ({
   serializeProjectTransfers: (_id: string, work: () => Promise<unknown>) => work(),
@@ -23,8 +26,10 @@ vi.mock('../../src/i18n', () => ({ t: (s: string) => s }));
 vi.mock('../../src/services/chat/agentTaskControl', () => ({}));
 vi.mock('../../src/services/scriptWorkbenchAppClose', () => ({}));
 vi.mock('../../src/services/pollManager', () => ({}));
-vi.mock('../../src/services/indexedDbService', () => ({}));
-vi.mock('../../src/services/indexedDb/nativeProjectRepository', () => ({}));
+vi.mock('../../src/services/indexedDbService', () => ({ deleteProjectAuxiliaryDomainData: vi.fn() }));
+vi.mock('../../src/services/indexedDb/nativeProjectRepository', () => ({
+  hideLegacyFolderFallback: vi.fn(), readNativeProjectCapture: vi.fn(), retireLegacyNativeIdbCopyIfPresent: vi.fn(),
+}));
 vi.mock('../../src/services/projectStore/legacyNativeUpgrade', () => ({}));
 vi.mock('../../src/services/projectTransfer/nativeProjectImportService', () => ({}));
 vi.mock('../../src/services/projectModelRouter', () => ({}));
@@ -40,15 +45,18 @@ const original = { ...entry, rootPath: '/old', hasCachedCover: false };
 function fixture(active = true) {
   const state = {
     currentProjectId: active ? canvas : null, projectLoadStatus: 'ready', projectExecutionContext: { projectId: owner },
-    projects: [{ id: owner, nativeView: { projectId: owner } }, { id: canvas, nativeView: { projectId: owner } }],
+    projects: [{ id: owner, nativeView: { projectId: owner, episodeId: null } },
+      { id: canvas, nativeView: { projectId: owner, episodeId: 'e2-1' } }],
     agentTasks: [], nodes: [], edges: [], groups: [], dramaAssets: {},
     refreshProjectCatalog: vi.fn(async () => {}), showToast: vi.fn(), hasUnsavedNativeProjectWriteBlock: () => false,
     loadConversationsForProject: vi.fn(async () => {}), loadAgentTasksForProject: vi.fn(async () => {}),
     loadProjectMemoriesForProject: vi.fn(async () => {}), repairInterruptedForProject: vi.fn(async () => {}),
   };
   let seq = 0;
-  const set = (v: Partial<AppState>) => { Object.assign(state, v); };
   const get = () => state as unknown as AppState;
+  const set = (patch: Partial<AppState> | ((current: AppState) => Partial<AppState>)) => {
+    Object.assign(state, typeof patch === 'function' ? patch(get()) : patch);
+  };
   const context = {
     nativeBinding: (item?: { nativeView?: unknown }) => item?.nativeView, nativeRuntime: new WeakMap(),
     beginProjectSwitch: () => ++seq, getProjectSwitchSequence: () => seq,
@@ -103,6 +111,103 @@ describe('project relocation', () => {
     vi.mocked(client.projectStoreProbeRoots).mockResolvedValue([{ projectId: owner, status: 'online' }]);
   });
   afterEach(() => { registry.forgetFolderRegistryEntry(owner); vi.unstubAllGlobals(); });
+  describe('从列表移除', () => {
+    beforeEach(() => {
+      registry.setActiveFolderProjectId(null);
+      vi.mocked(unregisterFolderProject).mockReset().mockResolvedValue(true);
+      vi.mocked(hideLegacyFolderFallback).mockReset().mockResolvedValue(undefined);
+    });
+    it('脱机时不读工程库，不清理旧副本、任务及项目域数据', async () => {
+      const { actions, state, context } = fixture(false);
+      state.projectLoadStatus = 'error';
+      await actions.deleteProject(owner, { unregisterOnly: true });
+      expect(hideLegacyFolderFallback).toHaveBeenCalledWith(owner);
+      expect(unregisterFolderProject).toHaveBeenCalledWith(owner);
+      expect(readNativeProjectCapture).not.toHaveBeenCalled();
+      expect(retireLegacyNativeIdbCopyIfPresent).not.toHaveBeenCalled();
+      expect(deleteProjectAuxiliaryDomainData).not.toHaveBeenCalled();
+      expect(state.projects).toEqual([]);
+      expect(context.projectImportsApplying.size).toBe(0);
+    });
+    it('拒绝单集，从当前项目返回失败或有任务时保留全部登记', async () => {
+      const { actions, get, context, state } = fixture();
+      const leave = vi.fn(async () => false);
+      get().returnToStartPage = leave;
+      await actions.deleteProject(canvas, { unregisterOnly: true });
+      expect(leave).not.toHaveBeenCalled();
+      await actions.deleteProject(owner, { unregisterOnly: true });
+      expect(leave).toHaveBeenCalledOnce();
+      context.isNativeProjectReadyForDelivery.mockReturnValue(false);
+      await actions.deleteProject(owner, { unregisterOnly: true });
+      expect(leave).toHaveBeenCalledOnce();
+      expect(hideLegacyFolderFallback).not.toHaveBeenCalled();
+      expect(unregisterFolderProject).not.toHaveBeenCalled();
+      expect(state.projects).toHaveLength(2);
+    });
+    it('隐藏标记写入失败时不注销，原生注销失败保留卡片且允许重试', async () => {
+      const { actions, state, context } = fixture(false);
+      vi.mocked(hideLegacyFolderFallback).mockRejectedValueOnce(new Error('数据库不可用'));
+      await actions.deleteProject(owner, { unregisterOnly: true });
+      expect(unregisterFolderProject).not.toHaveBeenCalled();
+      vi.mocked(unregisterFolderProject).mockRejectedValueOnce(new Error('注册表写入失败'));
+      await actions.deleteProject(owner, { unregisterOnly: true });
+      expect(state.projects).toHaveLength(2);
+      expect(context.projectImportsApplying.size).toBe(0);
+      await actions.deleteProject(owner, { unregisterOnly: true });
+      expect(state.projects).toEqual([]);
+    });
+  });
+  describe('恢复工程库备份', () => {
+    const backup = { fileName: 'snapshot.db', createdAt: 1, bytes: 100 };
+    beforeEach(() => {
+      registry.setActiveFolderProjectId(null);
+      vi.mocked(client.projectStoreRecoverBackup).mockReset().mockResolvedValue(backup);
+    });
+    it('打开窗口绑定所选目录和快照，失败保留原登记并释放占用，项目库仍可按 ID 恢复', async () => {
+      const { actions, context, state } = fixture(false);
+      vi.mocked(client.projectStoreRecoverBackup).mockRejectedValueOnce(new Error('目录不匹配'));
+      expect(await actions.recoverFolderProjectBackup(owner, backup.fileName, candidate)).toBe(false);
+      expect(client.projectStoreRecoverBackup).toHaveBeenCalledWith(owner, backup.fileName, candidate);
+      expect(state.showToast).toHaveBeenCalledWith('目录不匹配', 'error');
+      expect(state.refreshProjectCatalog).not.toHaveBeenCalled();
+      expect(registry.getRegisteredFolderEntry(owner)?.rootPath).toBe('/old');
+      expect(context.projectImportsApplying.size).toBe(0);
+      expect(await actions.recoverFolderProjectBackup(owner)).toBe(true);
+      expect(client.projectStoreRecoverBackup).toHaveBeenLastCalledWith(owner, undefined, undefined);
+      expect(state.refreshProjectCatalog).toHaveBeenCalledTimes(1);
+      expect(context.projectImportsApplying.size).toBe(0);
+    });
+    it('正在编辑任一分集时拒绝回滚整部剧，已有连接也不得被关闭', async () => {
+      const { actions, state } = fixture();
+      expect(await actions.recoverFolderProjectBackup(owner)).toBe(false);
+      expect(state.currentProjectId).toBe(canvas);
+      registry.setActiveFolderProjectId(owner);
+      expect(await fixture(false).actions.recoverFolderProjectBackup(owner, backup.fileName, candidate)).toBe(false);
+      expect(client.projectStoreRecoverBackup).not.toHaveBeenCalled();
+    });
+    it('目标项目或当前项目有草稿或任务时不恢复', async () => {
+      const { actions, context } = fixture(false);
+      context.isNativeProjectReadyForDelivery.mockReturnValue(false);
+      expect(await actions.recoverFolderProjectBackup(owner)).toBe(false);
+      const active = fixture();
+      active.context.isNativeProjectReadyForDelivery.mockReturnValueOnce(true).mockReturnValueOnce(false);
+      expect(await active.actions.recoverFolderProjectBackup('p2-other', backup.fileName, candidate)).toBe(false);
+      expect(client.projectStoreRecoverBackup).not.toHaveBeenCalled();
+    });
+    it('恢复期间阻止同项目重复操作，视图改变后不再自动打开', async () => {
+      const { actions, context } = fixture(false);
+      let complete!: (result: typeof backup) => void;
+      vi.mocked(client.projectStoreRecoverBackup).mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+      const pending = actions.recoverFolderProjectBackup(owner, backup.fileName, candidate);
+      expect(context.projectImportsApplying.has(canvas)).toBe(true);
+      expect(await actions.recoverFolderProjectBackup(owner)).toBe(false);
+      context.beginProjectSwitch();
+      complete(backup);
+      expect(await pending).toBe(false);
+      expect(client.projectStoreRecoverBackup).toHaveBeenCalledTimes(1);
+      expect(context.projectImportsApplying.size).toBe(0);
+    });
+  });
   it('重新加载当前分集并恢复项目域面板', async () => {
     const { actions, context, state } = fixture();
     expect(await actions.relocateFolderProject(owner, candidate)).toBe(true);

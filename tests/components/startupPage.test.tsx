@@ -72,6 +72,7 @@ vi.mock('@tauri-apps/plugin-global-shortcut', () => ({
 import ProjectLibraryModal from '../../src/components/ProjectLibraryModal';
 import ProjectDirectoryRulesHint from '../../src/components/shared/ProjectDirectoryRulesHint';
 import * as projectStoreClient from '../../src/services/projectStore/client';
+import { forgetFolderRegistryEntry, rememberFolderRegistryEntry } from '../../src/services/projectStore/registryCache';
 import { rememberOpenedSeriesEpisode } from '../../src/store/store.utils';
 import Header from '../../src/components/Header';
 import { useKeyboardShortcuts } from '../../src/hooks/useKeyboardShortcuts';
@@ -362,6 +363,26 @@ describe('project startup page', () => {
       expect(driver.state.deleteProject).toHaveBeenCalledOnce();
       expect(driver.state.deleteProject).toHaveBeenCalledWith(id);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('目录项目确认从列表移除只撤销登记，不走删除参数', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke: vi.fn() }, innerWidth: 1000, innerHeight: 700 });
+    vi.stubGlobal('document', { body: {} });
+    const owner = 'p2-11111111-1111-4111-8111-111111111111';
+    rememberFolderRegistryEntry({ projectId: owner, rootPath: '/offline', origin: 'external', kind: 'standalone',
+      storageFormat: 'folder-v1', name: '示例项目', updatedAt: 2, lastOpenedAt: 2 });
+    try {
+      const project: NativeProjectViewItem = { ...driver.state.projects[0], nativeView: { projectId: owner, episodeId: null, canvasId: 'p1' } };
+      driver.state.projects = [project];
+      driver.state.deleteProject = vi.fn(async () => undefined);
+      await click(find(openMore('示例项目'), (element) => element.props.label === '从列表移除'));
+      expect(driver.state.deleteProject).not.toHaveBeenCalled();
+      await click(button(render(), '确认移除'));
+      expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { unregisterOnly: true });
+    } finally {
+      forgetFolderRegistryEntry(owner);
+      vi.unstubAllGlobals();
+    }
   });
 
   it('桌面整项目取消时不变更，单次确认后只删除选中项目并请求回收目录和清理恢复点', async () => {

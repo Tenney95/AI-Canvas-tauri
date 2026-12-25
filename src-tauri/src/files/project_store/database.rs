@@ -191,6 +191,8 @@ pub struct ExpectedCanvasCondition {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManifestSyncHint {
+    #[serde(default)]
+    pub finish_materialization: bool,
     pub name: String,
     pub kind: String,
     pub updated_at: u64,
@@ -2278,7 +2280,23 @@ pub(crate) fn commit_batch(
     project_id: &str,
     batch: ProjectCommitBatch,
 ) -> StoreResult<CommitReceipt> {
-    commit_checked_batch(conn, project_id, batch, false)
+    commit_checked_batch(conn, project_id, batch, CommitMode::Regular)
+}
+
+enum CommitMode {
+    Regular,
+    Materializing,
+    LateReceipt,
+}
+
+pub(super) fn commit_session_batch(
+    conn: &mut Connection,
+    project_id: &str,
+    batch: ProjectCommitBatch,
+    materializing: bool,
+) -> StoreResult<CommitReceipt> {
+    let mode = if materializing { CommitMode::Materializing } else { CommitMode::Regular };
+    commit_checked_batch(conn, project_id, batch, mode)
 }
 
 pub(crate) fn commit_late_media_receipt(
@@ -2286,7 +2304,7 @@ pub(crate) fn commit_late_media_receipt(
     project_id: &str,
     batch: ProjectCommitBatch,
 ) -> StoreResult<CommitReceipt> {
-    commit_checked_batch(conn, project_id, batch, true)
+    commit_checked_batch(conn, project_id, batch, CommitMode::LateReceipt)
 }
 
 /// 迟到结果只能补记原任务。不能凭任意 IPC 载荷在非活动目录创建记录或更换租约。
@@ -2823,11 +2841,45 @@ fn check_export_journal(
     }))
 }
 
+/// 完成记录只能接续同一项目、同一来源的升级。数据库已完成时可单独重试清单和登记同步。
+fn materialization_already_complete(
+    conn: &Connection,
+    project_id: &str,
+    batch: &ProjectCommitBatch,
+) -> StoreResult<bool> {
+    let invalid = || ProjectStoreError::invalid_input("发布项目需要核对工程版本和迁移完成记录");
+    let conflict = || ProjectStoreError::version_conflict("原项目升级来源或完成状态已变化，已停止发布");
+    let [ProjectWriteOp::PutProjectKv { key, category, payload_json }] = batch.operations.as_slice() else {
+        return Err(invalid());
+    };
+    if key != "folder-materialization-v1" || category != "migration" || batch.expected_change_revision.is_none() {
+        return Err(invalid());
+    }
+    let next: serde_json::Value = serde_json::from_str(payload_json).map_err(|_| invalid())?;
+    let source = &next["source"];
+    if next["projectId"] != project_id || next["complete"] != true
+        || !(source.is_u64() || source.as_str().is_some_and(|value| !value.trim().is_empty()))
+    {
+        return Err(invalid());
+    }
+    let stored: String = conn.query_row(
+        "SELECT payload_json FROM project_kv WHERE key = ?1 AND category = ?2",
+        params![key, category], |row| row.get(0),
+    ).optional()
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "读取原项目升级进度失败"))?
+        .ok_or_else(conflict)?;
+    let previous: serde_json::Value = serde_json::from_str(&stored).map_err(|_| conflict())?;
+    if previous["projectId"] != project_id || &previous["source"] != source {
+        return Err(conflict());
+    }
+    previous["complete"].as_bool().ok_or_else(conflict)
+}
+
 fn commit_checked_batch(
     conn: &mut Connection,
     project_id: &str,
     mut batch: ProjectCommitBatch,
-    late_media_receipt: bool,
+    mode: CommitMode,
 ) -> StoreResult<CommitReceipt> {
     if batch.operations.len() > MAX_BATCH_OPS {
         return Err(ProjectStoreError::invalid_input("单次提交操作数超过上限"));
@@ -2915,8 +2967,16 @@ fn commit_checked_batch(
             return Err(ProjectStoreError::invalid_input("project-update-pending"));
         }
     }
-    if late_media_receipt {
+    if matches!(mode, CommitMode::LateReceipt) {
         check_media_receipt_batch(&tx, project_id, current_epoch, &batch)?;
+    }
+    if batch.update_manifest.as_ref().is_some_and(|hint| hint.finish_materialization) {
+        if materialization_already_complete(&tx, project_id, &batch)? {
+            batch.operations.clear();
+            batch.bump_change_revision = false;
+        } else if !matches!(mode, CommitMode::Materializing) || current_rev == 0 {
+            return Err(ProjectStoreError::version_conflict("目标工程库不处于可发布的升级阶段"));
+        }
     }
     if is_export_journal_batch(&batch) {
         if let Some(exchange) = check_export_journal(&tx, project_id, current_rev, &batch)? {
@@ -3619,6 +3679,48 @@ fn commit_checked_batch(
     })
 }
 
+/// 重签只替换完整身份。剪辑主键保留节点部分，回执键保留操作编号。
+fn cloned_record_key(key: &str, ids: &HashMap<String, String>) -> Option<String> {
+    if let Some(id) = ids.get(key) {
+        return Some(id.clone());
+    }
+    if let Some((canvas, node)) = key.split_once("::") {
+        return ids.get(canvas).map(|new| format!("{new}::{node}"));
+    }
+    let (prefix, rest) = key.split_once(':')?;
+    let (scope, suffix) = rest.split_at(rest.find(':').unwrap_or(rest.len()));
+    ids.get(scope).map(|new| format!("{prefix}:{new}{suffix}"))
+}
+
+/// 保留正文、文件路径和归档中的来源身份。交换记录只更新本机映射，不改已发布快照。
+fn rekey_record_fields(value: &mut serde_json::Value, ids: &HashMap<String, String>) -> bool {
+    let mut changed = false;
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (key, child) in fields {
+                match key.as_str() {
+                    "bundle" | "published" | "fileBindings" => {}
+                    "projectId" | "ownerProjectId" | "seriesId" | "canvasId" | "episodeId"
+                    | "scopeId" | "localId" | "editorId" | "sourceCanvasId" | "targetCanvasId" => {
+                        if let Some(new) = child.as_str().and_then(|old| cloned_record_key(old, ids)) {
+                            *child = serde_json::Value::String(new);
+                            changed = true;
+                        }
+                    }
+                    _ => changed |= rekey_record_fields(child, ids),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                changed |= rekey_record_fields(item, ids);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 /// 当用户手工拷贝整个项目目录并选择「作为独立副本原地打开」时，
 /// 在克隆目录内原子重签全新 `p2/e2/c2` 身份（保持物理 `roots/<r2-...>` 子根不变），避免与原项目冲突。
 pub(crate) fn rekey_cloned_project(
@@ -3646,16 +3748,17 @@ pub(crate) fn rekey_cloned_project(
             return Err(ProjectStoreError::version_conflict("副本目录中的项目身份已变化"));
         }
 
-        let (name, kind, last_opened, storage_bindings_json): (
+        let (name, kind, last_opened, storage_bindings_json, primary_root): (
             String,
             String,
             Option<String>,
             String,
+            String,
         ) = tx
             .query_row(
-                "SELECT name, kind, last_opened_canvas_id, storage_bindings_json FROM project_root WHERE id = ?1",
+                "SELECT name, kind, last_opened_canvas_id, storage_bindings_json, storage_root_ref FROM project_root WHERE id = ?1",
                 params![expected_old_project_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .map_err(|error| ProjectStoreError::from_sqlite(&error, "读取副本项目根记录失败"))?;
 
@@ -3697,28 +3800,42 @@ pub(crate) fn rekey_cloned_project(
             .and_then(|old| id_map.get(old).cloned())
             .or(last_opened);
 
-        let remap_text = |mut text: String| -> String {
-            for (old_id, new_id) in &id_map {
-                if text.contains(old_id.as_str()) {
-                    text = text.replace(old_id.as_str(), new_id.as_str());
-                }
+        let data_folder = format!("project-{new_project_id}");
+        let invalid_binding = || ProjectStoreError::corrupt("副本素材根绑定无效", None);
+        let mut bindings: Vec<serde_json::Value> = serde_json::from_str(&storage_bindings_json)
+            .map_err(|_| invalid_binding())?;
+        let mut roots = std::collections::HashSet::new();
+        for binding in &mut bindings {
+            let root = binding["rootRef"].as_str()
+                .filter(|id| valid_prefixed_uuid(id, "r2"))
+                .ok_or_else(invalid_binding)?;
+            if !roots.insert(root.to_owned()) {
+                return Err(invalid_binding());
             }
-            text
-        };
-
-        let remapped_bindings = remap_text(storage_bindings_json);
+            let folder = if root == primary_root {
+                data_folder.clone()
+            } else {
+                format!("{data_folder}/roots/{root}")
+            };
+            binding["folderName"] = serde_json::Value::String(folder);
+        }
+        if !roots.contains(&primary_root) {
+            return Err(invalid_binding());
+        }
+        let remapped_bindings = serde_json::to_string(&bindings).map_err(|_| invalid_binding())?;
         tx.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'project_id'",
             params![new_project_id],
         )
         .map_err(|error| ProjectStoreError::from_sqlite(&error, "更新副本元数据 ID 失败"))?;
         tx.execute(
-            "UPDATE project_root SET id = ?1, updated_at = ?2, last_opened_canvas_id = ?3, storage_bindings_json = ?4 WHERE id = ?5",
+            "UPDATE project_root SET id = ?1, updated_at = ?2, last_opened_canvas_id = ?3, storage_bindings_json = ?4, data_folder = ?5 WHERE id = ?6",
             params![
                 new_project_id,
                 now as i64,
                 mapped_last,
                 remapped_bindings,
+                data_folder,
                 expected_old_project_id
             ],
         )
@@ -3791,8 +3908,10 @@ pub(crate) fn rekey_cloned_project(
 
         for (table, pk_col) in [
             ("chat_conversations", "id"),
+            ("chat_messages", "id"),
             ("agent_tasks", "id"),
             ("project_memories", "id"),
+            ("retired_ids", "id"),
             ("video_editor_projects", "id"),
             ("output_history", "id"),
             ("exchange_records", "record_key"),
@@ -3809,15 +3928,28 @@ pub(crate) fn rekey_cloned_project(
                     .map_err(|error| ProjectStoreError::from_sqlite(&error, "解析副本记录载荷失败"))?;
                 collected
             };
-            let update_sql = format!("UPDATE {table} SET payload_json = ?1 WHERE {pk_col} = ?2");
+            let update_sql = format!("UPDATE {table} SET payload_json = ?1, {pk_col} = ?2 WHERE {pk_col} = ?3");
             let mut update_stmt = tx
                 .prepare(&update_sql)
                 .map_err(|error| ProjectStoreError::from_sqlite(&error, "准备更新副本载荷失败"))?;
             for (pk, payload) in rows {
-                let updated = remap_text(payload.clone());
-                if updated != payload {
+                let new_key = match table {
+                    "video_editor_projects" | "exchange_records" | "output_history" => {
+                        cloned_record_key(&pk, &id_map)
+                    }
+                    _ => None,
+                };
+                let mut row: serde_json::Value = serde_json::from_str(&payload)
+                    .map_err(|_| ProjectStoreError::corrupt("副本记录载荷无法解析", None))?;
+                let changed = rekey_record_fields(&mut row, &id_map);
+                if let Some(key) = &new_key {
+                    if row["id"].as_str() == Some(pk.as_str()) {
+                        row["id"] = serde_json::Value::String(key.clone());
+                    }
+                }
+                if changed || new_key.is_some() {
                     update_stmt
-                        .execute(params![updated, pk])
+                        .execute(params![row.to_string(), new_key.as_ref().unwrap_or(&pk), pk])
                         .map_err(|error| ProjectStoreError::from_sqlite(&error, "更新副本记录载荷失败"))?;
                 }
             }

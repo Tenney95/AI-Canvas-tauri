@@ -5,7 +5,7 @@ import { activateRegisteredFolderProject } from '../../src/services/projectStore
 import { forgetFolderRegistryEntry, getActiveFolderProjectId, setActiveFolderProjectId } from '../../src/services/projectStore/registryCache';
 import type { ProjectCommitBatch, ProjectReadQuery } from '../../src/services/projectStore/types';
 import {
-  createNativeProject, openNativeProjectDatabase, request, saveNativeProjectView, TRANSFER, transact, withNativeImageMoveFence,
+  CANVASES, createNativeProject, openNativeProjectDatabase, request, saveNativeProjectView, TRANSFER, transact, withNativeImageMoveFence,
 } from '../../src/services/indexedDb/nativeProject/projectRepository';
 import { abortNativeProjectUpdate } from '../../src/services/indexedDb/nativeProject/transferRepository';
 import { prepareNativeSharedAssetSync } from '../../src/services/indexedDb/nativeSharedAssetSyncRepository';
@@ -68,6 +68,9 @@ beforeEach(async () => {
     if (query.op === 'projectOverview') return { meta: { ...meta }, project, canvases: [{
       id: canvasId, projectId, episodeId: null, storageRootRef: project.storageRootRef, epoch: 1, revision: 0,
     }], episodes: [] };
+    if (query.op === 'canvasFull') return {
+      id: canvasId, projectId, epoch: 1, revision: 0, nodes: [], edges: [], groups: [],
+    };
     if (query.op === 'meta') return { ...meta };
     if (query.op === 'projectKv' && query.key === key) return marker ? [structuredClone(marker)] : [];
     if (query.op === 'projectKv' && query.key === 'media-receipts-v1') return [{ category: 'migration', payload: { version: 1 } }];
@@ -263,7 +266,12 @@ it('AC-6 hands off an existing upgrade without taking the foreground back from a
   await transfer({ kind: 'native-shared-sync', phase: 'prepared' });
   ipc.read.mockImplementation(async (owner: string, query: ProjectReadQuery) => {
     expect(owner).toBe(projectId);
-    if (query.op === 'projectOverview') return { meta, project, canvases: [{ id: canvasId }], episodes: [] };
+    if (query.op === 'projectOverview') return { meta, project, canvases: [
+      { id: canvasId, projectId, storageRootRef: project.storageRootRef, episodeId: null },
+    ], episodes: [] };
+    if (query.op === 'canvasFull') return {
+      id: canvasId, projectId, epoch: 1, revision: 0, nodes: [], edges: [], groups: [],
+    };
     if (query.op === 'projectKv' && query.key === 'media-receipts-v1') {
       return [{ category: 'migration', payload: { version: 1 } }];
     }
@@ -277,6 +285,96 @@ it('AC-6 hands off an existing upgrade without taking the foreground back from a
   expect(marker?.key).toBe(key);
   expect(registry.isRegisteredFolderProject(projectId)).toBe(true);
   expect(getActiveFolderProjectId()).toBe(otherId);
+});
+
+it.each(['graph', 'conversations', 'publication'])('keeps an interrupted %s upgrade private and resumes only verified data', async failure => {
+  const registry = await import('../../src/services/projectStore/registryCache');
+  const { upgradeLegacyNativeProjectToFolder } = await import('../../src/services/projectStore/legacyNativeUpgrade');
+  const chat = await import('../../src/services/indexedDb/chatConversationRepository');
+  const pending = { ...entry, kind: 'standalone', origin: 'managed', materializing: true };
+  ipc.list.mockResolvedValue([]);
+  await registry.refreshFolderRegistryCache();
+  meta.changeRevision = 0;
+  let stage: { category: string; payload: unknown } | null = null;
+  let interrupted = false;
+  const read = ipc.read.getMockImplementation()!;
+  ipc.read.mockImplementation(async (owner: string, query: ProjectReadQuery) => {
+    if (query.op === 'projectKv' && query.key === 'folder-materialization-v1') return stage ? [stage] : [];
+    return read(owner, query);
+  });
+  const conversations = vi.spyOn(chat, 'getProjectConversations');
+  if (failure === 'conversations') conversations.mockRejectedValueOnce(new Error('source unavailable'));
+  ipc.open.mockResolvedValue({ entry: pending, manifest: {} });
+  ipc.commit.mockImplementation(async (_owner: string, batch: ProjectCommitBatch) => {
+    expect(batch.expectedChangeRevision).toBe(meta.changeRevision);
+    if (!interrupted && ((failure === 'graph' && batch.operations[0]?.op === 'patchCanvasGraph')
+      || (failure === 'publication' && batch.updateManifest?.finishMaterialization))) {
+      interrupted = true;
+      throw new Error('disk full');
+    }
+    for (const op of batch.operations) {
+      if (op.op === 'putProjectKv' && op.key === 'folder-materialization-v1') {
+        stage = { category: op.category, payload: JSON.parse(op.payloadJson) };
+      }
+    }
+    if (batch.bumpChangeRevision) meta.changeRevision++;
+    return { projectId, changeRevision: meta.changeRevision };
+  });
+  const selected = { candidateId: 'legacy-folder' };
+  await expect(upgradeLegacyNativeProjectToFolder(projectId, selected)).rejects.toThrow();
+  expect(ipc.open).toHaveBeenCalledWith(expect.objectContaining({ candidate: selected, mode: 'upgrade-legacy-native' }));
+  expect(stage).toMatchObject({ payload: { complete: false, projectId } });
+  expect(meta.changeRevision).toBe(failure === 'graph' ? 0 : 1);
+  expect(registry.isRegisteredFolderProject(projectId)).toBe(false);
+  ipc.list.mockResolvedValue([pending]);
+  expect(await registry.refreshFolderRegistryCache()).toEqual([]);
+  expect(registry.isRegisteredFolderProject(projectId)).toBe(false);
+  expect(await upgradeLegacyNativeProjectToFolder(projectId)).toBe(true);
+  expect(ipc.open).toHaveBeenLastCalledWith({ projectId, mode: 'open-registered', resumeMaterialization: true });
+  expect(conversations).toHaveBeenCalledWith(canvasId, { includeDeleted: true });
+  expect(stage).toMatchObject({ payload: { complete: true, projectId } });
+  expect(registry.isRegisteredFolderProject(projectId)).toBe(true);
+  expect(registry.getMaterializingFolderEntry(projectId)).toBeUndefined();
+});
+
+it('keeps a damaged project visible as failed without blocking the other upgrades', async () => {
+  const { upgradeAllLegacyNativeProjectsToFolder } = await import('../../src/services/projectStore/legacyNativeUpgrade');
+  const { refreshFolderRegistryCache } = await import('../../src/services/projectStore/registryCache');
+  ipc.list.mockResolvedValue([]);
+  await refreshFolderRegistryCache();
+  const broken = canvasId.replace('033', '036');
+  await createNativeProject({ projectId: otherId, canvasId: broken, name: 'Broken' }, { factory: indexedDB });
+  const db = await openNativeProjectDatabase(false, {});
+  try {
+    await transact(db!, 'readwrite', {}, async tx => { await request(tx.objectStore(CANVASES).delete(broken)); }, [CANVASES]);
+  } finally { db?.close(); }
+  const result = await upgradeAllLegacyNativeProjectsToFolder();
+  expect(getActiveFolderProjectId()).toBeNull();
+  expect(result).toMatchObject({ total: 2, upgraded: 1, failed: [otherId], failedDetails: [{ name: 'Broken' }] });
+  expect(ipc.open).toHaveBeenCalledTimes(1);
+  expect(ipc.open).toHaveBeenCalledWith(expect.objectContaining({ projectId }));
+});
+
+it('reports failed catalog reads and accounts for all projects skipped after rejecting a parent', async () => {
+  const registry = await import('../../src/services/projectStore/registryCache');
+  const { upgradeAllLegacyNativeProjectsToFolder } = await import('../../src/services/projectStore/legacyNativeUpgrade');
+  ipc.list.mockResolvedValue([]);
+  await registry.refreshFolderRegistryCache();
+  ipc.list.mockRejectedValueOnce(new Error('catalog unavailable'));
+  await expect(upgradeAllLegacyNativeProjectsToFolder()).rejects.toThrow('catalog unavailable');
+  await createNativeProject({ projectId: otherId, canvasId: canvasId.replace('033', '035'), name: 'Other' }, { factory: indexedDB });
+  ipc.open.mockRejectedValue(new Error('磁盘根目录不可用'));
+  const targetParentCandidate = { candidateId: 'bad-parent' };
+  const failed = await upgradeAllLegacyNativeProjectsToFolder({ targetParentCandidate });
+  expect(failed.total).toBe(2);
+  expect(failed.failed).toEqual(expect.arrayContaining([projectId, otherId]));
+  expect(failed.failedDetails[1].reason).toContain('尚未尝试');
+  expect(ipc.open).toHaveBeenCalledTimes(1);
+  const retried = await upgradeAllLegacyNativeProjectsToFolder({ projectId: otherId });
+  expect(retried.total).toBe(1);
+  expect(retried.failed).toEqual([otherId]);
+  expect(ipc.open).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: otherId }));
+  await expect(upgradeAllLegacyNativeProjectsToFolder({ projectId: 'missing' })).rejects.toThrow('未找到原项目');
 });
 
 async function importedProject() {
@@ -308,7 +406,7 @@ it('materializes the selected folder even when the initial shell was cached befo
     return { projectId, changeRevision: meta.changeRevision };
   });
   await run();
-  expect(ipc.open).toHaveBeenCalledWith({ projectId, mode: 'open-registered' });
+  expect(ipc.open).toHaveBeenCalledWith({ projectId, mode: 'open-registered', resumeMaterialization: true });
   expect(ipc.commit).toHaveBeenCalledWith(projectId, expect.objectContaining({
     expectedChangeRevision: 0, operations: expect.arrayContaining([expect.objectContaining({ op: 'patchCanvasGraph', canvasId })]),
   }));
@@ -337,6 +435,9 @@ it('checks the graph before accepting an already registered import on resume', a
   canvas.nodes = [{ id: 'expected-node' }];
   ipc.read.mockResolvedValueOnce({ meta, project, episodes: [], canvases: [canvas] })
     .mockResolvedValueOnce({ ...canvas, nodes: [] });
+  await expect(run()).rejects.toThrow('原导入画布内容不完整');
+  ipc.read.mockResolvedValueOnce({ meta, project, episodes: [], canvases: [canvas] })
+    .mockResolvedValueOnce({ ...canvas, nodes: [{ id: 'other-node' }] });
   await expect(run()).rejects.toThrow('原导入画布内容不完整');
   expect(ipc.commit).not.toHaveBeenCalled();
   ipc.read.mockResolvedValueOnce({ meta, project, episodes: [], canvases: [canvas] }).mockResolvedValueOnce(canvas);

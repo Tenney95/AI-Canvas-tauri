@@ -20,6 +20,8 @@ import {
   type BatchUpgradeSummary,
 } from '../../services/projectStore/legacyNativeUpgrade';
 import { projectStorePickDirectory } from '../../services/projectStore/client';
+import type { PickedCandidate } from '../../services/projectStore/types';
+import { extractSafeProjectErrorReason } from '../../utils/projectCreateError';
 import { useAppStore } from '../../store/useAppStore';
 import {
   chooseDirectorBlenderInstallation,
@@ -47,6 +49,30 @@ function formatBlenderInstallation(candidate: DirectorBlenderInstallationCandida
   return `${candidate.displayName} · ${version}`;
 }
 
+interface UpgradeBatch {
+  summary: BatchUpgradeSummary;
+  target: PickedCandidate | null;
+}
+
+/** 单项重试只替换对应失败记录。未核实的结果不能解除切换保存根目录的限制。 */
+function mergeUpgradeRetry(previous: BatchUpgradeSummary, projectId: string, retry: BatchUpgradeSummary): BatchUpgradeSummary {
+  if (!previous.failed.includes(projectId) || retry.total !== 1
+    || retry.upgraded + retry.alreadyUpgraded + retry.failed.length !== 1
+    || retry.failed.length !== retry.failedDetails.length
+    || retry.failed.some(id => id !== projectId) || retry.failedDetails.some(item => item.projectId !== projectId)) {
+    throw new Error(translate('无法确认重试结果，请重新检查全部项目'));
+  }
+  const failedDetails = previous.failedDetails.flatMap(item => item.projectId === projectId ? retry.failedDetails : [item]);
+  return {
+    total: previous.total,
+    upgraded: previous.upgraded + retry.upgraded,
+    alreadyUpgraded: previous.alreadyUpgraded + retry.alreadyUpgraded,
+    failed: failedDetails.map(item => item.projectId),
+    failedDetails,
+    hasRestrictedFailure: failedDetails.some(item => item.restrictedPath),
+  };
+}
+
 export default function FileAppSettings({ active }: { active: boolean }) {
   const t = useT();
   const { config, updateConfig, saveConfig, currentProjectId } = useAppStore(useShallow((state) => ({
@@ -64,7 +90,55 @@ export default function FileAppSettings({ active }: { active: boolean }) {
   const [blenderLoading, setBlenderLoading] = useState(true);
   const [blenderError, setBlenderError] = useState<string | null>(null);
   const [batchUpgrading, setBatchUpgrading] = useState(false);
-  const [batchUpgradeSummary, setBatchUpgradeSummary] = useState<BatchUpgradeSummary | null>(null);
+  const [upgradeBatch, setUpgradeBatch] = useState<UpgradeBatch | null>(null);
+  const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  const batchUpgradeSummary = upgradeBatch?.summary;
+
+  const runUpgrade = async (action: 'in-place' | 'move' | { retry: string }) => {
+    if (batchUpgrading) return;
+    const retry = typeof action === 'object' ? action.retry : undefined;
+    let target = retry ? upgradeBatch?.target ?? null : null;
+    let failure = action === 'move' || target ? t('迁出升级失败，原数据已保留') : t('批量原位升级失败，原数据已保留');
+    setBatchUpgrading(true);
+    try {
+      if (action === 'move') {
+        target = await projectStorePickDirectory(t('选择新项目存放根目录'));
+        if (!target) return;
+      }
+      setUpgradeError(null);
+      const result = await upgradeAllLegacyNativeProjectsToFolder({
+        ...(target ? { targetParentCandidate: { candidateId: target.candidateId } } : {}),
+        ...(retry ? { projectId: retry } : {}),
+      });
+      const summary = retry && batchUpgradeSummary ? mergeUpgradeRetry(batchUpgradeSummary, retry, result) : result;
+      const { upgraded, failed } = summary;
+      // 仅在当前设置页保留未完成迁出的目录凭证，续办不重新选址。
+      setUpgradeBatch({ summary, target: failed.length ? target : null });
+      failure = t('刷新项目列表失败，请重新检查全部项目');
+      await useAppStore.getState().refreshProjectCatalog();
+      if (failed.length) {
+        useAppStore.getState().showToast(target
+          ? t('已升级 {upgraded} 个，仍有 {failed} 个未完成，保存根目录未变', { upgraded, failed: failed.length })
+          : t('已落盘升级 {upgraded} 个项目，{failed} 个未完成', { upgraded, failed: failed.length }), 'info');
+      } else if (target) {
+        failure = t('项目升级已完成，请检查保存根目录设置');
+        updateConfig({ baseDataDir: target.path });
+        await saveConfig({ silent: true });
+        useAppStore.getState().showToast(upgraded > 0
+          ? t('已升级 {upgraded} 个旧项目并切换保存根目录，原目录已保留', { upgraded })
+          : t('已完成目录化检查并切换保存根目录'), 'success');
+      } else {
+        useAppStore.getState().showToast(t('全部项目目录化检查完成（新升级 {upgraded} 个）', { upgraded }), 'success');
+      }
+    } catch (error) {
+      const reason = extractSafeProjectErrorReason(error);
+      const message = reason ? `${failure} · ${reason}` : failure;
+      setUpgradeError(message);
+      useAppStore.getState().showToast(message, 'error');
+    } finally {
+      setBatchUpgrading(false);
+    }
+  };
 
   useEffect(() => {
     if (!active) return;
@@ -225,6 +299,7 @@ export default function FileAppSettings({ active }: { active: boolean }) {
               <AnimatedButton
                 type="button"
                 className="settings-save-btn shrink-0 text-xs"
+                disabled={batchUpgrading}
                 onClick={() => chooseDirectory(t('选择文件保存根目录'), (path) => ({ baseDataDir: path }))}
               >
                 {baseDataDir ? t('更换') : t('选择文件夹')}
@@ -250,7 +325,7 @@ export default function FileAppSettings({ active }: { active: boolean }) {
                   <div className="text-xs font-medium text-canvas-text">{t('项目文件夹原位升级')}</div>
                   <div className="mt-0.5 text-[11px] text-canvas-text-muted">
                     {batchUpgradeSummary
-                      ? t('已完成：新落盘 {upgraded} 个，已是自包含目录 {already} 个，跳过或失败 {failed} 个。', {
+                      ? t('本次升级 {upgraded} 个，已升级 {already} 个，未完成 {failed} 个。', {
                           upgraded: batchUpgradeSummary.upgraded,
                           already: batchUpgradeSummary.alreadyUpgraded,
                           failed: batchUpgradeSummary.failed.length,
@@ -263,27 +338,7 @@ export default function FileAppSettings({ active }: { active: boolean }) {
                     type="button"
                     className="settings-save-btn shrink-0 text-xs"
                     disabled={batchUpgrading}
-                    onClick={async () => {
-                      setBatchUpgrading(true);
-                      try {
-                        const summary = await upgradeAllLegacyNativeProjectsToFolder();
-                        setBatchUpgradeSummary(summary);
-                        await useAppStore.getState().refreshProjectCatalog().catch(() => undefined);
-                        useAppStore.getState().showToast(
-                          summary.failed.length > 0
-                            ? t('已落盘升级 {upgraded} 个项目，{failed} 个未完成', {
-                                upgraded: summary.upgraded,
-                                failed: summary.failed.length,
-                              })
-                            : t('全部项目目录化检查完成（新升级 {upgraded} 个）', { upgraded: summary.upgraded }),
-                          summary.failed.length > 0 ? 'info' : 'success',
-                        );
-                      } catch {
-                        useAppStore.getState().showToast(t('批量原位升级失败，原数据已保留'), 'error');
-                      } finally {
-                        setBatchUpgrading(false);
-                      }
-                    }}
+                    onClick={() => runUpgrade('in-place')}
                   >
                     {batchUpgrading ? t('升级中…') : t('一键全部落盘')}
                   </AnimatedButton>
@@ -291,65 +346,39 @@ export default function FileAppSettings({ active }: { active: boolean }) {
                     type="button"
                     className="settings-save-btn shrink-0 text-xs"
                     disabled={batchUpgrading}
-                    onClick={async () => {
-                      setBatchUpgrading(true);
-                      try {
-                        const picked = await projectStorePickDirectory(t('选择新项目存放根目录'));
-                        if (!picked) return;
-                        const summary = await upgradeAllLegacyNativeProjectsToFolder({
-                          targetParentCandidate: { candidateId: picked.candidateId },
-                        });
-                        setBatchUpgradeSummary(summary);
-                        await useAppStore.getState().refreshProjectCatalog().catch(() => undefined);
-                        if (summary.failed.length === 0) {
-                          updateConfig({ baseDataDir: picked.path });
-                          const saved = await saveConfig().then(() => true).catch(() => false);
-                          if (saved) {
-                            useAppStore.getState().showToast(
-                              summary.upgraded > 0
-                                ? t('已将 {upgraded} 个旧项目安全迁出并切换保存根目录，原目录已保留', {
-                                    upgraded: summary.upgraded,
-                                  })
-                                : t('已完成目录化检查并切换保存根目录'),
-                              'success',
-                            );
-                          }
-                        } else {
-                          useAppStore.getState().showToast(
-                            t('迁出升级完成 {upgraded} 个，仍有 {failed} 个未完成，原目录已保留', {
-                              upgraded: summary.upgraded,
-                              failed: summary.failed.length,
-                            }),
-                            'info',
-                          );
-                        }
-                      } catch (error) {
-                        useAppStore.getState().showToast(
-                          error instanceof Error && error.message
-                            ? error.message
-                            : t('迁出升级失败，原数据已保留'),
-                          'error',
-                        );
-                      } finally {
-                        setBatchUpgrading(false);
-                      }
-                    }}
+                    onClick={() => runUpgrade('move')}
                   >
                     {t('选择新目录并迁出升级')}
                   </AnimatedButton>
                 </div>
               </div>
+              {upgradeError && <div className="ui-alert ui-alert--danger break-words" role="alert">{upgradeError}</div>}
               {batchUpgradeSummary && batchUpgradeSummary.failedDetails.length > 0 && (
-                <div className="rounded border border-canvas-border bg-canvas-bg/50 px-2.5 py-2 text-[11px] leading-relaxed text-canvas-text-secondary space-y-1">
+                <div className="rounded border border-canvas-border bg-canvas-bg/50 p-2 text-[11px] leading-relaxed text-canvas-text-secondary space-y-1">
                   {batchUpgradeSummary.hasRestrictedFailure && (
-                    <div className="text-amber-400">
-                      {t('检测到原目录位于受限路径，请点击「选择新目录并迁出升级」复制到普通文件夹（原目录将完整保留）。')}
+                    <div className="ui-alert ui-alert--warning">
+                      {t('目录受限。请点击「选择新目录并迁出升级」，选择可写的普通文件夹，原目录会保留。')}
                     </div>
                   )}
-                  <ul className="space-y-0.5 text-canvas-text-muted">
-                    {batchUpgradeSummary.failedDetails.slice(0, 5).map((item) => (
-                      <li key={item.projectId} className="break-words">
-                        · {item.name}：{item.reason}
+                  {upgradeBatch?.target && (
+                    <div>{t('全部升级成功后，保存根目录才会切换到「{name}」。', { name: upgradeBatch.target.displayName })}</div>
+                  )}
+                  <ul className="max-h-60 overflow-y-auto divide-y divide-canvas-border">
+                    {batchUpgradeSummary.failedDetails.map((item) => (
+                      <li key={item.projectId} className="flex items-center gap-2 py-1">
+                        <div className="min-w-0 flex-1 break-words">
+                          <div className="font-medium text-canvas-text">{item.name}</div>
+                          <div>{item.reason}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="ui-btn ui-btn--sm shrink-0"
+                          aria-label={t('重试升级「{name}」', { name: item.name })}
+                          disabled={batchUpgrading}
+                          onClick={() => runUpgrade({ retry: item.projectId })}
+                        >
+                          {t('重试')}
+                        </button>
                       </li>
                     ))}
                   </ul>

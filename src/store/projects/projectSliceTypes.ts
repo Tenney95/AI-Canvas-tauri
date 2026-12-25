@@ -123,8 +123,8 @@ export interface ProjectSlice {
   }) => Promise<string | undefined>;
   /** 为已登记（含脱机）项目重新绑定新目录路径。 */
   relocateFolderProject: (projectId: string, candidate: CandidateInput) => Promise<boolean>;
-  /** 从 .aicanvas/backups/ 滚动快照恢复受损的工程库。 */
-  recoverFolderProjectBackup: (projectId: string, backupName?: string) => Promise<boolean>;
+  /** 打开/导入时绑定已检查的目录，项目库入口沿用已登记目录。 */
+  recoverFolderProjectBackup: (projectId: string, backupName?: string, candidate?: CandidateInput) => Promise<boolean>;
   /** 在当前项目所属剧集下批量新增分集（不切画布）；当前项目还不是剧集时先转成剧集。 */
   addEpisodes: (entries: Array<{ name?: string; outline?: string }>) => Promise<string[]>;
   /** 新增一集并切过去。 */
@@ -166,7 +166,7 @@ export interface ProjectSlice {
   beginNativeMediaSubmissionPreparation: (expected: import('../../types/project').CanvasContext) => Promise<NativeMediaSubmissionPreparation>;
   /** 复制项目（含分集、对话与素材），复制完不切画布。 */
   duplicateProject: (id: string) => Promise<string | undefined>;
-  deleteProject: (id: string, options?: { recycleMedia?: boolean; includeRecoveryPoints?: boolean }) => Promise<void>;
+  deleteProject: (id: string, options?: { unregisterOnly?: boolean; recycleMedia?: boolean; includeRecoveryPoints?: boolean }) => Promise<void>;
   /** 成功返回实际打开的项目 ID；captureSnapshot 仅项目库使用，signal 只在本次加载内存中保留。 */
   switchProject: (id: string, options?: { captureSnapshot?: boolean; signal?: AbortSignal }) => Promise<string | undefined>;
   /** 保存当前画布后返回启动页；保存失败不卸载当前画布。 */

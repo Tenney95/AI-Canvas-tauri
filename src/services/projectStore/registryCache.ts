@@ -38,6 +38,8 @@ if (import.meta.hot) import.meta.hot.data.folderRegistryState = state;
 
 let pendingRefresh: Promise<RegisteredProjectSummary[]> | null = null;
 let locationVersion = 0;
+// 中断的升级只保留续接位置，不允许业务查询从空库读取原项目。
+const materializing = new Map<string, RegistryEntry>();
 const relocating = new Set<string>();
 const publishing = new Map<string, number>();
 
@@ -73,8 +75,6 @@ export function captureFolderOwnerIndexes(projectId: string): () => void {
 }
 
 export function replaceFolderLocation(entry: RegistryEntry): void {
-  locationVersion++;
-  pendingRefresh = null;
   forgetFolderRegistryEntry(entry.projectId);
   rememberFolderRegistryEntry(entry);
 }
@@ -93,14 +93,17 @@ export async function refreshFolderRegistryCache(): Promise<RegisteredProjectSum
     .then((list) => {
       if (version !== locationVersion) return getRegisteredFolderEntries();
       state.entries.clear();
+      materializing.clear();
       for (const item of list) {
-        if (item.storageFormat === 'folder-v1') {
+        if (item.materializing) {
+          materializing.set(item.projectId, item);
+        } else if (item.storageFormat === 'folder-v1') {
           state.entries.set(item.projectId, item);
           state.memberToProjectId.set(item.projectId, item.projectId);
         }
       }
       state.loaded = true;
-      return list;
+      return list.filter(item => !item.materializing);
     })
     .finally(() => {
       if (version === locationVersion) pendingRefresh = null;
@@ -113,8 +116,20 @@ export async function ensureFolderRegistryLoaded(): Promise<void> {
   await refreshFolderRegistryCache();
 }
 
+export function getMaterializingFolderEntry(projectId: string): RegistryEntry | undefined {
+  return materializing.get(projectId);
+}
+
 export function rememberFolderRegistryEntry(entry: RegistryEntry, hasCachedCover = false): void {
   if (entry.storageFormat !== 'folder-v1') return;
+  if (entry.materializing) {
+    forgetFolderRegistryEntry(entry.projectId);
+    materializing.set(entry.projectId, entry);
+    return;
+  }
+  locationVersion++;
+  pendingRefresh = null;
+  materializing.delete(entry.projectId);
   const previous = state.entries.get(entry.projectId);
   state.entries.set(entry.projectId, {
     ...entry,
@@ -125,6 +140,9 @@ export function rememberFolderRegistryEntry(entry: RegistryEntry, hasCachedCover
 }
 
 export function forgetFolderRegistryEntry(projectId: string): void {
+  locationVersion++;
+  pendingRefresh = null;
+  materializing.delete(projectId);
   state.entries.delete(projectId);
   state.probeStatuses.delete(projectId);
   for (const [member, owner] of state.memberToProjectId) {

@@ -6,6 +6,7 @@ import type { ProjectSettings } from '../../../types';
 import type { CreationProfileSelection } from '../../../types/creationProfile';
 import type { AgentTeamProfile } from '../../../types/agentTeam';
 import type { ProjectModelTransferExchange } from '../../../types/projectModelTransfer';
+import type { NativeProjectImportJournal } from './transferRepository';
 import { configValuesEqual } from '../../configPatch';
 import { readNativeProjectExchange } from '../projectModelTransferRepository';
 import { validateProjectModelTransferAggregate } from '../projectModelBusinessRepository';
@@ -69,6 +70,7 @@ const MEDIA_TASK_INDEXES = {
 const EXCHANGE_INDEXES = { ...MEDIA_TASK_INDEXES, [NATIVE_ASSET_BY_PROJECT]: ['kind', 'record.projectId'] };
 export const TRANSFER_BY_PROJECT_PHASE = 'transferByProjectKindPhase';
 export const TRANSFER_BY_MODE_PHASE = 'transferByKindModePhase';
+export const NATIVE_PENDING_IMPORT_PHASES = ['prepared', 'media_publishing', 'media_ready', 'db_committed'] as const;
 const TRANSFER_INDEXES = {
   [TRANSFER_BY_PROJECT_PHASE]: ['projectId', 'kind', 'phase'],
   [TRANSFER_BY_MODE_PHASE]: ['kind', 'mode', 'phase'],
@@ -638,8 +640,91 @@ export async function createNativeProject(input: NativeProjectCreateInput, optio
 export interface NativeProjectIdentities { project: ProjectRecord; episodeIds: string[]; canvasIds: string[]; episodes: EpisodeRecord[] }
 interface NativeIdentityCatalog { entries: NativeProjectIdentities[]; unavailableIds: Set<string> }
 
-/** 只读取项目根、分集摘要及画布键，打开时重新核验具体实体关系。 */
-async function scanNativeProjectIdentities(options: NativeProjectOptions, isolateInvalidProjects: boolean): Promise<NativeIdentityCatalog> {
+/** 逐条投影摘要，避免同时持有多个待续接操作的完整画布和归档。 */
+export function collectTransferSummaries<Row, Summary>(index: IDBIndex, key: IDBValidKey,
+  summarize: (row: Row) => Summary | undefined): Promise<Summary[]> {
+  return new Promise((resolve, reject) => {
+    const rows: Summary[] = [];
+    const reading = index.openCursor(key);
+    reading.onerror = () => reject(reading.error ?? new Error('读取项目操作失败'));
+    reading.onsuccess = () => {
+      const cursor = reading.result;
+      if (!cursor) { resolve(rows); return; }
+      try {
+        const summary = summarize(cursor.value as Row);
+        if (summary !== undefined) rows.push(summary);
+        cursor.continue();
+      } catch (error) { reject(error); }
+    };
+  });
+}
+
+/** 只读新建导入的待处理阶段，不扫描已完成的归档。 */
+export async function summarizeNativePendingNewImports<T>(tx: IDBTransaction,
+  summarize: (row: NativeProjectImportJournal, phase: typeof NATIVE_PENDING_IMPORT_PHASES[number]) => T | undefined): Promise<T[]> {
+  const index = tx.objectStore(TRANSFER).index(TRANSFER_BY_MODE_PHASE);
+  const results: T[][] = [];
+  for (const phase of NATIVE_PENDING_IMPORT_PHASES) {
+    results.push(await collectTransferSummaries(index, ['project-model-import', 'import-new', phase],
+      (row: NativeProjectImportJournal) => summarize(row, phase)));
+  }
+  return results.flat();
+}
+
+/** 预建的目录和 db_committed 的旧库记录都不是可打开的成品。续办仍按原操作读取。 */
+async function pendingNewImportProjectIds(tx: IDBTransaction, unavailableIds?: Set<string>): Promise<Set<string>> {
+  const owners = await summarizeNativePendingNewImports<string>(tx, (row) => {
+    const owner = row.projectId;
+    if (!isNativeProjectId(owner) || row.targetProjectId !== owner || row.next?.project?.id !== owner) return;
+    if (unavailableIds) {
+      unavailableIds.add(owner);
+      if (Array.isArray(row.next.episodes)) for (const episode of row.next.episodes) {
+        if (episode?.projectId === owner && isNativeEpisodeId(episode.id)) unavailableIds.add(episode.id);
+      }
+      if (Array.isArray(row.next.canvases)) for (const canvas of row.next.canvases) {
+        if (canvas?.projectId === owner && isNativeCanvasId(canvas.id)) unavailableIds.add(canvas.id);
+      }
+    }
+    return owner;
+  });
+  return new Set(owners);
+}
+
+/** 供直接打开文件夹前拦截尚未收尾的导入，含旧版本已登记的空工程。 */
+export async function readPendingNewImportProjectIds(options: NativeProjectOptions = {}): Promise<Set<string>> {
+  const database = await openNativeProjectDatabase(false, options);
+  if (!database) return new Set();
+  try {
+    return await transact(database, 'readonly', options, (tx) => pendingNewImportProjectIds(tx), [TRANSFER]);
+  } finally { database.close(); }
+}
+
+const hiddenLegacyPrefix = 'hidden-folder-fallback:';
+
+/** 仅隐藏原位升级前的兜底记录。登记仍存在或手动重新打开时，以目录项目为准。 */
+export async function hideLegacyFolderFallback(projectId: string, options: NativeProjectOptions = {}): Promise<void> {
+  if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
+  const database = await openNativeProjectDatabase(false, options);
+  if (!database) return;
+  try {
+    await transact(database, 'readwrite', options, async (tx) => {
+      if (await request(tx.objectStore(ROOTS).getKey(projectId)) === undefined) return;
+      await request(tx.objectStore(EXCHANGE).put({ projectId: hiddenLegacyPrefix + projectId }));
+    }, [ROOTS, EXCHANGE], true);
+  } finally { database.close(); }
+}
+
+async function hiddenLegacyFolderIds(tx: IDBTransaction): Promise<Set<string>> {
+  const keys = await request(tx.objectStore(EXCHANGE).getAllKeys(IDBKeyRange.bound(hiddenLegacyPrefix, hiddenLegacyPrefix + '\uffff')));
+  return new Set(keys.map((key) => String(key).slice(hiddenLegacyPrefix.length)).filter(isNativeProjectId));
+}
+
+/** 同一事务读取项目根、分集摘要、画布键和未完成导入的占用身份。 */
+async function scanNativeProjectIdentities(
+  options: NativeProjectOptions,
+  isolateInvalidProjects: boolean,
+  invalidUpgrades?: Map<string, string>,
+): Promise<NativeIdentityCatalog> {
   const unavailableIds = new Set<string>();
   const folderEntries: NativeProjectIdentities[] = shouldUseFolderStore(options)
     ? await listFolderProjectIdentities()
@@ -662,16 +747,18 @@ async function scanNativeProjectIdentities(options: NativeProjectOptions, isolat
         };
         cursor.onerror = () => reject(cursor.error ?? new Error('indexeddb-index-failed'));
       });
-      const [projects, episodes, canvases, canvasCount] = await Promise.all([
+      const [projects, episodes, canvases, canvasCount, pendingImports, hidden] = await Promise.all([
         request(tx.objectStore(ROOTS).getAll(undefined, 200_001)) as Promise<ProjectRecord[]>,
         request(tx.objectStore(EPISODES).getAll(undefined, memberLimit + 1)) as Promise<EpisodeRecord[]>,
         memberships, request(canvasStore.count()),
+        pendingNewImportProjectIds(tx, unavailableIds),
+        hiddenLegacyFolderIds(tx),
       ]);
       if (projects.length > 200_000 || episodes.length > memberLimit || canvasCount > memberLimit) return fail('catalog-limit');
       const entries = new Map<string, NativeProjectIdentities>();
       const invalidOwners = new Set<string>();
       const invalidate = (code: string, owner: unknown, id?: unknown) => {
-        if (!isolateInvalidProjects) fail(code);
+        if (!isolateInvalidProjects || (invalidUpgrades && !isNativeProjectId(owner))) fail(code);
         if (typeof owner === 'string') { invalidOwners.add(owner); unavailableIds.add(owner); }
         if (typeof id === 'string') unavailableIds.add(id);
       };
@@ -744,19 +831,44 @@ async function scanNativeProjectIdentities(options: NativeProjectOptions, isolat
       // 损坏记录的实际主键可能占用别类对象的身份，关联作品也必须停用。
       for (const [id, value] of entries) {
         const ids = [id, ...value.episodeIds, ...value.canvasIds];
+        // 移除登记后保留旧库占用的身份，防止通过旧画布 ID 重新激活兜底副本。
+        if (hidden.has(id) && !folderIds.has(id)) unavailableIds.add(id);
         if (!ids.some((key) => unavailableIds.has(key))) continue;
         ids.forEach((key) => unavailableIds.add(key));
         entries.delete(id);
       }
-      return { entries: [...entries.values()], unavailableIds };
-    }, [ROOTS, EPISODES, CANVASES]);
-    if (!folderEntries.length) return idbCatalog;
+      if (invalidUpgrades) {
+        // 升级按作品隔离损坏记录。待续导入与用户已移除的兜底副本不在升级范围内。
+        const names = new Map(projects.map(project => [project.id, project.name]));
+        for (const id of unavailableIds) {
+          if (!isNativeProjectId(id) || hidden.has(id) || pendingImports.has(id) || folderIds.has(id)) continue;
+          const name = names.get(id);
+          invalidUpgrades.set(id, typeof name === 'string' && name.trim() ? name : id);
+        }
+      }
+      return { entries: [...entries.values()], pendingImports };
+    }, [ROOTS, EPISODES, CANVASES, TRANSFER, EXCHANGE]);
+    const visibleFolders = folderEntries.filter((entry) => {
+      if (!idbCatalog.pendingImports.has(entry.project.id)) return true;
+      for (const id of [...entry.episodeIds, ...entry.canvasIds]) unavailableIds.add(id);
+      return false;
+    });
     // 已升级为 FolderV1 的项目以目录工程库为权威，合并时去重并覆盖原 IDB 兜底记录。
     return {
-      entries: [...folderEntries, ...idbCatalog.entries.filter((entry) => !folderIds.has(entry.project.id))],
-      unavailableIds: idbCatalog.unavailableIds,
+      entries: [...visibleFolders, ...idbCatalog.entries.filter((entry) => !folderIds.has(entry.project.id))],
+      unavailableIds,
     };
   } finally { database.close(); }
+}
+
+/** 盘点待升级项目时保留损坏项用于逐项报告，不能把不完整目录视为全部完成。 */
+export async function listNativeProjectUpgradeCandidates() {
+  const invalid = new Map<string, string>();
+  const { entries } = await scanNativeProjectIdentities({}, true, invalid);
+  return [
+    ...entries.map(({ project }) => ({ id: project.id, name: project.name, invalid: false })),
+    ...Array.from(invalid, ([id, name]) => ({ id, name, invalid: true })),
+  ];
 }
 
 /** 全量核对与清理需要完整目录；任一成员损坏时停止。 */
@@ -1100,11 +1212,14 @@ export async function listNativeProjects(options: NativeProjectOptions = {}): Pr
   if (!database) return folderProjects;
   try {
     const idbProjects = await transact(database, 'readonly', options, async (tx) => {
-      const projects = await request(tx.objectStore(ROOTS).getAll()) as ProjectRecord[];
+      const [projects, hidden] = await Promise.all([
+        request(tx.objectStore(ROOTS).getAll()) as Promise<ProjectRecord[]>,
+        hiddenLegacyFolderIds(tx),
+      ]);
       if (projects.length > 200_000 || projects.some((project) => !project || !isNativeProjectId(project.id)
         || !['standalone', 'series'].includes(project.kind)
         || project.lastOpenedCanvasId !== undefined && !isNativeCanvasId(project.lastOpenedCanvasId))) return fail('invalid-project-list');
-      return projects;
+      return projects.filter((project) => !hidden.has(project.id));
     });
     return folderProjects.length
       ? [...folderProjects, ...idbProjects.filter((project) => !folderIds.has(project.id))]

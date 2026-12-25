@@ -127,6 +127,8 @@ pub struct CandidateInput {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateProjectInput {
+    #[serde(default)]
+    pub materializing: bool,
     pub name: String,
     #[serde(default = "default_standalone_kind")]
     pub kind: String,
@@ -164,6 +166,8 @@ pub enum RegisterOpenMode {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RegisterOpenInput {
+    #[serde(default)]
+    pub resume_materialization: bool,
     #[serde(default)]
     pub candidate: Option<CandidateInput>,
     #[serde(default)]
@@ -710,8 +714,9 @@ pub async fn project_store_create<R: Runtime>(
             let _ = FileExt::unlock(&lock_file);
             drop(lock_file);
 
-            let manifest =
+            let mut manifest =
                 ProjectManifest::new(project_id.clone(), clean_name.clone(), &clean_kind, now, false)?;
+            manifest.materializing = input.materializing;
             write_manifest_atomic(&canonical, &manifest)?;
             Ok(manifest)
         })();
@@ -728,6 +733,7 @@ pub async fn project_store_create<R: Runtime>(
         let entry = upsert_registry_entry(
             &app_clone,
             RegistryEntry {
+                materializing: manifest.materializing,
                 project_id: manifest.project_id.clone(),
                 root_path: canonical.to_string_lossy().into_owned(),
                 origin,
@@ -789,7 +795,8 @@ pub async fn project_store_register_open<R: Runtime>(
     let requested_project_id = input.project_id;
 
     let pre_authorized_candidate: Option<PathBuf> = match mode {
-        RegisterOpenMode::OpenRegistered | RegisterOpenMode::UpgradeLegacyNative => None,
+        RegisterOpenMode::OpenRegistered | RegisterOpenMode::UpgradeLegacyNative
+            if input.candidate.is_none() => None,
         _ => {
             let candidate = input
                 .candidate
@@ -819,7 +826,14 @@ pub async fn project_store_register_open<R: Runtime>(
                     .ok_or_else(|| ProjectStoreError::invalid_input("打开已登记项目需要有效的项目 ID"))?;
                 let existing = get_registered_entry(&app_clone, pid)?
                     .ok_or_else(|| ProjectStoreError::not_found("未找到该项目的登记记录"))?;
-                PathBuf::from(existing.root_path)
+                let registered = PathBuf::from(existing.root_path);
+                if let Some(candidate) = &pre_authorized_candidate {
+                    let parent = validate_project_directory(&app_clone, candidate)?;
+                    if !input.resume_materialization || registered.parent().is_none_or(|p| !same_canonical_path(p, &parent)) {
+                        return Err(ProjectStoreError::version_conflict("上次升级尚未完成，请先在原目标目录继续升级"));
+                    }
+                }
+                registered
             }
             RegisterOpenMode::UpgradeLegacyNative => {
                 let pid = requested_project_id
@@ -831,7 +845,16 @@ pub async fn project_store_register_open<R: Runtime>(
                     pid.to_string(),
                 )
                 .map_err(ProjectStoreError::directory_unavailable)?;
-                PathBuf::from(legacy_root)
+                let bound = PathBuf::from(legacy_root);
+                if let Some(candidate) = &pre_authorized_candidate {
+                    let selected = validate_project_directory(&app_clone, &resolve_candidate_directory(candidate)?)?;
+                    if !same_canonical_path(&bound, &selected) {
+                        return Err(ProjectStoreError::version_conflict(
+                            "所选旧目录与本机原项目绑定的位置不同，请选择原项目目录",
+                        ));
+                    }
+                }
+                bound
             }
             _ => pre_authorized_candidate
                 .ok_or_else(|| ProjectStoreError::invalid_path("无法解析目标项目路径"))?,
@@ -850,6 +873,9 @@ pub async fn project_store_register_open<R: Runtime>(
                 let manifest = read_manifest(&canonical)?.ok_or_else(|| {
                     ProjectStoreError::directory_unavailable("项目目录缺少 project.aicproj，请检查磁盘或重新定位")
                 })?;
+                if !input.resume_materialization {
+                    manifest.ensure_published()?;
+                }
                 if manifest.project_id != pid {
                     return Err(ProjectStoreError::version_conflict(
                         "项目目录中的 project.aicproj 与已登记身份不一致",
@@ -858,6 +884,7 @@ pub async fn project_store_register_open<R: Runtime>(
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
+                        materializing: manifest.materializing,
                         project_id: pid,
                         root_path: canonical.to_string_lossy().into_owned(),
                         origin: existing.origin,
@@ -883,6 +910,7 @@ pub async fn project_store_register_open<R: Runtime>(
                     let entry = upsert_registry_entry(
                         &app_clone,
                         RegistryEntry {
+                            materializing: existing_manifest.materializing,
                             project_id,
                             root_path: canonical.to_string_lossy().into_owned(),
                             origin: ProjectOrigin::Managed,
@@ -904,7 +932,9 @@ pub async fn project_store_register_open<R: Runtime>(
                 };
                 let logical_data_folder = format!("project-{project_id}");
 
+                registry::ensure_initializable_root(&canonical, Some(&project_id))?;
                 let lock_file = acquire_project_lock(&canonical)?;
+                registry::ensure_initializable_root(&canonical, Some(&project_id))?;
                 let (mut conn, policy) = open_connection(&canonical, true)?;
                 initialize_new_database(
                     &mut conn,
@@ -920,20 +950,21 @@ pub async fn project_store_register_open<R: Runtime>(
                 mark_migrated_from_idb(&conn, now)?;
                 checkpoint_and_switch_delete(&conn, policy);
                 drop(conn);
-                let _ = FileExt::unlock(&lock_file);
-                drop(lock_file);
 
-                let manifest = ProjectManifest::new(
+                let mut manifest = ProjectManifest::new(
                     project_id.clone(),
                     clean_name,
                     clean_kind,
                     now,
                     false,
                 )?;
+                manifest.materializing = true;
                 write_manifest_atomic(&canonical, &manifest)?;
+                drop(lock_file);
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
+                        materializing: true,
                         project_id,
                         root_path: canonical.to_string_lossy().into_owned(),
                         origin: ProjectOrigin::Managed,
@@ -1025,13 +1056,14 @@ pub async fn project_store_register_open<R: Runtime>(
                     let _ = FileExt::unlock(&lock_file);
                     drop(lock_file);
 
-                    let manifest = ProjectManifest::new(
+                    let mut manifest = ProjectManifest::new(
                         project_id.clone(),
                         clean_name.clone(),
                         clean_kind,
                         now,
                         false,
                     )?;
+                    manifest.materializing = true;
                     write_manifest_atomic(&project_root, &manifest)?;
                     Ok(manifest)
                 })();
@@ -1047,6 +1079,7 @@ pub async fn project_store_register_open<R: Runtime>(
                 let entry = match upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
+                        materializing: true,
                         project_id,
                         root_path: project_root.to_string_lossy().into_owned(),
                         origin: ProjectOrigin::Managed,
@@ -1066,11 +1099,7 @@ pub async fn project_store_register_open<R: Runtime>(
                 Ok((project_root, entry, None))
             }
             RegisterOpenMode::InitPlainFolder => {
-                if read_manifest(&canonical)?.is_some() {
-                    return Err(ProjectStoreError::already_exists(
-                        "该文件夹已是 AI Canvas 项目目录，请直接打开",
-                    ));
-                }
+                registry::ensure_initializable_root(&canonical, None)?;
                 let fallback_name = canonical
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -1082,6 +1111,7 @@ pub async fn project_store_register_open<R: Runtime>(
                 let logical_data_folder = format!("project-{project_id}");
 
                 let lock_file = acquire_project_lock(&canonical)?;
+                registry::ensure_initializable_root(&canonical, None)?;
                 let (mut conn, policy) = open_connection(&canonical, true)?;
                 initialize_new_database(
                     &mut conn,
@@ -1096,15 +1126,15 @@ pub async fn project_store_register_open<R: Runtime>(
                 )?;
                 checkpoint_and_switch_delete(&conn, policy);
                 drop(conn);
-                let _ = FileExt::unlock(&lock_file);
-                drop(lock_file);
 
                 let manifest =
                     ProjectManifest::new(project_id.clone(), clean_name.clone(), "standalone", now, false)?;
                 write_manifest_atomic(&canonical, &manifest)?;
+                drop(lock_file);
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
+                        materializing: false,
                         project_id,
                         root_path: canonical.to_string_lossy().into_owned(),
                         origin: ProjectOrigin::External,
@@ -1121,14 +1151,18 @@ pub async fn project_store_register_open<R: Runtime>(
                 let old_manifest = read_manifest(&canonical)?.ok_or_else(|| {
                     ProjectStoreError::not_found("所选目录缺少 project.aicproj，无法作为副本打开")
                 })?;
+                old_manifest.ensure_published()?;
                 let lock_file = acquire_project_lock(&canonical)?;
+                registry::ensure_clone_location(
+                    &canonical, get_registered_entry(&app_clone, &old_manifest.project_id)?.as_ref(),
+                )?;
+                if read_manifest(&canonical)?.as_ref() != Some(&old_manifest) {
+                    return Err(ProjectStoreError::version_conflict("副本清单已变化，请重新选择"));
+                }
                 let (mut conn, policy) = open_connection(&canonical, false)?;
                 let rekeyed = rekey_cloned_project(&mut conn, &old_manifest.project_id, now)?;
                 checkpoint_and_switch_delete(&conn, policy);
                 drop(conn);
-                let _ = FileExt::unlock(&lock_file);
-                drop(lock_file);
-
                 let new_manifest = ProjectManifest::new(
                     rekeyed.project_id.clone(),
                     rekeyed.name.clone(),
@@ -1137,9 +1171,11 @@ pub async fn project_store_register_open<R: Runtime>(
                     old_manifest.cover.is_some(),
                 )?;
                 write_manifest_atomic(&canonical, &new_manifest)?;
+                drop(lock_file);
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
+                        materializing: false,
                         project_id: new_manifest.project_id,
                         root_path: canonical.to_string_lossy().into_owned(),
                         origin: ProjectOrigin::External,
@@ -1157,6 +1193,7 @@ pub async fn project_store_register_open<R: Runtime>(
                 let manifest = read_manifest(&canonical)?.ok_or_else(|| {
                     ProjectStoreError::not_found("所选目录缺少 project.aicproj，不是有效的项目文件夹")
                 })?;
+                manifest.ensure_published()?;
                 let existing = get_registered_entry(&app_clone, &manifest.project_id)?;
                 if let Some(prev) = &existing {
                     let prev_path = PathBuf::from(&prev.root_path);
@@ -1173,6 +1210,7 @@ pub async fn project_store_register_open<R: Runtime>(
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
+                        materializing: false,
                         project_id: manifest.project_id,
                         root_path: canonical.to_string_lossy().into_owned(),
                         origin,
@@ -1372,13 +1410,17 @@ pub async fn project_store_commit<R: Runtime>(
                 registered_folder(&app, &envelope.project_id)
             });
         }
+        let finishing = envelope.batch.update_manifest.as_ref().is_some_and(|hint| hint.finish_materialization);
         let (receipt, updated_manifest) = sessions.commit(
             &envelope.project_id,
             envelope.batch,
             envelope.allow_reconnect,
         )?;
         if let Some(manifest) = updated_manifest {
-            let _ = sync_registry_manifest_cache(&app, &manifest);
+            let sync = sync_registry_manifest_cache(&app, &manifest);
+            if finishing {
+                sync?;
+            }
         }
         Ok(receipt)
     })
@@ -1393,25 +1435,37 @@ pub async fn project_store_recover_backup<R: Runtime>(
     state: State<'_, ProjectStoreState>,
     project_id: String,
     backup_name: Option<String>,
+    candidate: Option<CandidateInput>,
 ) -> StoreResult<BackupEntry> {
     ensure_main_caller(&webview)?;
     if !valid_prefixed_uuid(&project_id, "p2") {
         return Err(ProjectStoreError::invalid_input("项目 ID 格式无效"));
     }
-    let sessions = state.sessions.clone();
+    let selected = candidate.as_ref()
+        .map(|input| resolve_authorized_candidate(&app, &state, input))
+        .transpose()?;
     tokio::task::spawn_blocking(move || {
-        sessions.close_project(Some(&project_id))?;
-        let entry = get_registered_entry(&app, &project_id)?
-            .ok_or_else(|| ProjectStoreError::not_found("未找到该项目的登记记录"))?;
-        let canonical = validate_project_directory(&app, Path::new(&entry.root_path))?;
-        let restored = backup::restore_from_backup(
+        // 打开弹窗绑定实际选中的目录。仅项目库入口允许按登记路径恢复。
+        let canonical = match &selected {
+            Some(path) => validate_project_directory(&app, &resolve_candidate_directory(path)?)?,
+            None => registered_folder(&app, &project_id)?,
+        };
+        let verify_location = || {
+            let entry = get_registered_entry(&app, &project_id)?;
+            if selected.is_none() && entry.is_none() {
+                return Err(ProjectStoreError::not_found("未找到该项目的登记记录"));
+            }
+            registry::ensure_recovery_location(&canonical, entry.as_ref())
+        };
+        verify_location()?;
+        // 不关闭活动会话。持有项目锁时禁止恢复，成功后由原入口按正常导航流程打开。
+        backup::restore_from_backup(
             &canonical,
             backup_name.as_deref(),
             &project_id,
             now_millis(),
-        )?;
-        sessions.open_registered_project(&project_id, &canonical, || registered_folder(&app, &project_id))?;
-        Ok(restored)
+            verify_location,
+        )
     })
     .await
     .map_err(|_| ProjectStoreError::internal("从健康备份恢复工程库任务异常"))?
@@ -1474,12 +1528,7 @@ pub async fn project_store_write_cover<R: Runtime>(
         )?;
         // 若首次写入主封面，顺带补齐 project.aicproj 中的 cover 声明。
         if meta.canvas_id.is_none() {
-            if let Ok(Some(mut current)) = read_manifest(&root) {
-                if current.cover.is_none() {
-                    current.cover = Some(".aicanvas/cover.webp".to_string());
-                    let _ = write_manifest_atomic(&root, &current);
-                }
-            }
+            let _ = manifest::declare_primary_cover(&root, &meta.project_id);
         }
         Ok(())
     })

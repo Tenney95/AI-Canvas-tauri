@@ -30,6 +30,7 @@ export {
   readNativeCanvasPreviews,
   saveNativeCanvasPreview,
   createNativeProject,
+  hideLegacyFolderFallback,
   type NativeProjectIdentities,
   listNativeProjectIdentities,
   readNativeProjectIdentityCatalog,

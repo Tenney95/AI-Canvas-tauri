@@ -11,11 +11,12 @@ import { deleteProjectAuxiliaryDomainData, getLastActiveProjectId } from '../../
 import { isWebviewRecovery } from '../../services/webviewRecoveryService';
 import {
   createNativeProject, readNativeProjectCapture, deleteNativeEpisode, deleteNativeProject,
-  retireLegacyNativeIdbCopyIfPresent,
+  hideLegacyFolderFallback, retireLegacyNativeIdbCopyIfPresent,
 } from '../../services/indexedDb/nativeProjectRepository';
 import {
   beginFolderRelocation,
   captureFolderOwnerIndexes,
+  getConnectedFolderProjectId,
   registerFolderProjectMembers,
   replaceFolderLocation,
   forgetFolderRegistryEntry,
@@ -90,6 +91,27 @@ export function createProjectNavigationActions(
   } = context;
   const loadNativeEntry = (projectId: string) => loadProjectCatalog(projectId)
     .catch((error: unknown) => readNativeEntryAfterCatalogError(projectId, error));
+  // 恢复和移除都要排除同作品的传输、文件发布及分集读写，排队后重新核验草稿和任务。
+  const withFolderChange = async (projectId: string, busy: string, apply: () => Promise<boolean>) => {
+    const release = beginFolderRelocation(projectId);
+    if (!release) {
+      get().showToast(busy, 'info');
+      return false;
+    }
+    try {
+      return await serializeProjectTransfers(projectId, async () => {
+        if (!isNativeProjectReadyForDelivery(get, projectId, { allowDetachedRecovery: true })) {
+          get().showToast(busy, 'info');
+          return false;
+        }
+        const affected = new Set([projectId, ...get().projects
+          .filter((item) => nativeBinding(item)?.projectId === projectId).map((item) => item.id)]);
+        for (const id of affected) projectImportsApplying.add(id);
+        try { return await apply(); }
+        finally { for (const id of affected) projectImportsApplying.delete(id); }
+      });
+    } finally { release(); }
+  };
   return {
     createProject: async (name, options) => {
       const current = get();
@@ -385,14 +407,38 @@ export function createProjectNavigationActions(
       }
     },
 
-    recoverFolderProjectBackup: async (projectId, backupName) => {
+    recoverFolderProjectBackup: async (projectId, backupName, candidate) => {
       if (!isFolderStoreEnabled()) return false;
+      const selected = get().currentProjectId;
+      const sequence = getProjectSwitchSequence();
+      const sameView = () => getProjectSwitchSequence() === sequence && get().currentProjectId === selected;
+      const busy = t('请先保存修改并等待任务结束，再从备份恢复项目');
       try {
-        await projectStoreRecoverBackup(projectId, backupName);
-        await probeFolderProjectRoots([projectId]).catch(() => undefined);
-        await get().refreshProjectCatalog().catch(() => undefined);
-        get().showToast(t('已从本地备份恢复工程库'));
-        return true;
+        return await withFolderChange(projectId, busy, async () => {
+          // 排队期间可能已切换项目。恢复替换整库，不能覆盖仍在编辑的任一分集。
+          if (!sameView()) return false;
+          const state = get();
+          const currentOwner = nativeBinding(state.projects.find((item) => item.id === selected))?.projectId;
+          if (selected === projectId || currentOwner === projectId || getConnectedFolderProjectId() === projectId) {
+            state.showToast(t('请先返回启动页，再从备份恢复当前项目'), 'info');
+            return false;
+          }
+          if (selected && (!currentOwner || !isNativeProjectReadyForDelivery(get, currentOwner)
+            || state.hasUnsavedNativeProjectWriteBlock())) {
+            state.showToast(busy, 'info');
+            return false;
+          }
+          await projectStoreRecoverBackup(projectId, backupName, candidate);
+          clearPersistedFolderCanvasCache(projectId);
+          deleteLocalOverviewSummary(projectId);
+          const registered = getRegisteredFolderEntry(projectId);
+          if (registered) replaceFolderLocation(registered);
+          await probeFolderProjectRoots([projectId]).catch(() => undefined);
+          await get().refreshProjectCatalog().catch(() => undefined);
+          get().showToast(t('已从本地备份恢复工程库'));
+          // 调用方只在原视图仍有效时继续打开恢复后的项目。
+          return sameView();
+        });
       } catch (error) {
         get().showToast(error instanceof Error ? error.message : t('从备份恢复工程库失败'), 'error');
         return false;
@@ -403,6 +449,45 @@ export function createProjectNavigationActions(
       const state = get();
       const target = state.projects.find((project) => project.id === id);
       if (!target) return;
+      if (options?.unregisterOnly) {
+        // 脱机也可撤销本机登记，不读外盘工程库，不清理旧库、任务或项目域记录。
+        const binding = nativeBinding(target);
+        const entry = binding && getRegisteredFolderEntry(binding.projectId);
+        const failed = t('从列表移除项目失败，请重试');
+        const busy = t('请先保存修改并等待任务结束，再从列表移除项目');
+        if (!isFolderStoreEnabled() || !binding || binding.episodeId !== null || !entry) {
+          state.showToast(failed, 'error');
+          return;
+        }
+        const { projectId } = binding;
+        const isActive = () => {
+          const current = get();
+          return nativeBinding(current.projects.find((item) => item.id === current.currentProjectId))?.projectId === projectId;
+        };
+        if (isActive()) {
+          if (!isNativeProjectReadyForDelivery(get, projectId)) {
+            state.showToast(busy, 'info');
+            return;
+          }
+          if (!await state.returnToStartPage()) return;
+        }
+        try {
+          await withFolderChange(projectId, busy, async () => {
+            const unchanged = () => !isActive() && getRegisteredFolderEntry(projectId)?.rootPath === entry.rootPath;
+            if (!unchanged()) throw new Error(failed);
+            // 先提交隐藏标记。注销失败时登记仍优先，重试不会把旧 IDB 当作新工程。
+            await hideLegacyFolderFallback(projectId);
+            if (!unchanged()) throw new Error(failed);
+            await unregisterFolderProject(projectId);
+            set((current) => ({ projects: current.projects.filter((item) => nativeBinding(item)?.projectId !== projectId) }));
+            get().showToast(t('项目已从列表移除，文件和任务记录已保留'));
+            return true;
+          });
+        } catch {
+          get().showToast(failed, 'error');
+        }
+        return;
+      }
       if (id === 'default') {
         // 启动失败时留下的是临时卡片，只从列表移走，项目库仍可重试读取。
         if (state.projectLoadStatus === 'error' && state.currentProjectId === null) {

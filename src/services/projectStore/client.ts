@@ -148,10 +148,12 @@ export function projectStoreCommit(
 export function projectStoreRecoverBackup(
   projectId: string,
   backupName?: string,
+  candidate?: CandidateInput,
 ): Promise<BackupEntry> {
   return invokeStore<BackupEntry>('project_store_recover_backup', {
     projectId,
     ...(backupName ? { backupName } : {}),
+    ...(candidate ? { candidate } : {}),
   });
 }
 

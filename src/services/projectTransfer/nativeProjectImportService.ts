@@ -53,7 +53,7 @@ function sameImportIdentity(row: NativeProjectImportJournal | null | undefined, 
     && Number.isSafeInteger(row.sequence) && row.sequence >= 0;
 }
 
-/** 新作品提交前没有目录条目，从持久操作日志发现，读取结果不包含正文、文件或执行权限。 */
+/** 新建导入以操作日志为准，预建目录不能证明导入已完成。 */
 export async function listPendingNativeProjectImports(signal?: AbortSignal): Promise<PendingNativeProjectImport[]> {
   const database = await openNativeProjectDatabase(false, { signal });
   if (!database) return [];
@@ -151,7 +151,7 @@ async function ensureSelectedImportFolder(operation: NativeProjectImportJournal,
     if (!picked) throw new Error('已取消选择导入存放目录，原操作已保留');
     candidate = { candidateId: picked.candidateId };
   }
-  const opened = await projectStoreCreate({ name: project.name, kind: project.kind, projectId,
+  const opened = await projectStoreCreate({ name: project.name, kind: project.kind, projectId, materializing: true,
     parentCandidate: candidate, ...(canvas ? { canvasId: canvas.id } : {}) });
   checkRegistration(opened.entry);
   if ((opened.initialCanvasId ?? undefined) !== canvas?.id) throw new Error('自选导入目录的初始画布身份不符，请保留原操作');

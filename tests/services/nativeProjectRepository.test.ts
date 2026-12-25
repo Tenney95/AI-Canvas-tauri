@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { save } from '@tauri-apps/plugin-dialog';
 import { exists } from '@tauri-apps/plugin-fs';
 import { createNativeProject, readNativeProject, listNativeProjectIdentities, readNativeProjectIdentityCatalog,
+  hideLegacyFolderFallback, listNativeProjects,
   convertNativeProjectToSeries, createNativeEpisode, appendNativeEpisodesInOrder, saveNativeEpisodeContent,
   reorderNativeEpisodes, deleteNativeEpisode, readNativeProjectCapture, readNativeProjectSelection, readNativeProjectContent,
   readNativeEpisodeContent, saveNativeProjectContent, saveNativeProjectView, deleteNativeProject, transitionNativeProjectRecycle,
@@ -19,6 +20,8 @@ import { prepareNativeProjectExport, advanceNativeProjectExport, readNativeProje
 import { prepareProjectModelArchiveCapture, materializeProjectModelArchiveBusiness } from '../../src/services/projectTransfer/projectModelArchiveService';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
 import { listNativeVideoEditorProjectsForProject } from '../../src/services/indexedDb/nativeVideoEditorRepository';
+import { readPendingNewImportProjectIds } from '../../src/services/indexedDb/nativeProject/projectRepository';
+import * as folderProjects from '../../src/services/projectStore/folderProjectRepository';
 import { readNativeProjectExchange, verifiedExchange } from '../../src/services/indexedDb/projectModelTransferRepository';
 import { readNativeProjectView } from '../../src/services/nativeProjectNavigation';
 import { exportNativeProjectArchive, reconcileNativeProjectArchiveExport } from '../../src/services/projectTransfer/nativeProjectArchiveService';
@@ -377,12 +380,27 @@ describe('独立新项目仓储', () => {
       editorRecords: [editor], sourceRef: 'native-import-11111111-1111-4111-8111-111111111111', sourceFiles: [] }, { factory });
     expect(await readNativeProject(target, { factory })).toBeNull();
     expect(await listNativeVideoEditorProjectsForProject(target, { factory })).toEqual([]);
+    expect(await readPendingNewImportProjectIds({ factory })).toEqual(new Set([target]));
+    // 旧版在创建目录时就登记了空工程。即使目录扫描发现它，也只能从原操作续办。
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke: vi.fn() } });
+    vi.stubGlobal('indexedDB', factory);
+    const folders = vi.spyOn(folderProjects, 'listFolderProjectIdentities').mockResolvedValue([{
+      project: material.aggregate.project, episodes: [], episodeIds: [], canvasIds: [canvasId],
+    }]);
+    const catalog = await readNativeProjectIdentityCatalog();
+    expect(folders).toHaveBeenCalledOnce();
+    expect(catalog.entries.map(entry => entry.project.id)).toEqual([original.project.id]);
+    expect(catalog.unavailableIds).toEqual(new Set([target, canvasId]));
+    vi.stubGlobal('window', undefined);
     journal = await advanceNativeProjectImport(journal.operationId, journal.sequence, 'media_publishing', undefined, { factory });
     journal = await advanceNativeProjectImport(journal.operationId, journal.sequence, 'media_ready', 'media_v1_import-1', { factory });
     journal = await commitNativeProjectImport(journal.operationId, journal.sequence, { factory });
+    expect((await listNativeProjectIdentities({ factory })).map(entry => entry.project.id)).toEqual([original.project.id]);
     expect((await readNativeProjectCapture(target, { factory }))?.aggregate.canvas?.id).toBe(id('c2', '5'));
     expect(await listNativeVideoEditorProjectsForProject(target, { factory })).toEqual([editor]);
     await advanceNativeProjectImport(journal.operationId, journal.sequence, 'finalized', undefined, { factory });
+    expect(await readPendingNewImportProjectIds({ factory })).toEqual(new Set());
+    expect((await listNativeProjectIdentities({ factory })).map(entry => entry.project.id)).toContain(target);
     await deleteNativeProject({ projectId: target, expectedProjectEpoch: material.aggregate.project.epoch, expectedChangeRevision: 0 }, { factory });
     expect(await readNativeProject(target, { factory })).toBeNull();
   });
@@ -778,6 +796,29 @@ describe('独立新项目仓储', () => {
     await expect(createNativeProject({ name: '重复画布', projectId: id('p2', '3'), canvasId: first.canvas!.id }, { factory })).rejects.toThrow();
     expect(await readNativeProject(id('p2', '3'), { factory })).toBeNull();
     expect((await listNativeProjectIdentities({ factory })).map((entry) => entry.project.id)).toEqual([first.project.id]);
+  });
+
+  it('移除登记仅隐藏同 ID 的旧库卡片，保留全部正文与身份，重新登记目录时可见', async () => {
+    const projectId = id('p2', '1'), canvasId = id('c2', '2');
+    const old = await createNativeProject({ name: '旧库', projectId, canvasId }, { factory });
+    const other = await createNativeProject({ name: '其他项目' }, { factory });
+    await hideLegacyFolderFallback(projectId, { factory });
+    await hideLegacyFolderFallback(projectId, { factory });
+    expect(await readNativeProject(projectId, { factory })).toEqual(old);
+    expect(await readRetiredProject(projectId)).toBeUndefined();
+    expect(await listNativeProjects({ factory })).toEqual([other.project]);
+    expect((await listNativeProjectIdentities({ factory })).map((item) => item.project)).toEqual([other.project]);
+    expect((await readNativeProjectIdentityCatalog({ factory })).unavailableIds).toEqual(new Set([projectId, canvasId]));
+
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke: vi.fn() } });
+    vi.stubGlobal('indexedDB', factory);
+    const reopened = { ...old.project, name: '目录中的新版本' };
+    vi.spyOn(folderProjects, 'listFolderProjectIdentities').mockResolvedValue([{
+      project: reopened, episodes: [], episodeIds: [], canvasIds: [canvasId],
+    }]);
+    const catalog = await readNativeProjectIdentityCatalog();
+    expect(catalog.entries.map((item) => item.project)).toEqual([reopened, other.project]);
+    expect(catalog.unavailableIds.size).toBe(0);
   });
 
   it('普通项目转剧集保留根和画布 ID，旧画布条件不能跨转换写入', async () => {

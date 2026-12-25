@@ -622,19 +622,21 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const canDeleteProject = (project: CanvasProject) => !projectBusy && (project.id === 'default'
     ? projectLoadStatus === 'error' && currentProjectId === null
     : projectLoadStatus === 'ready');
-  const canConfirmDelete = deleteTarget !== null && canDeleteProject(deleteTarget);
+  const canUnregister = !projectBusy && (projectLoadStatus === 'ready' || (projectLoadStatus === 'error' && !currentProjectId));
+  const canConfirmDelete = deleteTarget !== null && (deleteMode === 'unregister' ? canUnregister : canDeleteProject(deleteTarget));
 
   const confirmDeleteProject = async () => {
     if (!deleteTarget || isDeleting || !canConfirmDelete) return;
     setIsDeleting(true);
     try {
-      if (deleteMode === 'unregister') await deleteProject(deleteTarget.id, { recycleMedia: false });
+      if (deleteMode === 'unregister') await deleteProject(deleteTarget.id, { unregisterOnly: true });
       else if (recycleMediaOnDelete) await deleteProject(deleteTarget.id, { recycleMedia: true, includeRecoveryPoints: true });
       else await deleteProject(deleteTarget.id);
       setDeleteTarget(null);
       setDeleteMode('delete');
     } catch {
-      useAppStore.getState().showToast(t('无法确认清理结果，请检查系统回收站。'), 'error');
+      useAppStore.getState().showToast(deleteMode === 'unregister'
+        ? t('从列表移除项目失败，请重试') : t('无法确认清理结果，请检查系统回收站。'), 'error');
       setDeleteTarget(null);
       setDeleteMode('delete');
     } finally {
@@ -1186,7 +1188,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                   <ProjectMenuItem
                     icon="mdi:link-off"
                     label={t('从列表移除')}
-                    disabled={!canDeleteProject(contextMenu.project)}
+                    disabled={!canUnregister}
                     onClick={() => {
                       setDeleteMode('unregister');
                       setDeleteTarget(contextMenu.project);

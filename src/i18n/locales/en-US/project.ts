@@ -120,6 +120,8 @@ const project = {
   '项目目录已重新定位': 'Project folder relocated',
   '重新定位项目目录失败': 'Failed to relocate the project folder',
   '已从本地备份恢复工程库': 'Project database restored from local backup',
+  '请先返回启动页，再从备份恢复当前项目': 'Return to the start page before restoring the current project from a backup.',
+  '请先保存修改并等待任务结束，再从备份恢复项目': 'Save your changes and wait for running tasks to finish before restoring the project from a backup.',
   '从备份恢复工程库失败': 'Failed to restore the project database from backup',
   '松开以原地打开项目文件夹、project.aicproj 或导入 .aicanvas 项目包': 'Drop to open a project folder or project.aicproj in place, or import a .aicanvas archive',
   '直接打开的项目将留在原位置读写，不会移动或复制到全局根目录': 'Opened projects stay in their original location without moving or copying to the global root',
@@ -133,6 +135,9 @@ const project = {
   '重新定位文件夹': 'Relocate folder',
   '重新定位项目文件夹': 'Relocate project folder',
   '从列表移除': 'Remove from list',
+  '从列表移除项目失败，请重试': 'Could not remove the project from the list. Try again.',
+  '请先保存修改并等待任务结束，再从列表移除项目': 'Save your changes and wait for running tasks to finish before removing the project from the list.',
+  '项目已从列表移除，文件和任务记录已保留': 'Project removed from the list. Files and task records were kept.',
   '项目目录当前不可用：{name}': 'Project folder unavailable: {name}',
   '原路径可能因外接硬盘未连接或文件夹被移动而无法访问。你可以重新连接硬盘后再试、重新定位到新目录，或仅从本机列表移除（不删磁盘文件）。':
     'The original path is unreachable because an external drive may be disconnected or the folder was moved. Reconnect the drive and retry, relocate the folder, or remove it from the list only (files on disk remain untouched).',

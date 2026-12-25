@@ -5,12 +5,12 @@ use super::backup::{
 };
 use super::database::{
     checkpoint_and_switch_delete, checkpoint_wal_truncate, commit_batch, commit_late_media_receipt,
-    execute_read_query, open_connection, quick_check, read_meta, update_last_backup_at,
+    commit_session_batch, execute_read_query, open_connection, quick_check, read_meta, update_last_backup_at,
     CommitReceipt, JournalPolicy, ProjectCommitBatch, ProjectReadQuery,
 };
 use super::error::{now_millis, ProjectStoreError, ProjectStoreErrorCode, StoreResult};
 use super::manifest::{
-    ensure_plain_dir_chain, meta_dir, read_manifest, write_manifest_atomic, ProjectManifest,
+    ensure_plain_dir_chain, meta_dir, read_manifest, update_manifest, ProjectManifest,
     LOCK_FILE_NAME,
 };
 use crate::path_policy::is_link_or_reparse;
@@ -190,6 +190,7 @@ fn open_database_with_lock(
         Some(prev) => now.saturating_sub(prev) >= AUTO_BACKUP_INTERVAL_MS,
     };
     if refresh_backup
+        && !manifest.materializing
         && should_backup
         && create_rolling_backup(&conn, root_path, project_id, now).is_ok()
     {
@@ -255,23 +256,29 @@ fn spawn_session_worker(
                     }
                     Ok(WorkerRequest::Commit { batch, reply }) => {
                         let sync_hint = batch.update_manifest.as_ref().map(|hint| {
-                            (hint.name.clone(), hint.kind.clone(), hint.updated_at)
+                            (hint.name.clone(), hint.kind.clone(), hint.updated_at, hint.finish_materialization)
                         });
-                        let result = commit_batch(&mut conn, &worker_project_id, batch).and_then(
+                        let result = commit_session_batch(&mut conn, &worker_project_id, batch, manifest.materializing).and_then(
                             |receipt| {
                                 dirty_since = Some(Instant::now());
                                 let mut updated_manifest = None;
-                                if let Some((name, kind, updated_at)) = sync_hint {
-                                    let next_manifest = ProjectManifest::new(
-                                        worker_project_id.clone(),
-                                        name,
-                                        &kind,
-                                        updated_at,
-                                        manifest.cover.is_some(),
-                                    )?;
-                                    write_manifest_atomic(&worker_root, &next_manifest)?;
-                                    manifest = next_manifest.clone();
-                                    updated_manifest = Some(next_manifest);
+                                if let Some((name, kind, updated_at, finish)) = sync_hint {
+                                    manifest = update_manifest(&worker_root, &worker_project_id, |current| {
+                                        // 发布后登记同步失败时，仅回传已发布的磁盘清单，不回写旧名称或时间。
+                                        if finish && !current.materializing {
+                                            return Ok(());
+                                        }
+                                        if current.materializing != manifest.materializing {
+                                            return Err(ProjectStoreError::version_conflict("项目清单发布状态已变化"));
+                                        }
+                                        let mut next = ProjectManifest::new(
+                                            worker_project_id.clone(), name, &kind, updated_at, current.cover.is_some(),
+                                        )?;
+                                        next.materializing = current.materializing && !finish;
+                                        *current = next;
+                                        Ok(())
+                                    })?;
+                                    updated_manifest = Some(manifest.clone());
                                 }
                                 Ok((receipt, updated_manifest))
                             },
@@ -279,6 +286,10 @@ fn spawn_session_worker(
                         let _ = reply.send(result);
                     }
                     Ok(WorkerRequest::Backup { reply }) => {
+                        if let Err(error) = manifest.ensure_published() {
+                            let _ = reply.send(Err(error));
+                            continue;
+                        }
                         let now = now_millis();
                         let result =
                             create_rolling_backup(&conn, &worker_root, &worker_project_id, now)

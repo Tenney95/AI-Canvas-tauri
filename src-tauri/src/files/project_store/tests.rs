@@ -233,6 +233,7 @@ fn registry_atomic_persistence_and_reload() {
     reg.projects.insert(
         pid_managed.clone(),
         RegistryEntry {
+            materializing: false,
             project_id: pid_managed.clone(),
             root_path: temp.path().join("managed").to_string_lossy().into_owned(),
             origin: ProjectOrigin::Managed,
@@ -246,6 +247,7 @@ fn registry_atomic_persistence_and_reload() {
     reg.projects.insert(
         pid_external.clone(),
         RegistryEntry {
+            materializing: false,
             project_id: pid_external.clone(),
             root_path: temp.path().join("external").to_string_lossy().into_owned(),
             origin: ProjectOrigin::External,
@@ -580,6 +582,7 @@ fn single_active_session_lock_graceful_close_and_folder_rename() {
                 image_move_nonce: None,
                 bump_change_revision: true,
                 update_manifest: Some(ManifestSyncHint {
+                    finish_materialization: false,
                     name: "改名后显示名".into(),
                     kind: "standalone".into(),
                     updated_at: now_millis(),
@@ -621,6 +624,189 @@ fn single_active_session_lock_graceful_close_and_folder_rename() {
     let renamed_dir = temp.path().join("RenamedInExplorer");
     fs::rename(&project_dir, &renamed_dir).expect("folder rename after graceful close");
     assert!(renamed_dir.join("project.aicproj").is_file());
+}
+
+#[test]
+fn unfinished_project_stays_private_across_manifest_updates_until_explicit_publication() {
+    let root = TempDir::new("pending-publication");
+    let (pid, _, _) = create_sample_folder_project(root.path(), "待发布", "standalone");
+    let mut manifest = read_manifest(root.path()).unwrap().unwrap();
+    manifest.materializing = true;
+    write_manifest_atomic(root.path(), &manifest).unwrap();
+
+    let sessions = ProjectSessionManager::default();
+    let pending = sessions.open_project(&pid, root.path().to_owned()).unwrap();
+    assert_eq!(pending.ensure_published().unwrap_err().code, ProjectStoreErrorCode::VersionConflict);
+    assert!(list_backups(root.path()).unwrap().is_empty());
+    assert_eq!(sessions.create_backup(&pid).unwrap_err().code, ProjectStoreErrorCode::VersionConflict);
+
+    let progress = |revision: i64, complete: bool| -> ProjectCommitBatch {
+        serde_json::from_value(serde_json::json!({
+            "expectedChangeRevision": revision,
+            "expectedProjectEpoch": 1,
+            "bumpChangeRevision": true,
+            "updateManifest": {
+                "name": "升级中的项目", "kind": "standalone", "updatedAt": now_millis(),
+                "finishMaterialization": complete
+            },
+            "operations": [{
+                "op": "putProjectKv", "key": "folder-materialization-v1", "category": "migration",
+                "payloadJson": serde_json::json!({ "projectId": pid, "source": 1, "complete": complete }).to_string()
+            }]
+        })).unwrap()
+    };
+    let (receipt, updated) = sessions.commit(&pid, progress(0, false), false).unwrap();
+    assert!(updated.unwrap().materializing);
+    sessions.close_project(Some(&pid)).unwrap();
+    let reopened = sessions.open_project(&pid, root.path().to_owned()).unwrap();
+    assert!(reopened.materializing);
+    assert!(list_backups(root.path()).unwrap().is_empty());
+    let stale = sessions.commit(&pid, progress(0, true), false).unwrap_err();
+    assert_eq!(stale.code, ProjectStoreErrorCode::VersionConflict);
+    assert!(read_manifest(root.path()).unwrap().unwrap().materializing);
+
+    for invalid in [
+        serde_json::json!({ "projectId": pid, "source": 1, "complete": false }),
+        serde_json::json!({ "projectId": pid, "source": "", "complete": true }),
+        serde_json::json!({ "projectId": pid, "source": 2, "complete": true }),
+        serde_json::json!({ "projectId": new_prefixed_uuid("p2").unwrap(), "source": 1, "complete": true }),
+    ] {
+        let mut forged = progress(receipt.change_revision, true);
+        let ProjectWriteOp::PutProjectKv { payload_json, .. } = &mut forged.operations[0] else {
+            panic!("expected a migration record")
+        };
+        *payload_json = invalid.to_string();
+        assert!(sessions.commit(&pid, forged, false).is_err());
+        assert!(read_manifest(root.path()).unwrap().unwrap().materializing);
+    }
+
+    // 封面在会话建立之后写入。最终发布不能从工作线程的旧清单丢掉它。
+    super::manifest::declare_primary_cover(root.path(), &pid).unwrap();
+    let (done, published) = sessions.commit(&pid, progress(receipt.change_revision, true), false).unwrap();
+    let published = published.unwrap();
+    published.ensure_published().unwrap();
+    assert_eq!(published.cover.as_deref(), Some(".aicanvas/cover.webp"));
+
+    // 完成后若仅缓存登记失败，重试必须原样返回清单且不能二次提升数据库版本。
+    let mut retry = progress(done.change_revision, true);
+    retry.update_manifest.as_mut().unwrap().name = "不得覆盖已发布名称".into();
+    let (same, cached) = sessions.commit(&pid, retry, false).unwrap();
+    assert_eq!(same.change_revision, done.change_revision);
+    assert_eq!(cached.as_ref(), Some(&published));
+    assert_eq!(read_manifest(root.path()).unwrap(), Some(published));
+    sessions.close_project(Some(&pid)).unwrap();
+    let reopened = sessions.open_project(&pid, root.path().to_owned()).unwrap();
+    reopened.ensure_published().unwrap();
+    assert_eq!(list_backups(root.path()).unwrap().len(), 1);
+    sessions.shutdown();
+}
+
+#[test]
+fn initialization_rechecks_legacy_markers_and_orphaned_databases_under_lock() {
+    use super::registry::{ensure_initializable_root, inspect_unmanifested_root};
+    let root = TempDir::new("init-guard");
+    let project_id = new_prefixed_uuid("p2").unwrap();
+    let marker = root.path().join(crate::path_policy::NATIVE_PROJECT_BINDING_FILE);
+    ensure_initializable_root(root.path(), None).unwrap();
+    let _lock = acquire_project_lock(root.path()).unwrap();
+    ensure_initializable_root(root.path(), None).unwrap();
+
+    for invalid in [b"{".to_vec(), b"{}".to_vec(), vec![b' '; 4097]] {
+        fs::write(&marker, invalid).unwrap();
+        assert!(inspect_unmanifested_root(root.path()).is_err());
+        assert!(ensure_initializable_root(root.path(), None).is_err());
+    }
+    fs::write(&marker, serde_json::json!({ "projectId": project_id }).to_string()).unwrap();
+    assert_eq!(inspect_unmanifested_root(root.path()).unwrap().as_ref(), Some(&project_id));
+    assert!(ensure_initializable_root(root.path(), None).is_err());
+    ensure_initializable_root(root.path(), Some(&project_id)).unwrap();
+
+    fs::write(db_file_path(root.path()), b"unpublished database").unwrap();
+    assert!(ensure_initializable_root(root.path(), Some(&project_id)).is_err());
+    assert_eq!(fs::read(db_file_path(root.path())).unwrap(), b"unpublished database");
+    for name in [DB_FILE_NAME, "project.db-wal", "project.db-shm", "project.db-journal", "backups"] {
+        let orphan = TempDir::new("orphan");
+        let meta = orphan.path().join(META_DIR_NAME);
+        fs::create_dir(&meta).unwrap();
+        fs::write(meta.join(name), b"preserve").unwrap();
+        assert!(ensure_initializable_root(orphan.path(), None).is_err());
+    }
+}
+
+#[test]
+fn recovery_refuses_a_different_registered_directory_and_never_rolls_back_a_healthy_db() {
+    use super::registry::ensure_recovery_location;
+    let temp = TempDir::new("restore-target");
+    let original = temp.path().join("original");
+    let copy = temp.path().join("copy");
+    let (pid, _, _) = create_sample_folder_project(&original, "原项目", "standalone");
+    let entry = RegistryEntry {
+        project_id: pid.clone(),
+        root_path: original.to_string_lossy().into_owned(),
+        origin: ProjectOrigin::External,
+        storage_format: ProjectStorageFormat::FolderV1,
+        name: "原项目".to_owned(),
+        kind: "standalone".to_owned(),
+        updated_at: 0,
+        last_opened_at: 0,
+        materializing: false,
+    };
+    assert!(super::registry::ensure_clone_location(&original, Some(&entry)).is_err());
+    assert!(super::registry::ensure_clone_location(&copy, None).is_err());
+    super::registry::ensure_clone_location(&copy, Some(&entry)).unwrap();
+    let (conn, policy) = open_connection(&original, false).unwrap();
+    let snapshot = create_rolling_backup(&conn, &original, &pid, now_millis()).unwrap();
+    checkpoint_and_switch_delete(&conn, policy);
+    drop(conn);
+    let healthy = fs::read(db_file_path(&original)).unwrap();
+    let original_backup = original.join(META_DIR_NAME).join("backups").join(&snapshot.file_name);
+    fs::create_dir_all(copy.join(META_DIR_NAME).join("backups")).unwrap();
+    fs::copy(&original_backup, copy.join(META_DIR_NAME).join("backups").join(&snapshot.file_name)).unwrap();
+    fs::copy(original.join("project.aicproj"), copy.join("project.aicproj")).unwrap();
+    fs::write(db_file_path(&copy), b"broken copy").unwrap();
+
+    let err = restore_from_backup(&copy, Some(&snapshot.file_name), &pid, now_millis(), || {
+        ensure_recovery_location(&copy, Some(&entry))
+    }).unwrap_err();
+    assert_eq!(err.code, ProjectStoreErrorCode::CloneConflict);
+    assert_eq!(fs::read(db_file_path(&copy)).unwrap(), b"broken copy");
+    let err = restore_from_backup(&original, None, &pid, now_millis(), || {
+        ensure_recovery_location(&original, Some(&entry))
+    }).unwrap_err();
+    assert_eq!(err.code, ProjectStoreErrorCode::VersionConflict);
+    assert_eq!(fs::read(db_file_path(&original)).unwrap(), healthy);
+
+    let lock = acquire_project_lock(&copy).unwrap();
+    let err = restore_from_backup(&copy, None, &pid, now_millis(), || Ok(())).unwrap_err();
+    assert_eq!(err.code, ProjectStoreErrorCode::BusyLocked);
+    drop(lock);
+    restore_from_backup(&copy, None, &pid, now_millis(), || ensure_recovery_location(&copy, None)).unwrap();
+    assert_eq!(read_meta(&open_readonly_connection(&copy).unwrap()).unwrap().project_id, pid);
+    assert_eq!(fs::read(db_file_path(&original)).unwrap(), healthy);
+}
+
+#[test]
+fn recovery_preserves_orphaned_sidecars_when_the_main_database_is_missing() {
+    let root = TempDir::new("restore-sidecars");
+    let (pid, _, _) = create_sample_folder_project(root.path(), "日志保全", "standalone");
+    let (conn, policy) = open_connection(root.path(), false).unwrap();
+    create_rolling_backup(&conn, root.path(), &pid, now_millis()).unwrap();
+    checkpoint_and_switch_delete(&conn, policy);
+    drop(conn);
+    let meta = root.path().join(META_DIR_NAME);
+    fs::rename(db_file_path(root.path()), meta.join("saved.db")).unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        fs::write(meta.join(format!("{DB_FILE_NAME}{suffix}")), suffix).unwrap();
+    }
+    restore_from_backup(root.path(), None, &pid, 123, || Ok(())).unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let name = format!("{DB_FILE_NAME}{suffix}");
+        assert!(!meta.join(&name).exists());
+        let saved = fs::read_dir(&meta).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}.corrupt-123-")))
+            .unwrap();
+        assert_eq!(fs::read_to_string(saved.path()).unwrap(), suffix);
+    }
 }
 
 #[test]
@@ -672,7 +858,7 @@ fn rolling_backups_prune_to_three_and_corrupt_quarantine_restores() {
     assert!(err.backup_timestamp.is_some());
 
     // 从最近健康快照恢复，同时检查损坏原库已保全为 .corrupt-* 而非静默删除
-    let restored = restore_from_backup(&project_dir, None, &pid, now_millis()).unwrap();
+    let restored = restore_from_backup(&project_dir, None, &pid, now_millis(), || Ok(())).unwrap();
     assert_eq!(restored.file_name, backups[0].file_name);
 
     let has_quarantine = fs::read_dir(project_dir.join(META_DIR_NAME))
@@ -710,8 +896,16 @@ fn rekey_cloned_project_rekeys_p2_e2_c2_and_preserves_r2_roots() {
     let (old_pid, _, r2_root) = create_sample_folder_project(&project_dir, "克隆短剧", "series");
     let old_e1 = new_prefixed_uuid("e2").unwrap();
     let old_c1 = new_prefixed_uuid("c2").unwrap();
+    let child_root = new_prefixed_uuid("r2").unwrap();
 
     let (mut conn, policy) = open_connection(&project_dir, false).unwrap();
+    let folder = format!("project-{old_pid}");
+    let bindings = serde_json::json!([
+        { "rootRef": r2_root, "folderName": folder, "sourceRecordIds": [], "source": "project-managed" },
+        { "rootRef": child_root, "folderName": format!("{folder}/roots/{child_root}"), "sourceRecordIds": [], "source": "project-managed" }
+    ]);
+    conn.execute("UPDATE project_root SET data_folder=?1, storage_bindings_json=?2",
+        rusqlite::params![folder, bindings.to_string()]).unwrap();
     commit_batch(
         &mut conn,
         &old_pid,
@@ -781,6 +975,38 @@ fn rekey_cloned_project_rekeys_p2_e2_c2_and_preserves_r2_roots() {
                     conversation_id: Some("conv-1".into()),
                     payload_json: format!(r#"{{"id":"mem-1","projectId":"{old_pid}","fact":"主角穿红衣"}}"#),
                 },
+                ProjectWriteOp::PutChatMessage {
+                    id: "message-1".into(),
+                    conversation_id: "conv-1".into(),
+                    sequence: 1,
+                    request_id: None,
+                    payload_json: serde_json::json!({ "projectId": old_pid, "content": old_pid }).to_string(),
+                },
+                ProjectWriteOp::PutVideoEditorProject {
+                    id: format!("{old_c1}::clip"),
+                    canvas_id: old_c1.clone(),
+                    node_id: Some("clip".into()),
+                    updated_at: 30,
+                    payload_json: serde_json::json!({
+                        "id": format!("{old_c1}::clip"), "projectId": old_c1, "nodeId": "clip"
+                    }).to_string(),
+                },
+                ProjectWriteOp::PutExchangeRecord {
+                    record_key: old_pid.clone(),
+                    kind: "native-project-exchange".into(),
+                    canvas_id: None,
+                    node_id: None,
+                    status: None,
+                    conversation_id: None,
+                    message_id: None,
+                    payload_json: serde_json::json!({
+                        "projectId": old_pid,
+                        "exchange": {
+                            "identities": [{ "kind": "canvas", "sourceId": old_c1, "localId": old_c1 }],
+                            "bundle": { "projectId": old_pid }
+                        }
+                    }).to_string(),
+                },
                 ProjectWriteOp::PutTransferJournal {
                     operation_id: "op-old".into(),
                     kind: "export".into(),
@@ -806,6 +1032,11 @@ fn rekey_cloned_project_rekeys_p2_e2_c2_and_preserves_r2_roots() {
     let overview_bytes = execute_read_query(&conn, &ProjectReadQuery::ProjectOverview).unwrap();
     let overview: serde_json::Value = serde_json::from_slice(&overview_bytes).unwrap();
     assert_eq!(overview["project"]["id"], rekeyed.project_id);
+    let new_folder = format!("project-{}", rekeyed.project_id);
+    assert_eq!(overview["project"]["dataFolder"], new_folder);
+    assert_eq!(overview["project"]["storageBindings"][0]["folderName"], new_folder);
+    assert_eq!(overview["project"]["storageBindings"][1]["folderName"], format!("{new_folder}/roots/{child_root}"));
+    assert_eq!(overview["project"]["storageBindings"][1]["rootRef"], child_root);
     // 物理 roots/<r2-...> 子根 ID 必须保持不变
     assert_eq!(overview["project"]["storageRootRef"], r2_root);
     let new_e1 = overview["episodes"][0]["id"].as_str().unwrap().to_string();
@@ -835,6 +1066,28 @@ fn rekey_cloned_project_rekeys_p2_e2_c2_and_preserves_r2_roots() {
     assert_eq!(convs.as_array().unwrap().len(), 1);
     assert_eq!(convs[0]["projectId"], rekeyed.project_id);
     assert_eq!(convs[0]["canvasId"], new_c1);
+
+    let message: String = conn.query_row("SELECT payload_json FROM chat_messages", [], |r| r.get(0)).unwrap();
+    let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+    assert_eq!(message["projectId"], rekeyed.project_id);
+    assert_eq!(message["content"], old_pid);
+    let exchange: String = conn.query_row(
+        "SELECT payload_json FROM exchange_records WHERE record_key = ?1",
+        [&rekeyed.project_id], |r| r.get(0),
+    ).unwrap();
+    let exchange: serde_json::Value = serde_json::from_str(&exchange).unwrap();
+    assert_eq!(exchange["projectId"], rekeyed.project_id);
+    assert_eq!(exchange["exchange"]["identities"][0]["localId"], new_c1);
+    assert_eq!(exchange["exchange"]["identities"][0]["sourceId"], old_c1);
+    assert_eq!(exchange["exchange"]["bundle"]["projectId"], old_pid);
+    let editor_key = format!("{new_c1}::clip");
+    let editor: String = conn.query_row(
+        "SELECT payload_json FROM video_editor_projects WHERE id = ?1 AND canvas_id = ?2",
+        [&editor_key, &new_c1], |r| r.get(0),
+    ).unwrap();
+    let editor: serde_json::Value = serde_json::from_str(&editor).unwrap();
+    assert_eq!(editor["id"], editor_key);
+    assert_eq!(editor["projectId"], new_c1);
 
     let journals: serde_json::Value = serde_json::from_slice(
         &execute_read_query(

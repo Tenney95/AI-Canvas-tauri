@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isProjectStoreError,
   parseProjectStoreError,
@@ -7,6 +7,7 @@ import {
 import {
   decodeCoverDataUrl,
   encodeCoverBytesToDataUrl,
+  projectStoreRecoverBackup,
 } from '../../src/services/projectStore/client';
 import {
   isNativeProjectBindingFile,
@@ -18,6 +19,22 @@ import {
 } from '../../src/services/storageQuota';
 
 describe('projectStore client & metadata protection', () => {
+  it('备份恢复透传原始选择凭据或拖入路径，项目库按 ID 恢复不附加目录', async () => {
+    const invoke = vi.fn().mockResolvedValue({ fileName: 'snapshot.db', createdAt: 1, bytes: 100 });
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });
+    try {
+      const projectId = 'p2-11111111-1111-4111-8111-111111111111';
+      for (const candidate of [{ candidateId: 'picker' }, { droppedPath: '/project/project.aicproj' }]) {
+        await projectStoreRecoverBackup(projectId, 'snapshot.db', candidate);
+        expect(invoke).toHaveBeenLastCalledWith('project_store_recover_backup', {
+          projectId, backupName: 'snapshot.db', candidate,
+        }, undefined);
+      }
+      await projectStoreRecoverBackup(projectId);
+      expect(invoke).toHaveBeenLastCalledWith('project_store_recover_backup', { projectId }, undefined);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('结构化解析 Rust ProjectStoreError（对象、JSON 字符串、Error 包装）', () => {
     const fromObject = parseProjectStoreError({
       code: 'directoryUnavailable',

@@ -99,6 +99,7 @@ export type ProjectOrigin = 'managed' | 'external';
 export type ProjectStorageFormat = 'folder-v1' | 'legacy-native-v11';
 
 export interface RegistryEntry {
+  materializing?: boolean;
   projectId: string;
   rootPath: string;
   origin: ProjectOrigin;
@@ -130,6 +131,7 @@ export interface BackupEntry {
 }
 
 export interface ProjectManifest {
+  materializing?: boolean;
   format: 'ai-canvas-project';
   schemaVersion: number;
   projectId: string;
@@ -190,6 +192,7 @@ export type CandidateInspection =
     };
 
 export interface CreateProjectStoreInput {
+  materializing?: boolean;
   name: string;
   kind?: 'standalone' | 'series';
   parentCandidate?: CandidateInput;
@@ -207,6 +210,7 @@ export type RegisterOpenMode =
   | 'migrate-legacy-native';
 
 export interface RegisterOpenInput {
+  resumeMaterialization?: boolean;
   candidate?: CandidateInput;
   projectId?: string;
   mode: RegisterOpenMode;
@@ -247,6 +251,7 @@ export interface ExpectedCanvasCondition {
 }
 
 export interface ManifestSyncHint {
+  finishMaterialization?: boolean;
   name: string;
   kind: 'standalone' | 'series';
   updatedAt: number;

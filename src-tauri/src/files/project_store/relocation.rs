@@ -93,6 +93,7 @@ pub(super) fn relocate<R: Runtime>(
     let root = validate_project_directory(app, &resolve_candidate_directory(candidate)?)?;
     let manifest = read_manifest(&root)?
         .ok_or_else(|| ProjectStoreError::not_found("所选目录缺少 project.aicproj，无法重定位"))?;
+    manifest.ensure_published()?;
     let pid = manifest.project_id.as_str();
     if expected_id.is_some_and(|expected| expected != pid) {
         return Err(ProjectStoreError::version_conflict(
@@ -102,12 +103,16 @@ pub(super) fn relocate<R: Runtime>(
     let previous = get_registered_entry(app, pid)?
         .filter(|entry| entry.storage_format == ProjectStorageFormat::FolderV1)
         .ok_or_else(|| ProjectStoreError::not_found("未找到原项目的目录登记"))?;
+    if previous.materializing {
+        return Err(ProjectStoreError::version_conflict("项目升级或导入未完成，无法重定位"));
+    }
     if expected_root.is_some_and(|expected| expected != previous.root_path) {
         return Err(ProjectStoreError::version_conflict(
             "项目位置已再次变化，无法回退",
         ));
     }
     sessions.relocate_project(pid, &root, activate, |verified| {
+        verified.ensure_published()?;
         if validate_project_directory(app, &root)? != root
             || read_manifest(&root)?.is_none_or(|m| m.project_id != pid)
         {
