@@ -22,6 +22,7 @@ import type {
   StoryboardCellOverride,
 } from '../types';
 import { createCanvasNoteData, STORYBOARD_CELL_SOURCE_TYPES } from '../types';
+import { isModelImageSource } from '../types/model3d';
 import type { MediaGenerationIntent, MediaGenerationParameters, MediaGenerationResult, MediaKind } from '../types/media';
 import { parseShotlistRowMentionId } from '../types/shotlist';
 import { isWsagentSharedImagesNode, type WsagentProjectMediaTarget } from '../types/wsagentShared';
@@ -269,6 +270,12 @@ function resolveBatchSources(
   if (sources.some((node) => !node || !isBatchConnectableNode(node)
     || (node.parentId && byId.get(node.parentId)?.data.groupCollapsed === true))) return null;
   return sources as Node<BaseNodeData>[];
+}
+
+function acceptsBatchTarget(node: Node<BaseNodeData>, sources: Node<BaseNodeData>[]) {
+  // A 3D node is input-only. Its still cover must never be a batch reference.
+  return isBatchConnectableNode(node) || (node.type === 'ai-3d' && node.data.type === 'ai-3d'
+    && !node.hidden && !node.data.hiddenByCharacterLibrary && sources.every((source) => isModelImageSource(source.data.type)));
 }
 
 function newBatchEdges(
@@ -1155,7 +1162,7 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
     const state = get();
     const sources = resolveBatchSources(state, sourceIds, projectId, targetId);
     const target = state.nodes.find((node) => node.id === targetId);
-    if (!sources || !target || !isBatchConnectableNode(target)
+    if (!sources || !target || !acceptsBatchTarget(target, sources)
       || (target.parentId && state.nodes.find((node) => node.id === target.parentId)?.data.groupCollapsed === true)) return 0;
     const nextEdges = newBatchEdges(sources, targetId, state.edges);
     if (nextEdges.length === 0) return 0;
@@ -1171,7 +1178,7 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
     assertAiAppNodeInsertion([node]);
     const state = get();
     const sources = resolveBatchSources(state, sourceIds, projectId, node.id);
-    if (!sources || !isBatchConnectableNode(node) || state.nodes.some((item) => item.id === node.id)) return false;
+    if (!sources || !acceptsBatchTarget(node, sources) || state.nodes.some((item) => item.id === node.id)) return false;
     const nextEdges = newBatchEdges(sources, node.id, state.edges);
     state.commitToHistory();
     set((current) => {

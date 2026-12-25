@@ -9,6 +9,7 @@ import { modelLabel, type CinemaModelVersion } from '../../../types/cinemaLibrar
 import type { CinemaPart, Vec3 } from '../../../types/directorCinema';
 import { initialModelView, MODEL_ASPECT, modelView, type ModelFrame, type ModelPass, type ModelView } from '../../../types/model3d';
 import { cameraDepth, outlinePng, renderModelPass } from './modelPasses';
+import { createModelBrush, type BrushCount, type ModelBrush } from './modelBrush';
 
 export async function previewResource(projectId: string, version: CinemaModelVersion | undefined, signal: AbortSignal,
   parts?: CinemaPart[]) {
@@ -34,7 +35,7 @@ export async function previewResource(projectId: string, version: CinemaModelVer
       } catch { /* Unnamed primitives are not semantic parts. */ }
     });
     return { root: resource.scene, groups: resource.groups, targets, regions, labels, dispose: resource.dispose,
-      textured: resource.textured };
+      textured: resource.textured, editable: resource.editable };
   }
   const scene = cinemaExample();
   if (!parts && !version) throw new Error('Missing shape');
@@ -51,7 +52,8 @@ export async function previewResource(projectId: string, version: CinemaModelVer
     mesh.material = converted;
     return converted;
   });
-  return { root: model.group, groups: new Map<string, THREE.Object3D>(), targets, regions, labels, textured: false,
+  return { root: model.group, groups: new Map<string, THREE.Object3D>(), targets, regions, labels,
+    textured: false, editable: undefined,
     dispose() { materials.forEach((m) => m.dispose()); model.dispose(); } };
 }
 
@@ -108,6 +110,13 @@ export function mountModelViewport(element: HTMLDivElement, resource: Awaited<Re
   const bounds = new THREE.Box3();
   const highlights = new Map<string, THREE.Material>();
   let selection = '';
+  let brush: ModelBrush | undefined;
+  function startBrush(notify: (count: BrushCount) => void) {
+    if (!active || !expanded) throw new Error('3D viewport unavailable');
+    brush?.dispose();
+    brush = createModelBrush(resource.editable, camera, renderer, controls, draw, notify);
+    return brush;
+  }
   let options = initialModelView();
   function draw() {
     if (active) renderModelPass(scene, 'highlight', resource.regions.get(selection), undefined,
@@ -209,6 +218,7 @@ export function mountModelViewport(element: HTMLDivElement, resource: Awaited<Re
   canvas.addEventListener('webglcontextlost', lost);
   function dispose() {
     active = false;
+    brush?.dispose();
     canvas.removeEventListener('webglcontextlost', lost);
     canvas.removeEventListener('pointerdown', start);
     canvas.removeEventListener('pointerup', finish);
@@ -223,7 +233,7 @@ export function mountModelViewport(element: HTMLDivElement, resource: Awaited<Re
   }
   const parts = [...resource.labels].map(([id, name]) => ({ id, name }));
   return { focus, apply, read, readForAsset, framing: () => framingForBounds(bounds),
-    capture, depth, parts, select, dispose, textured: resource.textured };
+    capture, depth, parts, select, startBrush, dispose, textured: resource.textured };
 }
 
 export type ModelViewport = ReturnType<typeof mountModelViewport>;

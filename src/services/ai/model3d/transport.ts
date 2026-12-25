@@ -8,11 +8,16 @@ export type ModelResult = { status: 'pending' | 'failed' | 'expired' }
   | { status: 'complete'; url: string; credits?: number };
 export interface ModelAdapter {
   build: (profile: ModelProfile, source: { images: string[]; prompt?: string; faces?: number }) => Record<string, unknown>;
+  upload?: (connection: { baseUrl: string; apiKey: string }, payload: Record<string, unknown>,
+    signal: AbortSignal) => Promise<Record<string, unknown>>;
   submit: (profile: ModelProfile, payload: Record<string, unknown>) => ModelRequest;
   receipt: (response: Record<string, unknown>) => string;
   query: (profile: ModelProfile, id: string) => ModelRequest;
-  result: (response: Record<string, unknown>, id: string) => ModelResult;
+  result: (response: Record<string, unknown>, id: string, profile?: ModelProfile) => ModelResult;
 }
+
+export class MissingGlb extends Error {}
+export class ModelRequestRejected extends Error {}
 
 export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('三维建模响应无效');
@@ -56,9 +61,13 @@ export async function modelRequest(connection: Awaited<ReturnType<typeof resolve
   }, { sensitive: true });
   if (!response.ok) {
     await response.body?.cancel();
+    // A timeout, conflict, or gateway error can still hide a successful billable POST.
+    if ([400, 401, 402, 403, 404, 405, 413, 415, 422].includes(response.status)) {
+      throw new ModelRequestRejected('厂商拒绝提交，请检查密钥、余额和模型参数');
+    }
     throw new Error('三维建模请求未成功');
   }
   const text = await response.text();
   if (text.length > 128 * 1024) throw new Error('三维建模响应过大');
-  return record(JSON.parse(text));
+  return record(JSON.parse(text.replace(/("taskId"\s*:\s*)(\d{16,})(?=\s*[,}])/g, '$1"$2"')));
 }

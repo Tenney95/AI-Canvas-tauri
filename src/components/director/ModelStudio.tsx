@@ -34,6 +34,7 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
   const [pin, setPin] = useState(request.selection);
   const [group, setGroup] = useState(pin?.group ?? '');
   const [part, setPart] = useState('');
+  const [geometryAction, setGeometryAction] = useState<'edit' | 'segment'>();
   const [editing, setEditing] = useState<ShapeDraft | undefined>(() => request.newShape ? { part: '', view: seed } : undefined);
   const [generating, setGenerating] = useState(() => !!request.jobs || !!(nodeId && !saved &&
     useAppStore.getState().edges.some((edge) => edge.target === nodeId)));
@@ -88,6 +89,18 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
       setEditing({ base: { entry, version, parts }, view, part });
     }, () => '无法读取三维资产，请检查项目文件');
   }
+  function editGeometry(action: 'edit' | 'segment') {
+    const current = readModel3D(useAppStore.getState().nodes.find((n) => n.id === nodeId)?.data.model3d);
+    if (!nodeId || !current || current.binding.group || current.binding.modelId !== entry?.id
+      || current.binding.revision !== pin?.revision || group) {
+      setFeedback('请先把完整 GLB 保存到 3D 模型节点');
+      return;
+    }
+    if (viewport) setSeed(viewport.read());
+    setGeometryAction(action);
+    setGenerating(true);
+    setFeedback('');
+  }
   function output(target: ModelOutput, edge: 1024 | 2048, pass: ModelPass = 'color') {
     if (!pin || !viewport) return;
     void run(async (signal) => {
@@ -133,6 +146,7 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
       {desktop && !importing && !editing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked}
         onClick={() => {
           if (viewport) setSeed(viewport.read());
+          setGeometryAction(undefined);
           setGenerating(!generating);
           setFeedback('');
         }}>
@@ -163,7 +177,9 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
             setEditing(undefined);
             setFeedback(duplicate ? '该版本已在资产库中' : '入库后可另行保存到节点，已有镜头保持原版。');
           }} /> : generating ?
-        <ModelGenerationPanel projectId={projectId} nodeId={nodeId} onAdopt={(job) => {
+        <ModelGenerationPanel projectId={projectId} nodeId={nodeId} initial={geometryAction}
+          visible={pin && !group ? { binding: pin, view: seed } : undefined}
+          onAdopt={(job) => {
           if (job.adopted) {
             setPin(job.adopted);
             setPart('');
@@ -195,6 +211,12 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
             switchGroup={switchGroup} bookmarks={bookmarks} setBookmarks={setBookmarks} locked={locked}
             onCanvas={!!nodeId} output={output} part={part} setPart={setPart} editShape={version.kind === 'shape' ? editShape : undefined} />}
           <div className="flex flex-wrap items-center gap-2">
+            {version.kind === 'glb' && <>
+              <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked || !viewport || viewport.textured}
+                onClick={() => editGeometry('edit')}><Icon icon="lucide:brush" width={14} />{t('云端改几何')}</button>
+              <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked || !viewport}
+                onClick={() => editGeometry('segment')}>{t('智能分割模型')}</button>
+            </>}
             <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={locked}
               onClick={() => save(entry, version)}>
               <Icon icon="lucide:download" width={14} />{t('原文件另存为')} · {version.kind === 'shape' ? 'JSON' : 'GLB'}

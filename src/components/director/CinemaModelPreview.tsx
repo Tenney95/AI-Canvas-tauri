@@ -9,7 +9,10 @@ import Select from '../shared/Select';
 import './cinemaLibrary.css';
 
 export default function CinemaModelPreview({ projectId, version, group, setGroup, locked, expanded = false,
-  initialView, onReady, parts, onPick, selectedPart = '', framing }: {
+  initialView, onReady, parts, onPick, selectedPart = '', framing, showGroups = true, brushMode, onFailure }: {
+  onFailure?: () => void;
+  brushMode?: 'paint' | 'erase';
+  showGroups?: boolean;
   expanded?: boolean;
   initialView?: ModelView;
   framing?: ModelFraming;
@@ -26,6 +29,7 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
   const [textured, setTextured] = useState(false);
   const [error, setError] = useState(false);
   const publish = useEffectEvent((view: ModelViewport | null) => onReady?.(view));
+  const notifyFailure = useEffectEvent(() => onFailure?.());
   const pick = useEffectEvent((id: string) => { if (!locked) onPick?.(id); });
   const canPick = !!onPick;
   useEffect(() => {
@@ -37,7 +41,7 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
       viewport.current = null;
     }
     function fail() {
-      if (!controller.signal.aborted) { release(); setError(true); }
+      if (!controller.signal.aborted) { release(); setError(true); notifyFailure(); }
     }
     void previewResource(projectId, version, controller.signal, parts).then((resource) => {
       if (controller.signal.aborted) return resource.dispose();
@@ -63,10 +67,12 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
       {error ? <span role="alert">{t('无法读取三维资产，请检查项目文件')}</span>
         : missing ? <span role="alert">{t('该版本没有对应的模型部件')}</span>
         : !groups ? <span className="ui-spinner" />
+        : brushMode ? <small><Icon icon={brushMode === 'paint' ? 'lucide:brush' : 'lucide:eraser'} width={13} />
+          {brushMode === 'paint' ? t('刷选') : t('擦除')}</small>
         : <small><Icon icon="lucide:rotate-3d" width={13} />{expanded ? t('拖动旋转 · 右键平移 · 滚轮缩放') : t('拖动旋转')}</small>}
     </div>
     {textured && <p className="ui-hint">{t('此版本含贴图，可查看和出图，暂不支持电影镜头。')}</p>}
-    {groups && (groups.length > 0 || group) && <Select size="sm" value={group} onChange={setGroup}
+    {showGroups && groups && (groups.length > 0 || group) && <Select size="sm" value={group} onChange={setGroup}
       aria-label={t('模型部件')} disabled={locked}
       options={[{ value: '', label: t('完整模型') }, ...groups.map((name) => ({ value: name, label: name }))]} />}
   </>;

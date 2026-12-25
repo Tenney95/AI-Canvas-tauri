@@ -264,11 +264,8 @@ export async function downloadModelGlb(projectId: string, url: string, options: 
   'signal' | 'assertCurrent' | 'onProgress'>): Promise<Uint8Array> {
   if (!isTauriEnv() || !url.startsWith('https://')) throw new Error('三维模型下载地址不可用');
   await options.assertCurrent?.();
-  const root = await ensureProjectDataDir(projectId, { throwOnError: true });
-  if (!root) throw new Error('无法定位三维模型目录');
-  const relativePath = 'pending-model-' + crypto.randomUUID() + '.glb';
-  const destinationPath = joinPath(root, relativePath);
-  const { readBoundedProjectFile } = await import('./fs/projectFiles');
+  const { prepareModelDownload, readBoundedProjectFile } = await import('./fs/projectFiles');
+  const { relativePath, destinationPath } = await prepareModelDownload(projectId);
   await options.assertCurrent?.();
   const result = await runNativeFileTransfer('download_file_streamed', { url, destinationPath, expectedMediaKind: 'glb' },
     { signal: options.signal, onProgress: options.onProgress });

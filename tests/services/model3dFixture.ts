@@ -25,6 +25,20 @@ export function fixture(change: Record<string, unknown> = {}, badIndex = false, 
   return glb;
 }
 
+export function closedFixture(change: Record<string, unknown> = {}) {
+  const bytes = fixture({
+    nodes: [{ mesh: 0 }],
+    bufferViews: [{ buffer: 0, byteLength: 48 }, { buffer: 0, byteOffset: 48, byteLength: 24 }],
+    accessors: [
+      { bufferView: 0, type: 'VEC3', componentType: 5126, count: 4, min: [0, 0, 0], max: [1, 1, 1] },
+      { bufferView: 1, type: 'SCALAR', componentType: 5123, count: 12 },
+    ], ...change,
+  }, false, new Uint8Array(28));
+  new Float32Array(bytes.buffer, bytes.length - 72, 12).set([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  new Uint16Array(bytes.buffer, bytes.length - 24, 12).set([0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]);
+  return bytes;
+}
+
 export function textureFixture(change: Record<string, unknown> = {}, side = 1) {
   const data = new Uint8Array(48);
   data.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82], 24);

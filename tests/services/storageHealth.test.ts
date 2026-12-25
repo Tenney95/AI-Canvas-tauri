@@ -465,7 +465,10 @@ describe('storage health accounting and cleanup', () => {
   it('静止新项目识别普通废图，保留回执引用、不可变产物、回收站与隐藏系统文件', async () => {
     const native = nativeProject();
     addFiles('/native', { 'unused.png': 10, 'used.png': 20, '.ai-canvas-native-project.json': 1 });
-    mocks.directories.get('/native')!.push('media', 'imports', '.trash', '.private');
+    mocks.directories.get('/native')!.push('media', 'imports', 'director', '.trash', '.private');
+    addFiles('/native/director', {});
+    mocks.directories.get('/native/director')!.push('library');
+    addFiles('/native/director/library', { 'unpublished.glb': 30 });
     addFiles('/native/media', { 'paid.png': 30 });
     addFiles('/native/imports', { 'retained.png': 40 });
     addFiles('/native/.trash', { 'old.png': 50 });
@@ -483,7 +486,7 @@ describe('storage health accounting and cleanup', () => {
     expect(report.reclaimableSize).toBe(10);
     expect(report.trashes[0]).toMatchObject({ reclaimableCount: 0, reclaimableSize: 0 });
     expect(mocks.readDir).not.toHaveBeenCalledWith('/native/.private');
-    for (const path of ['/native/used.png', '/native/media/paid.png', '/native/imports/retained.png',
+    for (const path of ['/native/used.png', '/native/media/paid.png', '/native/imports/retained.png', '/native/director/library/unpublished.glb',
       '/native/.trash/old.png', '/native/.ai-canvas-native-project.json']) {
       expect(await deleteOrphanFile(confirmedFile(path), async () => true)).toBe(false);
     }

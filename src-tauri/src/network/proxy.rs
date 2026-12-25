@@ -502,6 +502,11 @@ fn is_model3d_task_request(req: &ProxyFetchRequest) -> bool {
         });
     }
     req.method == "POST" && matches!(req.url.as_str(),
+        "https://www.runninghub.cn/openapi/v2/hitem3d-v2/image-to-3d" |
+        "https://www.runninghub.ai/openapi/v2/hitem3d-v2/image-to-3d" |
+        "https://www.runninghub.cn/openapi/v2/hunyuan3d-v3.1/image-to-3d" |
+        "https://www.runninghub.ai/openapi/v2/hunyuan3d-v3.1/image-to-3d" |
+        "https://api.meshy.ai/openapi/v2/model-edit" |
         "https://api.meshy.ai/openapi/v2/text-to-3d" |
         "https://api.meshy.ai/openapi/v2/image-to-3d" |
         "https://api.meshy.ai/openapi/v2/multi-image-to-3d" |

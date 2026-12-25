@@ -495,7 +495,8 @@ fn is_reference_only_asset_directory(relative: &Path) -> bool {
             || first.eq_ignore_ascii_case("imports"),
         (Some(first), Some(second), None) => (first.eq_ignore_ascii_case("manuscripts")
             && second.eq_ignore_ascii_case("episode-script-versions"))
-            || (first.eq_ignore_ascii_case("Library") && second.eq_ignore_ascii_case("character-visual")),
+            || (first.eq_ignore_ascii_case("Library") && second.eq_ignore_ascii_case("character-visual"))
+            || (first.eq_ignore_ascii_case("director") && second.eq_ignore_ascii_case("library")),
         _ => false,
     }
 }

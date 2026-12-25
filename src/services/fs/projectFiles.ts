@@ -10,6 +10,7 @@ import {
   writeFile,
 } from '@tauri-apps/plugin-fs';
 import { AGENT_PROJECT_WORKSPACE_DIRECTORY } from '../../utils/agentProjectWorkspace';
+import { PROJECT_CINEMA_LIBRARY_DIRECTORY } from '../../utils/projectArchivePaths';
 import { normalizeDirectorProjectRelativePath } from '../director/directorSceneSchema';
 import {
   ensureProjectDataDir,
@@ -196,6 +197,14 @@ async function ensureCheckedParents(root: string, relativePath: string): Promise
     }
     await checkedInfo(current, displayPath, 'directory');
   }
+}
+
+/** Keep temporary transfers outside the ordinary attachment scan, even during an export or a crash. */
+export async function prepareModelDownload(projectId: string) {
+  const root = await ensureCheckedProjectRoot(projectId);
+  const relativePath = `${PROJECT_CINEMA_LIBRARY_DIRECTORY}/pending-model-${crypto.randomUUID()}.glb`;
+  await ensureCheckedParents(root, relativePath);
+  return { relativePath, destinationPath: joinPath(root, relativePath) };
 }
 
 async function checkExistingParents(root: string, relativePath: string): Promise<void> {

@@ -36,8 +36,15 @@ export function isOpenModelJob(job: ModelJob) {
 }
 
 export interface ModelJobInput {
+  /** Ephemeral confirmation of the exact (possibly resized) bytes shown in the form. */
+  reviewDigests?: string[];
   /** Only the editable node keeps text. The receipt keeps its fingerprint. */
   prompt?: string;
+  /** Ephemeral. Never copy URLs, brush selections or instructions to a receipt. */
+  mesh?: { binding: CinemaBinding; instruction: string } & (
+    | { operation: 'edit'; scope: 'whole' | 'faces'; selection: number[] }
+    | { operation: 'segment'; granularity: 'coarse' | 'medium' | 'fine'; url?: string; originJobId?: string }
+  );
   profileId: string;
   connectionId: string;
   sourceIds: string[];

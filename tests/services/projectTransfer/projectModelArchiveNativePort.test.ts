@@ -545,10 +545,15 @@ describe('原生项目归档文件端口', () => {
     expect((failure as Error).message).not.toMatch(/\/Users\/private|不得进入错误的完整正文|chosen-output/);
   });
 
-  it('原生归档只选择已引用的新旧目录与角色候选，排除嵌套根的重复扫描', async () => {
+  it('原生归档只选择已引用的新旧目录、三维版本与角色候选，排除嵌套根的重复扫描', async () => {
     const { capture } = await setup();
     const role = 'Library/character-visual/character-visual-00000000-0000-4000-8000-000000000004-0.png';
     const current = 'archive-assets/new-output/generated.png';
+    const model = `director/library/${hash}.glb`;
+    const source = `director/library/${hash}.sculta`;
+    capture.aggregate.content.dramaAssets = { version: 2, characters: [], scenes: [], props: [],
+      cinemaModels: [{ id: 'car', name: '汽车', versions: [{ kind: 'glb', addedAt: 1,
+        file: { relativePath: model, sha256: hash, bytes: 3 }, source: { relativePath: source, sha256: hash, bytes: 3 } }] }] };
     capture.aggregate.content.originalWork = { relativePath: current } as NonNullable<typeof capture.aggregate.content.originalWork>;
     capture.aggregate.canvases = [{ id: 'canvas', projectId, episodeId: null, storageRootRef: rootA, epoch: 0, revision: 0,
       revisionScope: 'project', edges: [], groups: [], nodes: [{ id: 'role', data: { relativePath: role } }] }];
@@ -557,16 +562,16 @@ describe('原生项目归档文件端口', () => {
     native.inspect.mockImplementation((args: Record<string, unknown>) => args.assetsDir === physicalRoot
       ? [{ path: 'attachment.txt', bytes: 3, sha256: hash }, { path: `roots/${rootB}/same.png`, bytes: 3, sha256: hash },
         { path: 'imports/import-op-root-0/same.png', bytes: 3, sha256: hash }, { path: current, bytes: 3, sha256: hash },
-        { path: role, bytes: 3, sha256: hash }]
+        { path: role, bytes: 3, sha256: hash }, { path: model, bytes: 3, sha256: hash }, { path: source, bytes: 3, sha256: hash }]
       : [{ path: 'imports/import-op-root-1/same.png', bytes: 3, sha256: hash }]);
     const result = await createBoundProjectModelArchiveExportPort(projectId, '').inspectAssets(capture);
     expect(result.map((item) => [item.rootRef, item.path])).toEqual([
       [rootA, 'attachment.txt'], [rootA, 'imports/import-op-root-0/same.png'],
-      [rootA, current], [rootA, role], [rootB, 'imports/import-op-root-1/same.png'],
+      [rootA, current], [rootA, role], [rootA, model], [rootA, source], [rootB, 'imports/import-op-root-1/same.png'],
     ]);
     const calls = native.inspect.mock.calls.map(([args]) => args);
     expect(calls.map((args) => args.includeImportPaths)).toEqual([
-      ['imports/import-op-root-0/same.png', current, role], ['imports/import-op-root-1/same.png'],
+      ['imports/import-op-root-0/same.png', model, source, current, role], ['imports/import-op-root-1/same.png'],
     ]);
   });
   it('pack仅在当前IPC传目录和source路径，portable正文与物理包path保持分离且保任意原mediaId', async () => {

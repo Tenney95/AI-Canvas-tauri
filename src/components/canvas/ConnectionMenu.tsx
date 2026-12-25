@@ -3,6 +3,7 @@
  * 自动检测屏幕边界，避免溢出
  */
 import { memo } from 'react';
+import { Icon } from '@iconify/react';
 import type { NodeType } from '../../types';
 import type { BaseNodeData } from '../../types';
 import type { Node as RFNode } from '@xyflow/react';
@@ -33,11 +34,11 @@ const iconColors: Record<string, string> = {
   'ai-video': 'text-[var(--node-video-light)] bg-[var(--node-video-bg)]',
   'ai-audio': 'text-[var(--node-audio-light)] bg-[var(--node-audio-bg)]',
   'ai-animation': 'text-brand-light bg-brand/10',
+  'ai-3d': 'text-brand-light bg-brand/10',
   'ai-panorama': 'text-[var(--node-panorama-light)] bg-[var(--node-panorama-bg)]',
 };
 
 const MENU_W = 260;
-const MENU_H = 350; // header + 6 items max
 
 function ConnectionMenu({
   visible,
@@ -54,7 +55,8 @@ function ConnectionMenu({
   const items = connectionMenuMap[sourceNodeType];
   if (!visible || !items?.length) return null;
 
-  const { left, top } = calcFixedPosition(position.x, position.y, MENU_W, MENU_H);
+  const height = items.length > 6 ? 400 : 350;
+  const { left, top } = calcFixedPosition(position.x, position.y, MENU_W, height);
   // 避让后仍从实际松手点展开。短菜单可能小于估算高度，将原点限制在表面内。
   const transformOrigin = `clamp(0px, ${position.x - left}px, 100%) clamp(0px, ${position.y - top}px, 100%)`;
 
@@ -62,7 +64,7 @@ function ConnectionMenu({
     <div
       ref={menuRef}
       className="ui-menu ui-scroll canvas-connection-menu nowheel"
-      style={{ left, top, width: MENU_W, maxHeight: `min(${MENU_H}px, 100vh - 16px)`, transformOrigin }}
+      style={{ left, top, width: MENU_W, maxHeight: `min(${height}px, 100vh - 16px)`, transformOrigin }}
     >
       {/* Header */}
       <div className="px-3 py-2.5 border-b border-canvas-border">
@@ -87,7 +89,7 @@ function ConnectionMenu({
               className="ui-menu__item"
             >
               <div className={`w-8 h-8 rounded-md ${color} flex items-center justify-center shrink-0`}>
-                {opt.type === 'ai-panorama' ? (
+                {opt.type === 'ai-3d' ? <Icon icon="lucide:box" width={16} /> : opt.type === 'ai-panorama' ? (
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <circle cx="12" cy="12" r="10" />
                     <ellipse cx="12" cy="12" rx="6" ry="10" />

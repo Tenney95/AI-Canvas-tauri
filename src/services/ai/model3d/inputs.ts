@@ -1,9 +1,8 @@
 import type { ModelJobInput } from '../../../types/model3dJob';
+import { isModelImageSource } from '../../../types/model3d';
 import { useAppStore } from '../../../store/useAppStore';
 import { isLocalMediaUrl } from '../../../utils/mediaUrl';
-import { parseRasterImageDimensions } from '../../rasterImageDimensions';
-import { createMediaDataUrlBudget, readFileToDataUrl } from '../../fs/mediaDataUrlRead';
-import { decodeDataUrlBytesAsync } from '../../mediaDataUrl';
+import { reviewModelImages } from './imageInput';
 import { collectConnectedReferenceMedia } from '../connectedReferenceMedia';
 import type { ModelProfile } from './catalog';
 import { fingerprint, type ModelAdapter } from './transport';
@@ -23,24 +22,10 @@ export function modelImages(nodeId: string, state: Sources = useAppStore.getStat
   return collectConnectedReferenceMedia(nodeId, state).references.flatMap((item) => {
     if (item.kind !== 'image' || !item.sourceNodeId || seen.has(item.sourceNodeId) || !isLocalMediaUrl(item.url)) return [];
     const source = state.nodes.find((n) => n.id === item.sourceNodeId);
-    if (!source || !['ai-image', 'source-image', 'ai-panorama'].includes(source.data.type)) return [];
+    if (!source || !isModelImageSource(source.data.type)) return [];
     seen.add(item.sourceNodeId);
     return [{ id: item.sourceNodeId, label: source.data.label, url: item.url }];
   });
-}
-
-async function readImage(profile: ModelProfile, url: string, signal: AbortSignal) {
-  const dataUrl = await readFileToDataUrl(url, { signal, kind: 'image',
-    dataUrlBudget: createMediaDataUrlBudget('三维建模参考图', profile.maxImageBytes) });
-  if (!dataUrl || !/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(dataUrl)) throw new Error('请选择本地 PNG、JPEG 或 WebP 图片');
-  const bytes = await decodeDataUrlBytesAsync(dataUrl, { maxBytes: profile.maxImageBytes, signal });
-  const size = parseRasterImageDimensions(bytes);
-  const raster = bytes[0] === 0x89 && bytes[1] === 0x50 || bytes[0] === 0xff && bytes[1] === 0xd8
-    || String.fromCharCode(...bytes.subarray(8, 12)) === 'WEBP';
-  if (!raster || !size || [size.width, size.height].some((n) => n < profile.minSide || n > profile.maxSide)) {
-    throw new Error('图片尺寸或格式不符合建模要求');
-  }
-  return dataUrl;
 }
 
 export async function prepareModelInput(nodeId: string, profile: ModelProfile, input: ModelJobInput,
@@ -59,12 +44,18 @@ export async function prepareModelInput(nodeId: string, profile: ModelProfile, i
     if (!prompt || prompt.length > (profile.maxPrompt ?? 0)) throw new Error('请检查建模描述和字符上限');
   } else {
     const sources = modelImages(nodeId);
-    for (const id of ids) {
+    const urls = ids.map((id) => {
       const source = sources.find((item) => item.id === id);
       if (!source) throw new Error('请检查连线图片和建模参数');
-      images.push(await readImage(profile, source.url, signal));
+      return source.url;
+    });
+    const prepared = await reviewModelImages(profile, urls, signal);
+    const approved = input.reviewDigests;
+    if ((approved && (approved.length !== prepared.length || prepared.some((row, i) => approved[i] !== row.digest)))
+      || (!approved && prepared.some((row) => row.resized) && !('inputHash' in input))) {
+      throw new Error('参考图已变化，请重新核对后提交');
     }
-    if (new Set(images).size !== images.length) throw new Error('请使用不同视角的图片');
+    images.push(...prepared.map((image) => image.dataUrl));
   }
   const payload = adapter.build(profile, { images, prompt, faces: input.faces });
   return { payload, inputHash: await fingerprint([profile.id, input.sourceIds, payload]) };

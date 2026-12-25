@@ -3,6 +3,7 @@ import { PerspectiveCamera, Vector3 } from 'three';
 import { useAppStore } from '../../src/store/useAppStore';
 import { saveDataUrlToProjectData } from '../../src/services/fileService';
 import { createUiNodeData } from '../../src/services/uiNodeCreationData';
+import { getConnectionMenuOptions } from '../../src/hooks/useConnectionDropMenu';
 import { collectConnectedReferenceMedia } from '../../src/services/ai/connectedReferenceMedia';
 import { initialModelView, modelView, readModel3D, type Model3DState } from '../../src/types/model3d';
 import { writeModelToCanvas, type ModelOutput } from '../../src/services/director/cinema/modelCanvas';
@@ -32,6 +33,37 @@ beforeEach(() => {
     dramaAssets: { ...state().dramaAssets, cinemaModels: [{ id: 'car', name: '赛车', versions: [version] }] },
     nodes: [{ id: 'box', type: 'ai-3d', position: { x: 12, y: 2 }, data: createUiNodeData('ai-3d', '模型') }] });
   vi.mocked(saveDataUrlToProjectData).mockReset().mockResolvedValue(saved);
+});
+
+describe('3D reference connections', () => {
+  it('accepts multi-view input for a new or existing node without using a model cover as a batch output', () => {
+    const sources = ['front', 'side'].map((id) => ({
+      id, type: 'ai-image', data: createUiNodeData('ai-image', id, 'source'), position: { x: 22, y: 15 },
+    }));
+    const box = state().nodes[0];
+    useAppStore.setState({ nodes: [...sources, box] });
+    expect(state().connectSelectedNodes(['front', 'side'], 'box', projectId)).toBe(2);
+    expect(state().connectSelectedNodes(['front', 'side'], 'box', projectId)).toBe(0);
+    expect(state().connectSelectedNodes(['box', 'side'], 'front', projectId)).toBe(0);
+    const copy = { ...box, id: 'second', data: createUiNodeData('ai-3d', '3D') };
+    expect(state().addNodeFromSelection(copy, ['side', 'front'], projectId)).toBe(true);
+    expect(state().edges.filter((e) => e.target === 'second').map((e) => e.source)).toEqual(['side', 'front']);
+    expect(state().history).toHaveLength(2);
+    expect(getConnectionMenuOptions('__image_selection__', 'output').map((o) => o.type)).toContain('ai-3d');
+    expect(getConnectionMenuOptions('__selection__', 'output').map((o) => o.type)).not.toContain('ai-3d');
+    expect(getConnectionMenuOptions('ai-3d', 'output')).toEqual([]);
+  });
+  it('rejects mixed media and hidden batch targets', () => {
+    const sources = ['front', 'side'].map((id) => ({
+      id, type: 'ai-image', data: createUiNodeData('ai-image', id, 'source'), position: { x: 0, y: 0 },
+    }));
+    const box = state().nodes[0];
+    const video = { ...sources[1], id: 'clip', type: 'ai-video', data: createUiNodeData('ai-video', 'video') };
+    useAppStore.setState({ nodes: [...sources, box, video] });
+    expect(state().connectSelectedNodes(['front', 'clip'], 'box', projectId)).toBe(0);
+    expect(state().addNodeFromSelection({ ...box, id: 'hidden', hidden: true }, ['side', 'front'], projectId)).toBe(false);
+    expect(state().edges).toHaveLength(0);
+  });
 });
 
 describe('portable 3D camera', () => {

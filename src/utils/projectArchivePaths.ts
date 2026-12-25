@@ -4,8 +4,10 @@ export const LEGACY_PROJECT_ARCHIVE_ASSETS_DIRECTORY = 'imports';
 export const PROJECT_ARCHIVE_ASSETS_DIRECTORIES = [PROJECT_ARCHIVE_ASSETS_DIRECTORY, LEGACY_PROJECT_ARCHIVE_ASSETS_DIRECTORY] as const;
 export const PROJECT_MANUSCRIPT_VERSIONS_DIRECTORY = 'manuscripts/episode-script-versions';
 export const PROJECT_CHARACTER_VISUAL_DIRECTORY = 'Library/character-visual';
+export const PROJECT_CINEMA_LIBRARY_DIRECTORY = 'director/library';
 export const REFERENCE_ONLY_PROJECT_ASSET_DIRECTORIES = [
   ...PROJECT_ARCHIVE_ASSETS_DIRECTORIES, PROJECT_MANUSCRIPT_VERSIONS_DIRECTORY, PROJECT_CHARACTER_VISUAL_DIRECTORY,
+  PROJECT_CINEMA_LIBRARY_DIRECTORY,
 ] as const;
 
 export function isProjectArchiveAssetsDirectory(segment: string): boolean {
@@ -28,7 +30,7 @@ export function isNativeProjectUpdateSourceRef(sourceRef: string | undefined, op
   return typeof sourceRef === 'string' && projectArchiveAssetSuffix(sourceRef) === `native-update-${operationId}`;
 }
 
-/** 版本稿与角色草稿和归档发布一样，只在有明确引用时进入项目包。 */
+/** 版本稿、角色草稿、三维库和归档发布只在有明确引用时进入项目包。 */
 export function isReferenceOnlyProjectAssetPath(path: string): boolean {
   const normalized = path.toLowerCase();
   return REFERENCE_ONLY_PROJECT_ASSET_DIRECTORIES.some((directory) => normalized.startsWith(`${directory.toLowerCase()}/`));

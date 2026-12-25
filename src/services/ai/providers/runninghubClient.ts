@@ -22,8 +22,8 @@ function requestSignal(signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(120_000);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
-async function request(url: string, init: RequestInit, taskQuery = false): Promise<Response> {
-  try { return await corsSafeFetch(url, init); }
+async function request(url: string, init: RequestInit, taskQuery = false, sensitive = false): Promise<Response> {
+  try { return await (sensitive ? corsSafeFetch(url, init, { sensitive: true }) : corsSafeFetch(url, init)); }
   catch (error) {
     // 原生网络异常可能包含带 apiKey 的查询 URL，不能把原文交给 UI/Agent 持久化。
     const aborted = init.signal?.aborted;
@@ -75,6 +75,7 @@ export async function uploadRunningHubMedia(
   mediaUrl: string,
   kind: RunningHubMediaKind,
   signal?: AbortSignal,
+  options?: { sensitive: boolean },
 ): Promise<{ filename: string; url: string }> {
   const source = new URL(mediaUrl);
   if (!['http:', 'https:', 'asset:', 'blob:', 'data:'].includes(source.protocol) || source.username || source.password) throw new Error('不支持的参考素材地址');
@@ -107,7 +108,7 @@ export async function uploadRunningHubMedia(
   form.append('file', blob, `reference.${extension}`);
   const uploaded = await parseResponse(await request(`${connection.baseUrl}/openapi/v2/media/upload/binary`, {
     method: 'POST', headers: { Authorization: `Bearer ${connection.apiKey}` }, body: form, signal: activeSignal,
-  }), [0, 200]);
+  }, false, options?.sensitive), [0, 200]);
   const data = uploaded.data as Record<string, unknown> | undefined;
   const filename = data?.fileName ?? data?.filename;
   if (typeof filename !== 'string' || !filename || typeof data?.download_url !== 'string' || !/^https?:\/\//.test(data.download_url)) throw new Error('RunningHub 上传未返回有效文件名和地址');

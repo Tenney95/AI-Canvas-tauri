@@ -1,6 +1,10 @@
 import { cinemaBinding, type CinemaBinding } from './cinemaLibrary';
 import type { Vec3 } from './directorCinema';
 
+export function isModelImageSource(type: string | undefined) {
+  return type === 'ai-image' || type === 'source-image' || type === 'ai-panorama';
+}
+
 export const MODEL_FRAMES = ['1:1', '16:9', '9:16'] as const;
 export type ModelFrame = (typeof MODEL_FRAMES)[number];
 export interface ModelView {

@@ -823,7 +823,14 @@ fn meshy_receipts_ignore_large_task_input_and_drop_other_formats() {
 #[test]
 fn model3d_task_requests_are_bounded_and_exact() {
     let base = "https://api.meshy.ai/openapi/v2";
-    for action in ["text-to-3d", "image-to-3d", "multi-image-to-3d"] {
+    for site in ["cn", "ai"] {
+        for model in ["hitem3d-v2", "hunyuan3d-v3.1"] {
+            let url = format!("https://www.runninghub.{site}/openapi/v2/{model}/image-to-3d");
+            assert!(is_model3d_task_request(&test_request(url.clone(), "POST")));
+            assert!(!is_model3d_task_request(&test_request(format!("{url}/other"), "POST")));
+        }
+    }
+    for action in ["text-to-3d", "image-to-3d", "multi-image-to-3d", "model-edit"] {
         let url = format!("{base}/{action}");
         assert!(is_model3d_task_request(&test_request(url.clone(), "POST")));
         assert!(!is_model3d_task_request(&test_request(url, "GET")));

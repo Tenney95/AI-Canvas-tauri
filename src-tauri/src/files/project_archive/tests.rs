@@ -594,14 +594,15 @@ fn scoped_scan_only_includes_selected_archive_assets_versions_and_candidates() {
     fixture.write("manuscripts/ordinary.txt", b"handwritten");
     fixture.write("Library/ordinary.png", b"ordinary");
     let selected = ["imports/previous/keep.txt", "archive-assets/current/keep.txt",
-        "manuscripts/episode-script-versions/keep.txt", "Library/character-visual/keep.png"]
+        "manuscripts/episode-script-versions/keep.txt", "Library/character-visual/keep.png",
+        "director/library/keep.glb", "director/library/keep.sculta"]
         .map(str::to_owned);
     for path in &selected { fixture.write(path, b"selected"); }
     for path in ["archive-assets/current/stale.txt", "manuscripts/episode-script-versions/stale.txt",
-        "Library/character-visual/stale.png"] {
+        "Library/character-visual/stale.png", "director/library/unpublished.glb"] {
         fixture.write(path, b"must not be scanned");
     }
-    let assets = inspect_assets_scoped(&fixture.0, Some(&selected), None, 6, 100).unwrap();
+    let assets = inspect_assets_scoped(&fixture.0, Some(&selected), None, 8, 100).unwrap();
     let mut expected = selected.to_vec();
     expected.extend(["Library/ordinary.png".to_owned(), "manuscripts/ordinary.txt".to_owned()]);
     expected.sort();

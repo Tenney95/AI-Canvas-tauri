@@ -91,7 +91,8 @@ function inspect(bytes: Uint8Array, allowMaps: boolean) {
   }
   for (const root of scenes[0].nodes) walk(root, 0);
   if (!triangles) return fail();
-  return { stats: { triangles, vertices, primitiveCount }, textures };
+  return { stats: { triangles, vertices, primitiveCount }, textures,
+    singlePrimitive: meshes.length === 1 && primitiveCount === 1 && seen.size === nodes.length };
 }
 
 export function libraryFinish(material: THREE.MeshStandardMaterial): CinemaFinish {
@@ -104,7 +105,7 @@ export function libraryFinish(material: THREE.MeshStandardMaterial): CinemaFinis
 
 export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal, mode: 'shot' | 'viewer' = 'shot') {
   signal.throwIfAborted();
-  const { stats, textures } = inspect(bytes, mode === 'viewer');
+  const { stats, textures, singlePrimitive } = inspect(bytes, mode === 'viewer');
   const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
   signal.throwIfAborted();
   const manager = new THREE.LoadingManager().setURLModifier(fail);
@@ -160,14 +161,15 @@ export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal, 
     const roots = scene.children.length === 1 ? scene.children[0].children : scene.children;
     const duplicates = new Set<string>();
     for (const root of roots) {
-      if (!root.children.length || root instanceof THREE.Mesh) continue;
+      if (!(root instanceof THREE.Mesh) && !root.children.length) continue;
       let name: string;
       try { name = modelLabel(root.userData.name ?? root.name); } catch { continue; }
       if (groups.has(name)) duplicates.add(name);
       groups.set(name, root);
     }
     for (const name of duplicates) groups.delete(name);
-    return { scene, bounds, stats, groups, dispose, textured: maps.length > 0 };
+    return { scene, bounds, stats, groups, dispose, textured: maps.length > 0,
+      editable: singlePrimitive && !maps.length ? meshes[0] : undefined };
   } catch (cause) {
     dispose();
     throw cause;

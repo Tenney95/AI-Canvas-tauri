@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CinemaLibraryPanel from '../../src/components/director/CinemaLibraryPanel';
 import ModelStudio from '../../src/components/director/ModelStudio';
+import ModelGenerationForm from '../../src/components/director/ModelGenerationForm';
+import { initialModelView } from '../../src/types/model3d';
 import DirectorCinemaDialog from '../../src/components/director/DirectorCinemaDialog';
 import { type CinemaEditor, useCinemaEditor } from '../../src/components/director/useCinemaEditor';
 import { useAppStore } from '../../src/store/useAppStore';
@@ -46,6 +48,25 @@ function editorWithModels(models: CinemaModelEntry[]) {
 }
 
 describe('Project 3D asset panel', () => {
+  it('only offers geometry changes for the full version bound to the current node and never includes its source file', () => {
+    editorWithModels([entry]);
+    const binding = { kind: 'glb' as const, modelId: entry.id, revision: entry.versions[0].file.sha256 };
+    const visible = { binding, view: initialModelView() };
+    useAppStore.setState({ nodes: [{ id: 'model', type: 'ai-3d', position: { x: 0, y: 0 },
+      data: { type: 'ai-3d', label: '赛车', model3d: visible } }] });
+    const form = (initial: 'edit' | 'segment', modelId = entry.id) => renderToStaticMarkup(
+      <ModelGenerationForm initial={initial} locked={false} nodeId="model" jobs={[]}
+        visible={{ ...visible, binding: { ...binding, modelId } }} submit={vi.fn()} />);
+    const edit = form('edit');
+    expect(edit).toContain('刷选');
+    expect(edit).toContain('将完整原始 GLB、选区和指令发给 Meshy');
+    expect(edit).not.toContain('.sculta');
+    expect(edit).toContain('请先配置对应的三维建模连接');
+    const segment = form('segment');
+    expect(segment).toContain('同版 GLB 地址');
+    expect(segment).not.toContain('允许改变整个模型');
+    expect(form('edit', 'same-digest-other-asset')).toContain('请先把完整 GLB 保存到 3D 模型节点');
+  });
   it('can start a procedural model with no director or asset in the project', () => {
     editorWithModels([]);
     const html = renderToStaticMarkup(<ModelStudio request={{ projectId: 'project', newShape: true }} />);

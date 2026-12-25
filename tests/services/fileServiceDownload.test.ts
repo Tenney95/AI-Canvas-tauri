@@ -131,7 +131,35 @@ function mockMediaDisk(initial: Record<string, Uint8Array> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('generated GLB download boundary', () => {
+  it('verifies the staged file and removes the temporary copy after reading', async () => {
+    mocks.invoke.mockReset().mockResolvedValueOnce({ contentType: 'model/gltf-binary', totalBytes: 4 });
+    mocks.ensureProjectDataDir.mockResolvedValue('/project/data');
+    mocks.exists.mockResolvedValue(true);
+    mocks.lstat.mockReset().mockImplementation(async (path: string) => path.endsWith('.glb')
+      ? { isFile: true, size: 4 } : { isDirectory: true });
+    const header = Uint8Array.of(103, 108, 84, 70);
+    mocks.readFile.mockReset().mockResolvedValueOnce(header);
+    mocks.remove.mockReset().mockResolvedValue(undefined);
+    try {
+      const bytes = await downloadModelGlb('native-test', 'https://cdn.example/model.glb', {});
+      const destination = mocks.invoke.mock.calls[0][1].destinationPath;
+      expect(bytes).toEqual(header);
+      expect(mocks.readFile).toHaveBeenCalledExactlyOnceWith(destination);
+      expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(destination);
+    } finally {
+      mocks.exists.mockResolvedValue(false);
+      mocks.readFile.mockReset();
+    }
+  });
+  it('refuses a linked model directory before transferring', async () => {
+    mocks.invoke.mockReset();
+    mocks.ensureProjectDataDir.mockResolvedValue('/project/data');
+    mocks.lstat.mockReset().mockResolvedValueOnce({ isDirectory: true }).mockResolvedValueOnce({ isSymlink: true });
+    await expect(downloadModelGlb('native-test', 'https://cdn.example/model.glb', {})).rejects.toThrow('符号链接');
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
   it('uses the bounded native GLB mode with no explicit credentials and only cleans up a successful stage', async () => {
+    mocks.lstat.mockReset().mockResolvedValue({ isDirectory: true, isSymlink: false });
     mocks.isTauriEnv.mockReturnValue(true);
     mocks.ensureProjectDataDir.mockResolvedValue('/project/data');
     mocks.remove.mockReset().mockResolvedValue(undefined);
@@ -141,6 +169,7 @@ describe('generated GLB download boundary', () => {
     const [command, args] = mocks.invoke.mock.calls[0];
     expect(command).toBe('download_file_streamed');
     expect(args).toMatchObject({ expectedMediaKind: 'glb', url });
+    expect(args.destinationPath).toMatch(/^\/project\/data\/director\/library\/pending-model-[\da-f-]{36}\.glb$/);
     expect(args).not.toHaveProperty('downloadAccess');
     expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(args.destinationPath);
     mocks.invoke.mockRejectedValueOnce(new Error('failed'));

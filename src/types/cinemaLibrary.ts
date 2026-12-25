@@ -1,6 +1,6 @@
 /** The catalog owns portable file references. Shots only pin a model and a content digest. */
 import type { ProjectFileReference } from '../services/fs/projectFiles';
-import { projectArchiveAssetSuffix } from '../utils/projectArchivePaths';
+import { projectArchiveAssetSuffix, PROJECT_CINEMA_LIBRARY_DIRECTORY } from '../utils/projectArchivePaths';
 import type { Vec3 } from './directorCinema';
 
 export const MODEL_LIMITS = {
@@ -63,7 +63,7 @@ export function cinemaBinding(value: unknown): CinemaBinding {
 }
 
 export function modelPath(kind: 'glb' | 'shape' | 'sculta', hash: string) {
-  return `director/library/${hash}.${kind === 'shape' ? 'json' : kind}`;
+  return `${PROJECT_CINEMA_LIBRARY_DIRECTORY}/${hash}.${kind === 'shape' ? 'json' : kind}`;
 }
 
 export function modelFile(value: unknown, kind: 'glb' | 'shape' | 'sculta'): ProjectFileReference {

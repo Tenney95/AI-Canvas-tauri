@@ -1,16 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { useT } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
-import { MODEL_PROFILES, modelConnections, modelOperation, type ModelProfile } from '../../services/ai/model3d/catalog';
+import { MODEL_PROFILES, modelConnections, modelOperation, needsModel, type ModelProfile } from '../../services/ai/model3d/catalog';
 import { modelImages, modelTexts } from '../../services/ai/model3d/inputs';
-import type { ModelJobInput } from '../../types/model3dJob';
+import { reviewModelImages, type ModelImageReview } from '../../services/ai/model3d/imageInput';
+import type { Model3DState, ModelView } from '../../types/model3d';
+import type { ModelJob, ModelJobInput } from '../../types/model3dJob';
+import ModelGeometryForm from './ModelGeometryForm';
 import Select from '../shared/Select';
 
 interface Props {
+  jobs: ModelJob[];
+  initial?: 'edit' | 'segment';
+  visible?: Model3DState;
   nodeId: string;
   locked: boolean;
-  submit: (input: ModelJobInput) => void;
+  submit: (input: ModelJobInput, view?: ModelView) => void;
 }
 
 function suggestedProfile(nodeId: string) {
@@ -24,8 +30,9 @@ function suggestedProfile(nodeId: string) {
 
 export default function ModelGenerationForm(props: Props) {
   const t = useT();
-  const [profile, setProfile] = useState(() => suggestedProfile(props.nodeId));
-  return <fieldset disabled={props.locked} className="mx-auto flex w-full max-w-xl flex-col gap-3 py-2">
+  const [profile, setProfile] = useState(() => MODEL_PROFILES.find((item) => item.operation === props.initial)
+    ?? suggestedProfile(props.nodeId));
+  return <fieldset disabled={props.locked} className={`mx-auto flex w-full min-w-0 flex-col gap-3 py-2 ${needsModel(profile) ? 'flex-1' : 'max-w-xl'}`}>
     <div className="ui-field">
       <label className="ui-label">{t('建模服务')}</label>
       <Select value={profile.id} aria-label={t('建模服务')} disabled={props.locked}
@@ -36,7 +43,24 @@ export default function ModelGenerationForm(props: Props) {
   </fieldset>;
 }
 
-function Parameters({ nodeId, profile, submit, locked }: Props & { profile: ModelProfile }) {
+function useImageReview(profile: ModelProfile, [a, b, c, d]: (string | undefined)[]) {
+  const urls = useMemo(() => [a, b, c, d].filter((url): url is string => !!url), [a, b, c, d]);
+  const [review, setReview] = useState<{ urls: string[]; images?: ModelImageReview[]; error?: string }>();
+  useEffect(() => {
+    if (!urls.length) return;
+    const controller = new AbortController();
+    void reviewModelImages(profile, urls, controller.signal).then((images) => {
+      if (!controller.signal.aborted) setReview({ urls, images });
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setReview({ urls, error: cause instanceof Error && cause.message === '请使用不同视角的图片'
+        ? cause.message : '请使用不超过 32 MiB、3200 万像素的本地 PNG、JPEG 或 WebP，并检查最短边。' });
+    });
+    return () => controller.abort();
+  }, [profile, urls]);
+  return urls.length && review?.urls === urls ? review : undefined;
+}
+
+function Parameters({ nodeId, profile, submit, locked, jobs, visible }: Props & { profile: ModelProfile }) {
   const t = useT();
   const providers = useAppStore((s) => s.config.providers);
   const nodes = useAppStore((s) => s.nodes);
@@ -57,9 +81,12 @@ function Parameters({ nodeId, profile, submit, locked }: Props & { profile: Mode
   const connection = connections.find((item) => item.id === connectionId);
   const prompt = sourceIds.length ? texts.find((item) => item.id === sourceIds[0])?.text ?? '' : draft;
   const values = text ? [prompt] : sourceIds.map((id) => images.find((item) => item.id === id)?.url);
+  const review = useImageReview(profile, text || needsModel(profile) ? [] : values);
+  const reviewDigests = review?.images?.map((image) => image.digest);
   const valid = text ? !!prompt.trim() && prompt.length <= (profile.maxPrompt ?? 0)
-    : values.every(Boolean) && values.length >= (multi ? 2 : 1) && values.length <= (profile.maxImages ?? 1);
-  const info = JSON.stringify([connectionId, sourceIds, faces]);
+    : values.every(Boolean) && values.length >= (multi ? 2 : 1) && values.length <= (profile.maxImages ?? 1)
+      && reviewDigests?.length === values.length;
+  const info = JSON.stringify([connectionId, sourceIds, faces, reviewDigests]);
   const config = providers[connectionId];
   const confirmed = !!approved && approved.info === info && approved.config === config
     && values.every((value, i) => value === approved.values[i]);
@@ -80,6 +107,8 @@ function Parameters({ nodeId, profile, submit, locked }: Props & { profile: Mode
           state.openApiKeySettings();
         }}>{t('添加厂商')}</button>
       </div>}
+    {needsModel(profile) ? <ModelGeometryForm key={connectionId} nodeId={nodeId} jobs={jobs}
+      visible={visible} profile={profile} locked={locked} connectionId={connection?.id} submit={submit} /> : <>
     {text ? <section className="ui-field">
       {texts.length > 0 && <Select value={sourceIds[0] ?? ''} aria-label={t('描述来源')} disabled={locked}
         options={[{ value: '', label: t('手动输入') }, ...texts.map(({ id, label }) => ({ value: id, label }))]}
@@ -94,20 +123,27 @@ function Parameters({ nodeId, profile, submit, locked }: Props & { profile: Mode
       {images.length ? <div className="flex flex-wrap gap-2">
         {images.map((image) => {
           const index = sourceIds.indexOf(image.id);
+          const prepared = review?.images?.[index];
           return <button key={image.id} type="button" aria-pressed={index >= 0}
             disabled={multi && index < 0 && sourceIds.length >= (profile.maxImages ?? 1)} onClick={() => toggleImage(image.id)}
             className={`flex w-28 flex-col gap-1 rounded-lg border p-1 text-xs ${index >= 0 ? 'border-brand' : 'border-canvas-border'}`}>
-            <img src={image.url} alt={image.label} className="h-24 w-full rounded object-contain" />
+            <img src={prepared?.dataUrl ?? image.url} alt={image.label} className="h-24 w-full rounded object-contain" />
             <span className="flex w-full items-center gap-1">
               {index >= 0 && (multi ? <b>{index === 0 ? t('正面') : index + 1}</b> : <Icon icon="lucide:check-circle" width={13} />)}
               <span className="truncate">{image.label}</span>
             </span>
+            {prepared && <span className="ui-hint tabular-nums">{prepared.width} × {prepared.height}
+              <br />{(prepared.bytes / 1048576).toFixed(2)} MiB</span>}
           </button>;
         })}
       </div> : <p className="ui-hint">{t('请先将本地图片连到 3D 模型节点')}</p>}
       {multi && <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm"
         onClick={() => { setSources([]); setApproved(undefined); }}>{t('重新选择')}</button>}
       <p className="ui-hint">PNG / JPEG / WebP · {profile.minSide}–{profile.maxSide} px · ≤ {profile.maxImageBytes / 1048576} MiB</p>
+      {!!values.length && values.every(Boolean) && !review && <span className="ui-spinner" />}
+      {review?.error && <p role="alert" className="ui-alert ui-alert--info text-xs">{t(review.error)}</p>}
+      {review?.images?.some((image) => image.resized) && <p className="ui-hint">
+        {t('已在本机缩小超限图片，提交时只发送上方预览的副本，原图保持不变。')}</p>}
       {profile.texture && <p className="ui-hint">{t('此版本含贴图，可查看和出图，暂不支持电影镜头。')}</p>}
     </section>}
     {profile.faces && <div className="ui-field">
@@ -117,7 +153,8 @@ function Parameters({ nodeId, profile, submit, locked }: Props & { profile: Mode
         options={profile.faces.map((n) => ({ value: String(n), label: n.toLocaleString() }))} />
     </div>}
     <p className="ui-alert ui-alert--info text-xs">
-      {t('试验功能。结果必须通过本地静态 GLB 校验，格式不兼容也可能计费。')} {t('预计费用')} {profile.price} · {t('以服务商账单为准')}
+      {t('试验功能。结果必须通过本地静态 GLB 校验，格式不兼容也可能计费。')} {profile.price
+        ? t('预计费用') + ' ' + profile.price : t('提交前请在厂商控制台确认价格')} · {t('以服务商账单为准')}
     </p>
     <label className="flex items-center gap-2 text-sm">
       <input type="checkbox" disabled={!connection || !valid} checked={confirmed}
@@ -128,8 +165,9 @@ function Parameters({ nodeId, profile, submit, locked }: Props & { profile: Mode
       onClick={() => {
         if (!valid || !connection || !confirmed) return;
         setApproved(undefined);
-        submit({ profileId: profile.id, connectionId: connection.id, sourceIds, faces,
+        submit({ profileId: profile.id, connectionId: connection.id, sourceIds, faces, reviewDigests,
           ...(text && !sourceIds.length && { prompt }) });
       }}>{t('提交建模任务')}</button>
+    </>}
   </>;
 }
