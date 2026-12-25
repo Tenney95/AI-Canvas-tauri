@@ -1,0 +1,13 @@
+.model-studio {
+  width: min(94vw, 1080px);
+  height: min(88vh, 820px);
+  color: var(--theme-text);
+  --cinema-line: 1px solid var(--theme-border);
+}
+.model-studio .cinema-model-preview { flex: 1 0 210px; min-height: 210px; }
+.model-studio .cinema-model-preview small {
+  background: var(--theme-card);
+  color: var(--theme-text-secondary);
+  border-radius: var(--ui-radius-sm);
+  padding: 3px 7px;
+}

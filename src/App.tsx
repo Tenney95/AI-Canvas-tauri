@@ -67,6 +67,7 @@ const SettingsPanel = lazy(() => import('./components/SettingsPanel'));
 const AINodeDialog = lazy(() => import('./components/nodes/AINodeDialog'));
 const WorkflowPanel = lazy(() => import('./components/WorkflowPanel'));
 const AssetsPanel = lazy(() => import('./components/AssetsPanel'));
+const ModelStudio = lazy(() => import('./components/director/ModelStudio'));
 const CharacterLibraryPanel = lazy(() => import('./components/CharacterLibraryPanel'));
 const OutputHistoryPanel = lazy(() => import('./components/OutputHistoryPanel'));
 const ChatPanel = lazy(() => import('./components/chat/ChatPanel'));
@@ -256,6 +257,12 @@ export default function App() {
   const projectLoadStatus = useAppStore((state) => state.projectLoadStatus);
   const nativeProjectWriteBlock = useAppStore((state) => state.nativeProjectWriteBlock);
   const currentProjectId = useAppStore((state) => state.currentProjectId);
+  const modelStudio = useAppStore((state) => state.modelStudio);
+  useEffect(() => {
+    if (modelStudio && (modelStudio.projectId !== currentProjectId || projectLoadStatus !== 'ready')) {
+      useAppStore.getState().setModelStudio(null);
+    }
+  }, [currentProjectId, modelStudio, projectLoadStatus]);
   const switchingProjectName = useAppStore((state) => state.switchingProjectName);
   const isCreatingProject = useAppStore((state) => state.isCreatingProject);
   const isReturningToStartPage = useAppStore((state) => state.isReturningToStartPage);
@@ -912,6 +919,13 @@ export default function App() {
             {mountAssets && <AssetsPanel />}
           </Suspense>
         </LazyLoadBoundary>
+        {modelStudio && modelStudio.projectId === currentProjectId && projectLoadStatus === 'ready' && (
+          <LazyLoadBoundary label="三维模型">
+            <Suspense fallback={<LazyLoadFallback label="三维模型" />}>
+              <ModelStudio request={modelStudio} />
+            </Suspense>
+          </LazyLoadBoundary>
+        )}
         <LazyLoadBoundary label="角色库">
           <Suspense fallback={<LazyLoadFallback label="角色库" />}>
             {mountCharacters && <CharacterLibraryPanel />}

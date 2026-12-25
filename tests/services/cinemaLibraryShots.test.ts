@@ -4,7 +4,7 @@ import { readVerifiedProjectFile, writeImmutableProjectFile } from '../../src/se
 import { cinemaExample } from '../../src/services/director/cinema/blueprints';
 import { loadCinemaScene, saveCinemaScene } from '../../src/services/director/cinema/service';
 import { switchActorModel } from '../../src/services/director/cinema/library';
-import { importCinemaModel } from '../../src/services/director/cinema/libraryFiles';
+import { importCinemaModel, importProjectModel } from '../../src/services/director/cinema/libraryFiles';
 import { findLinkedShots, syncLinkedShots } from '../../src/services/director/cinema/libraryShots';
 import { captureExchangeSnapshot, materializeExchangeSnapshot } from '../../src/services/projectTransfer/projectExchangeDomain';
 import type { ProjectSaveData } from '../../src/services/storageService';
@@ -59,6 +59,37 @@ async function setup() {
   const { links } = await findLinkedShots('one', desired, controller().signal);
   return { links, desired, saved, next, model };
 }
+
+describe('project library without a director node', () => {
+  it('reuses stored content and repairs a missing file without a new revision', async () => {
+    useAppStore.setState({ nodes: [] });
+    const context = { projectId, signal: controller().signal };
+    const input = { kind: 'shape' as const, actor };
+    const first = await importProjectModel(context, input, '飞行器');
+    files.clear();
+    const again = await importProjectModel(context, input, '飞行器');
+    expect(again.duplicate).toBe(true);
+    expect(again.entry.id).toBe(first.entry.id);
+    expect(again.entry.versions).toHaveLength(1);
+    expect(files.has(first.version.file.sha256)).toBe(true);
+    expect(state().nodes).toEqual([]);
+    expect(persist).toHaveBeenCalledOnce();
+  });
+
+  it.each(['cancel', 'project', 'catalog'])('does not publish over a stale %s', async (change) => {
+    const job = controller();
+    vi.mocked(writeImmutableProjectFile).mockImplementationOnce(async ({ reference }) => {
+      if (change === 'cancel') job.abort();
+      if (change === 'project') useAppStore.setState({ currentProjectId: 'other' });
+      if (change === 'catalog') useAppStore.setState({ dramaAssets: { ...state().dramaAssets, cinemaModels: [] } });
+      return { ...reference, created: true };
+    });
+    await expect(importProjectModel({ projectId, signal: job.signal }, { kind: 'shape', actor }, '模型'))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(persist).not.toHaveBeenCalled();
+    expect(state().dramaAssets.cinemaModels ?? []).toEqual([]);
+  });
+});
 
 describe('explicitly selected shot updates', () => {
   it('pins each shot, commits only selected replacements and undoes the batch once', async () => {

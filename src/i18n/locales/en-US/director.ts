@@ -298,6 +298,13 @@ const director: Record<string, string> = {
   "精渲网格无效": "Invalid Cycles mesh",
   "请先在三维资产库解除模型绑定": "Unlink the model in the 3D library first.",
   "三维资产引用无效": "Invalid 3D asset reference",
+  "三维模型": "3D models",
+  "导入 GLB，或在 AI 电影动画中选择「造型入库」。": "Import a GLB or choose “Save design” in AI Cinema.",
+  "程序造型": "Procedural design",
+  "选择三维模型": "Select a 3D model",
+  "三维资产版本缺失，请重新选择": "Model version missing. Select another version.",
+  "重置视角": "Reset view",
+  "拖动旋转 · 右键平移 · 滚轮缩放": "Drag to rotate · Right-drag to pan · Scroll to zoom",
 };
 
 export default director;

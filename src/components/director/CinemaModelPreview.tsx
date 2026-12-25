@@ -31,7 +31,8 @@ async function previewResource(projectId: string, version: CinemaModelVersion, s
 }
 
 /** Only the selected version owns a WebGL context. Nothing animates while the user is idle. */
-export default function CinemaModelPreview({ projectId, version, group, setGroup, locked }: {
+export default function CinemaModelPreview({ projectId, version, group, setGroup, locked, expanded = false }: {
+  expanded?: boolean;
   projectId: string; version: CinemaModelVersion; group: string; setGroup: (s: string) => void; locked: boolean;
 }) {
   const t = useT();
@@ -53,8 +54,8 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(34, 1, 0.01, 10000);
       const controls = new OrbitControls(camera, renderer.domElement);
-      controls.enablePan = false;
-      controls.enableZoom = false;
+      controls.enablePan = expanded;
+      controls.enableZoom = expanded;
       const key = new THREE.DirectionalLight(0xfff4de, 3.2);
       key.position.set(2, 5, -3);
       const rim = new THREE.DirectionalLight(0xb8dcff, 3);
@@ -63,7 +64,7 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
       const draw = () => renderer.render(scene, camera);
       const bounds = new THREE.Box3();
       let size = 1;
-      function resize() {
+      function resize(reset = false) {
         const w = element.clientWidth, h = element.clientHeight;
         if (!w || !h) return;
         renderer.setSize(w, h, false);
@@ -73,7 +74,7 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
         camera.updateProjectionMatrix();
         const direction = camera.position.clone().sub(controls.target).normalize();
         const width = camera.aspect;
-        camera.position.copy(controls.target).addScaledVector(direction, size * 1.82 / Math.min(1.28, width));
+        if (!expanded || reset) camera.position.copy(controls.target).addScaledVector(direction, size * 1.82 / Math.min(1.28, width));
         controls.update();
         draw();
       }
@@ -85,12 +86,19 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
         size = Math.max(...bounds.getSize(new THREE.Vector3()).toArray(), 0.0001);
         bounds.getCenter(controls.target);
         camera.position.copy(controls.target).add(new THREE.Vector3(1.6, 0.68, -1.1));
-        resize();
+        controls.minDistance = size * 0.02;
+        controls.maxDistance = size * 30;
+        resize(true);
       };
-      const observer = new ResizeObserver(resize);
+      const observer = new ResizeObserver(() => resize());
       observer.observe(element);
       controls.addEventListener('change', draw);
+      const lost = () => { if (!controller.signal.aborted) { setError(true); release?.(); } };
+      renderer.domElement.addEventListener('webglcontextlost', lost);
       release = () => {
+        release = undefined;
+        view.current = undefined;
+        renderer.domElement.removeEventListener('webglcontextlost', lost);
         observer.disconnect();
         controls.removeEventListener('change', draw);
         controls.dispose();
@@ -100,16 +108,18 @@ export default function CinemaModelPreview({ projectId, version, group, setGroup
         renderer.domElement.remove();
       };
       setGroups([...resource.groups.keys()]);
-    }).catch(() => { if (!controller.signal.aborted) setError(true); });
+    }).catch(() => { release?.(); if (!controller.signal.aborted) setError(true); });
     return () => { controller.abort(); view.current = undefined; release?.(); };
-  }, [projectId, version]);
+  }, [projectId, version, expanded]);
   useEffect(() => { if (groups) view.current?.(group); }, [group, groups]);
   return <>
     <div className="cinema-model-preview" ref={host} aria-label={t('三维模型预览')}>
       {error ? <span role="alert">{t('无法读取三维资产，请检查项目文件')}</span>
         : !groups ? <span className="ui-spinner" />
-        : <small><Icon icon="lucide:rotate-3d" width={13} />{t('拖动旋转')}</small>}
+        : <small><Icon icon="lucide:rotate-3d" width={13} />{expanded ? t('拖动旋转 · 右键平移 · 滚轮缩放') : t('拖动旋转')}</small>}
     </div>
+    {expanded && groups && !error && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+      onClick={() => view.current?.(group)}>{t('重置视角')}</button>}
     {groups && (groups.length > 0 || group) && <Select size="sm" value={group} onChange={setGroup}
       aria-label={t('模型部件')} disabled={locked}
       options={[{ value: '', label: t('完整模型') }, ...groups.map((name) => ({ value: name, label: name }))]} />}

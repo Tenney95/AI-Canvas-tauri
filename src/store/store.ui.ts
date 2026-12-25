@@ -9,6 +9,7 @@ import type { AssetImageRecord, AssetImageSaveInput } from '../types/assetImage'
 import type { AppUpdateProgress } from '../services/updateService';
 import type { ComfyNodeProgress } from '../types/comfyProgress';
 import type { CharacterLibraryOpenRequest } from '../types/dramaAssets';
+import type { CinemaBinding } from '../types/cinemaLibrary';
 import { isWsagentSharedImagesNode } from '../types/wsagentShared';
 import { removeDuplicateShotlistPhotography } from '../services/shotlistPromptService';
 
@@ -17,7 +18,15 @@ export type { ComfyNodeProgress, ComfyNodeProgressStage } from '../types/comfyPr
 export type SettingsTab = 'general' | 'appearance' | 'files' | 'api' | 'shortcuts' | 'comfyui' | 'storage' | 'plugins' | 'mcp' | 'external-agents';
 export const NEW_API_KEY_CONNECTION_ID = '__new__';
 
+export interface ModelStudioRequest {
+  projectId: string;
+  selection?: CinemaBinding;
+  importing?: boolean;
+}
+
 export interface UISlice {
+  modelStudio: ModelStudioRequest | null;
+  setModelStudio: (request: ModelStudioRequest | null) => void;
   recentAssetsRevision: number;
   markAssetUsed: (file: Pick<AssetFileEntry, 'path' | 'assetId'>) => Promise<boolean>;
   /** 当前运行期入口请求，不进入项目或配置持久化。 */
@@ -121,6 +130,8 @@ export interface UISlice {
 export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get) => ({
   recentAssetsRevision: 0,
   assetsPanelRequest: null,
+  modelStudio: null,
+  setModelStudio: (modelStudio) => set({ modelStudio }),
   markAssetUsed: async (file) => {
     try {
       const { markRecentAssetUsed } = await import('../services/fs/recentAssets');

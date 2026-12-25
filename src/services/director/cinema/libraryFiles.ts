@@ -59,55 +59,64 @@ async function prepare(input: CinemaImport, signal: AbortSignal) {
 
 export function importCinemaModel(nodeId: string, input: CinemaImport, name: string,
   targetId?: string, signal?: AbortSignal) {
-  return withDirectorShot('ai-cinema', nodeId, signal, async (context) => {
-    const title = modelLabel(name);
-    const { projectId, assertFresh } = context;
-    const state = useAppStore.getState();
-    const owner = seriesOwnerId(state.projects, projectId);
-    if (transactions.has(owner)) throw new Error('正在保存三维资产，请稍后重试');
-    const original = state.dramaAssets.cinemaModels;
-    const assertCurrent = () => {
-      assertFresh();
-      const live = useAppStore.getState();
-      if (live.projectLoadStatus !== 'ready' || live.dramaAssets.cinemaModels !== original
-        || seriesOwnerId(live.projects, projectId) !== owner) {
-        throw new DOMException('项目资产已变化，请重试', 'AbortError');
-      }
-    };
-    transactions.add(owner);
-    try {
-      const { mesh, source } = await prepare(input, context.signal);
-      assertCurrent();
-      const result = appendModelVersion(original ?? [], title, {
-        file: mesh.reference, kind: input.kind, addedAt: Date.now(), ...(source && { source: source.reference }),
-      }, targetId);
-      // A repeated import can also repair a missing file without allocating a new revision.
-      mesh.reference = result.version.file;
-      await writeImmutableProjectFile({ projectId, ...mesh, assertCurrent });
-      if (source) await writeImmutableProjectFile({ projectId, ...source,
-        reference: result.version.source ?? source.reference, assertCurrent });
-      assertCurrent();
-      if (!result.duplicate) {
-        const { setDramaAssets, dramaAssets } = useAppStore.getState();
-        setDramaAssets({ ...dramaAssets, cinemaModels: result.models });
-        try {
-          if (await useAppStore.getState().saveCurrentProjectSilent() !== projectId) throw new Error('保存失败');
-        } catch (cause) {
-          const live = useAppStore.getState();
-          if (live.currentProjectId === projectId && live.dramaAssets.cinemaModels === result.models) {
-            const rollback = { ...live.dramaAssets };
-            if (original) rollback.cinemaModels = original;
-            else delete rollback.cinemaModels;
-            live.setDramaAssets(rollback);
-          }
-          throw new Error('三维资产保存失败，原版本已保留', { cause });
-        }
-      }
-      return result;
-    } finally {
-      transactions.delete(owner);
+  return withDirectorShot('ai-cinema', nodeId, signal,
+    (context) => importProjectModel(context, input, name, targetId));
+}
+
+/** Project imports share the same file validation, per-owner lock and rollback as shot imports. */
+export async function importProjectModel(
+  context: { projectId: string; signal: AbortSignal; assertFresh?: () => void },
+  input: CinemaImport, name: string, targetId?: string,
+) {
+  const title = modelLabel(name);
+  const { projectId, signal, assertFresh } = context;
+  const state = useAppStore.getState();
+  const owner = seriesOwnerId(state.projects, projectId);
+  if (transactions.has(owner)) throw new Error('正在保存三维资产，请稍后重试');
+  const original = state.dramaAssets.cinemaModels;
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    assertFresh?.();
+    const live = useAppStore.getState();
+    if (live.currentProjectId !== projectId || live.projectLoadStatus !== 'ready' || live.dramaAssets.cinemaModels !== original
+      || seriesOwnerId(live.projects, projectId) !== owner) {
+      throw new DOMException('项目资产已变化，请重试', 'AbortError');
     }
-  });
+  };
+  assertCurrent();
+  transactions.add(owner);
+  try {
+    const { mesh, source } = await prepare(input, signal);
+    assertCurrent();
+    const result = appendModelVersion(original ?? [], title, {
+      file: mesh.reference, kind: input.kind, addedAt: Date.now(), ...(source && { source: source.reference }),
+    }, targetId);
+    // A repeated import can also repair a missing file without allocating a new revision.
+    mesh.reference = result.version.file;
+    await writeImmutableProjectFile({ projectId, ...mesh, assertCurrent });
+    if (source) await writeImmutableProjectFile({ projectId, ...source,
+      reference: result.version.source ?? source.reference, assertCurrent });
+    assertCurrent();
+    if (!result.duplicate) {
+      const { setDramaAssets, dramaAssets } = useAppStore.getState();
+      setDramaAssets({ ...dramaAssets, cinemaModels: result.models });
+      try {
+        if (await useAppStore.getState().saveCurrentProjectSilent() !== projectId) throw new Error('保存失败');
+      } catch (cause) {
+        const live = useAppStore.getState();
+        if (live.currentProjectId === projectId && live.dramaAssets.cinemaModels === result.models) {
+          const rollback = { ...live.dramaAssets };
+          if (original) rollback.cinemaModels = original;
+          else delete rollback.cinemaModels;
+          live.setDramaAssets(rollback);
+        }
+        throw new Error('三维资产保存失败，原版本已保留', { cause });
+      }
+    }
+    return result;
+  } finally {
+    transactions.delete(owner);
+  }
 }
 
 /** Resolve within the actively opened project. The immutable file contents remain guarded across awaits. */

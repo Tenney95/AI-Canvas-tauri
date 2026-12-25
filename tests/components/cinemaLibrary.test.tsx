@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CinemaLibraryPanel from '../../src/components/director/CinemaLibraryPanel';
+import ModelStudio from '../../src/components/director/ModelStudio';
 import DirectorCinemaDialog from '../../src/components/director/DirectorCinemaDialog';
 import { type CinemaEditor, useCinemaEditor } from '../../src/components/director/useCinemaEditor';
 import { useAppStore } from '../../src/store/useAppStore';
@@ -41,6 +42,20 @@ function editorWithModels(models: CinemaModelEntry[]) {
 }
 
 describe('Project 3D asset panel', () => {
+  it('shows a standalone saved version and never substitutes the latest for a missing pin', () => {
+    editorWithModels([entry]);
+    const open = (revision: string) => renderToStaticMarkup(<ModelStudio request={{
+      projectId: 'project', selection: { modelId: entry.id, kind: 'glb', revision },
+    }} />);
+    const pinned = open(entry.versions[0].file.sha256);
+    expect(pinned).toContain('三维模型预览');
+    expect(pinned).toContain('Sculta');
+    expect(pinned).not.toContain('同步到镜头');
+    const missing = open('0'.repeat(64));
+    expect(missing).toContain('三维资产版本缺失');
+    expect(missing).not.toContain('三维模型预览');
+  });
+
   it('keeps a stable accessible name when the tab has a count', () => {
     vi.mocked(useCinemaEditor).mockReturnValue(editorWithModels([entry]).editor);
     const html = renderToStaticMarkup(<DirectorCinemaDialog nodeId="test" onClose={() => {}} />);

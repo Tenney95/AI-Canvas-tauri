@@ -8,7 +8,7 @@ import { deleteAssetMeta, getAllAssetMeta, imageHistoryReferenceKey, putAssetMet
 import { mediaFileAllocationKey, pendingAssetMoveTargets } from '../../services/indexedDb/mediaRelocations';
 
 export type FileTabKey = 'project' | 'permanent';
-export type TabKey = FileTabKey | 'drama' | 'ark' | 'nodes' | 'refmods';
+export type TabKey = FileTabKey | 'drama' | 'ark' | 'nodes' | 'refmods' | 'models';
 type FileLoadError = {
   message: string;
   failures?: { projectId: string; reason: string }[];
@@ -402,7 +402,7 @@ export function useAssetFilterRow({
   }, [filterRowExpanded, setFilterRowExpanded]);
 
   useEffect(() => {
-    if (!assetsPanelOpen || visibleTab === 'drama' || visibleTab === 'nodes') return;
+    if (!assetsPanelOpen || (visibleTab !== 'project' && visibleTab !== 'permanent')) return;
     const row = filterRowRef.current;
     if (!row) return;
 

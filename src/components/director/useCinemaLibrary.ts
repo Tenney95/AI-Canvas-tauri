@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import type { CinemaBinding, CinemaModelEntry, CinemaModelVersion } from '../../types/cinemaLibrary';
 import type { CinemaScene } from '../../types/directorCinema';
-import { saveBinaryToLocalFile } from '../../services/fileService';
+import { cinemaImportError, saveModelCopy } from './modelLibraryActions';
 import { switchActorModel } from '../../services/director/cinema/library';
-import { importCinemaModel, loadModelBytes, loadModelShape } from '../../services/director/cinema/libraryFiles';
+import { importCinemaModel, loadModelShape } from '../../services/director/cinema/libraryFiles';
 import { findLinkedShots, syncLinkedShots, type LinkedShot } from '../../services/director/cinema/libraryShots';
 import type { CinemaEditor } from './useCinemaEditor';
 
@@ -45,10 +45,7 @@ export function useCinemaLibrary(editor: CinemaEditor, scene: CinemaScene) {
       choose(imported.entry, imported.version);
       setFeedback(imported.duplicate ? '该版本已在资产库中' : '已入库，镜头仍使用原版本');
       onSave();
-    }, (error) => error instanceof Error && [
-      '请选择不超过 64 MB 的 GLB 文件', '请选择不超过 2 MB 的 Sculta 源文件', '该网格已有其他源文件，请先导出新的 GLB',
-      '仅支持内嵌几何与纯色材质的静态三角网格 GLB', '模型过于复杂，超出精渲上限', 'Sculta 源文件无效',
-    ].includes(error.message) ? error.message : '入库失败，请检查文件、资产名和项目空间');
+    }, cinemaImportError);
   }
   function preview(detach = false) {
     if (!projectId || locked || (!detach && (!binding || !version))) return;
@@ -83,15 +80,8 @@ export function useCinemaLibrary(editor: CinemaEditor, scene: CinemaScene) {
   }
   function saveCopy(source = false) {
     if (locked || !entry || !version || !projectId) return;
-    const ref = source ? version.source : version.file;
-    if (!ref) return;
-    const kind = source ? 'sculta' : version.kind;
-    const ext = kind === 'shape' ? 'json' : kind;
-    void editor.run('正在读取三维资产', async (signal) => {
-      const bytes = await loadModelBytes(projectId, ref, kind);
-      await saveBinaryToLocalFile(bytes, `${entry.name} - v${entry.versions.indexOf(version) + 1}.${ext}`,
-        [{ name: ext.toUpperCase(), extensions: [ext] }], { assertCurrent: () => signal.throwIfAborted() });
-    }, () => '无法读取三维资产，请检查项目文件');
+    void editor.run('正在读取三维资产', (signal) => saveModelCopy(projectId, entry, version, source, signal),
+      () => '无法读取三维资产，请检查项目文件');
   }
   return { projectId, actor, models, entry, version, locked, group, setGroup, fit, setFit, choose,
     add, feedback, preview, listShots, sync, links, checked, setChecked, closeLinks: () => setLinks(undefined), saveCopy };

@@ -71,6 +71,7 @@ import type { AssetRepairTarget } from '../services/fs/assetRepair';
 
 const AssetTextPreview = lazy(() => import('./assets/AssetTextPreview'));
 const DramaAssetsPanel = lazy(() => import('./DramaAssetsPanel'));
+const ModelLibraryPanel = lazy(() => import('./assets/ModelLibraryPanel'));
 const VolcengineAssetLibraryPanel = lazy(() => import('./volcengine/VolcengineAssetLibraryPanel'));
 const RefModAssetsPanel = lazy(() => import('./assets/RefModAssetsPanel'));
 const AssetImageBatchReverseDialog = lazy(() => import('./assets/AssetImageBatchReverseDialog'));
@@ -184,9 +185,12 @@ export default function AssetsPanel() {
   const loadGlobalDramaAssets = useAppStore((state) => state.loadGlobalDramaAssets);
   const [arkLibraryOpen, setArkLibraryOpen] = useState(false);
   const [refmodLibraryOpen, setRefmodLibraryOpen] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const modelCount = useAppStore((s) => s.assetsPanelOpen ? s.dramaAssets?.cinemaModels?.length ?? 0 : 0);
   const [refmodCount, setRefmodCount] = useState(0);
   const [nodeListOpen, setNodeListOpen] = useState(false);
-  const visibleTab: TabKey = dramaAssetsPanelOpen ? 'drama' : nodeListOpen ? 'nodes' : arkLibraryOpen ? 'ark' : refmodLibraryOpen ? 'refmods' : activeTab;
+  const visibleTab: TabKey = dramaAssetsPanelOpen ? 'drama' : nodeListOpen ? 'nodes' : arkLibraryOpen ? 'ark'
+    : refmodLibraryOpen ? 'refmods' : modelsOpen ? 'models' : activeTab;
   const isGlobalCreative = visibleTab === 'permanent' && globalCreativeKind !== null;
   const isFileTab = visibleTab === 'project' || visibleTab === 'permanent';
   const isNodeList = visibleTab === 'nodes';
@@ -295,6 +299,7 @@ export default function AssetsPanel() {
   const [motionMode, setMotionMode] = useState(assetsPanelMode);
   if (presentation !== previousPresentation) {
     setPreviousPresentation(presentation);
+    setModelsOpen(false);
     setImagePreview(null);
     setFileMenu(null);
     setCreativeFile(null);
@@ -318,6 +323,7 @@ export default function AssetsPanel() {
   if (assetsPanelRequest !== previousRequest) {
     setPreviousRequest(assetsPanelRequest);
     if (assetsPanelOpen && assetsPanelRequest) {
+      setModelsOpen(false);
       if (assetsPanelRequest.tab !== 'refmods') setActiveTab(assetsPanelRequest.tab);
       setRefmodLibraryOpen(assetsPanelRequest.tab === 'refmods');
       setSelectedProjectId(assetsPanelRequest.projectId ?? null);
@@ -420,7 +426,7 @@ export default function AssetsPanel() {
   useEffect(() => {
     if (!assetsPanelOpen) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || batchReverse) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || batchReverse || useAppStore.getState().modelStudio) return;
       const state = useAppStore.getState();
       if (state.characterLibraryRequest?.origin === 'assets'
         && (state.characterLibraryOpen || state.characterActionLibraryOpen)) return;
@@ -674,6 +680,7 @@ export default function AssetsPanel() {
   }, [totalResultCount, visibleCount, visibleTab, folderSelection]);
 
   const switchTab = useCallback((tab: TabKey) => {
+    setModelsOpen(tab === 'models');
     setNodeListOpen(tab === 'nodes');
     setRefmodLibraryOpen(tab === 'refmods');
     if (tab === 'drama') {
@@ -777,6 +784,7 @@ export default function AssetsPanel() {
                     { value: 'project', label: translate('项目文件'), count: projectFiles.length },
                     { value: 'permanent', label: translate('全局资产'), count: permanentFiles.length },
                     { value: 'drama', label: translate('创作资产'), count: dramaAssetCount },
+                    { value: 'models', label: translate('三维模型'), count: modelCount },
                     { value: 'ark', label: translate('方舟素材库'), count: arkAssetCount },
                     { value: 'refmods', label: translate('ComfyUI 角色'), count: refmodCount },
                     { value: 'nodes', label: translate('节点列表'), count: canvasNodeCount },
@@ -788,7 +796,7 @@ export default function AssetsPanel() {
                 />
 
                 {/* Toolbar: 搜索 + 添加 */}
-              {visibleTab !== 'drama' && visibleTab !== 'ark' && visibleTab !== 'refmods' && !isGlobalCreative ? <div className="assets-toolbar ml-auto">
+              {(isFileTab || isNodeList) && !isGlobalCreative ? <div className="assets-toolbar ml-auto">
                 {visibleTab === 'project' && (
                   <Select
                     className="assets-project-select-wrap"
@@ -905,6 +913,10 @@ export default function AssetsPanel() {
                   )}
                 >
                   <DramaAssetsPanel compact={isDrawer} />
+                </Suspense>
+              ) : visibleTab === 'models' ? (
+                <Suspense fallback={<span className="ui-spinner m-auto" />}>
+                  <ModelLibraryPanel key={currentProjectId} />
                 </Suspense>
               ) : visibleTab === 'ark' ? (
                 <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-canvas-text-muted">{translate("正在加载方舟素材库...")}</div>}>
