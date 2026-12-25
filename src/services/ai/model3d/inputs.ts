@@ -6,13 +6,25 @@ import { createMediaDataUrlBudget, readFileToDataUrl } from '../../fs/mediaDataU
 import { decodeDataUrlBytesAsync } from '../../mediaDataUrl';
 import { collectConnectedReferenceMedia } from '../connectedReferenceMedia';
 import type { ModelProfile } from './catalog';
-import { fingerprint } from './transport';
+import { fingerprint, type ModelAdapter } from './transport';
 
-export function modelImages(nodeId: string, state: NonNullable<Parameters<typeof collectConnectedReferenceMedia>[1]> = useAppStore.getState()) {
+type Sources = NonNullable<Parameters<typeof collectConnectedReferenceMedia>[1]>;
+
+export function modelTexts(nodeId: string, state: Sources = useAppStore.getState()) {
+  const sources = new Set(state.edges.filter((e) => e.target === nodeId).map((e) => e.source));
+  return state.nodes.flatMap(({ id, data }) => {
+    if (!sources.has(id) || !['ai-text', 'source-text'].includes(data.type) || !data.output?.trim()) return [];
+    return [{ id, label: data.label, text: data.output.trim() }];
+  });
+}
+
+export function modelImages(nodeId: string, state: Sources = useAppStore.getState()) {
+  const seen = new Set<string>();
   return collectConnectedReferenceMedia(nodeId, state).references.flatMap((item) => {
-    if (item.kind !== 'image' || !item.sourceNodeId || !isLocalMediaUrl(item.url)) return [];
+    if (item.kind !== 'image' || !item.sourceNodeId || seen.has(item.sourceNodeId) || !isLocalMediaUrl(item.url)) return [];
     const source = state.nodes.find((n) => n.id === item.sourceNodeId);
     if (!source || !['ai-image', 'source-image', 'ai-panorama'].includes(source.data.type)) return [];
+    seen.add(item.sourceNodeId);
     return [{ id: item.sourceNodeId, label: source.data.label, url: item.url }];
   });
 }
@@ -31,14 +43,29 @@ async function readImage(profile: ModelProfile, url: string, signal: AbortSignal
   return dataUrl;
 }
 
-export async function prepareModelInput(nodeId: string, profile: ModelProfile, input: ModelJobInput, signal: AbortSignal) {
-  const images = modelImages(nodeId);
-  const source = images.find((item) => item.id === input.sourceIds[0]);
-  if (input.sourceIds.length !== 1 || !source || !input.faces || !profile.faces?.includes(input.faces)) {
+export async function prepareModelInput(nodeId: string, profile: ModelProfile, input: ModelJobInput,
+  signal: AbortSignal, adapter: ModelAdapter) {
+  const ids = input.sourceIds;
+  const text = profile.operation === 'text';
+  if (new Set(ids).size !== ids.length || (profile.faces && (!input.faces || !profile.faces.includes(input.faces)))
+    || (text ? ids.length > 1 : ids.length < (profile.operation === 'multi' ? 2 : 1) || ids.length > (profile.maxImages ?? 1))) {
     throw new Error('请检查连线图片和建模参数');
   }
-  const image = await readImage(profile, source.url, signal);
-  const payload = { image_base64: image.slice(image.indexOf(',') + 1), generate_type: 'Geometry',
-    face_count: input.faces, face_strict_mode: true };
+  const images: string[] = [];
+  let prompt: string | undefined;
+  if (text) {
+    prompt = ids.length ? modelTexts(nodeId).find((s) => s.id === ids[0])?.text
+      : useAppStore.getState().nodes.find((n) => n.id === nodeId)?.data.prompt?.trim();
+    if (!prompt || prompt.length > (profile.maxPrompt ?? 0)) throw new Error('请检查建模描述和字符上限');
+  } else {
+    const sources = modelImages(nodeId);
+    for (const id of ids) {
+      const source = sources.find((item) => item.id === id);
+      if (!source) throw new Error('请检查连线图片和建模参数');
+      images.push(await readImage(profile, source.url, signal));
+    }
+    if (new Set(images).size !== images.length) throw new Error('请使用不同视角的图片');
+  }
+  const payload = adapter.build(profile, { images, prompt, faces: input.faces });
   return { payload, inputHash: await fingerprint([profile.id, input.sourceIds, payload]) };
 }

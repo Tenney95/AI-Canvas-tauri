@@ -8,12 +8,13 @@ import { completeCanvasDerivation, registerCanvasDerivation, isCanvasDerivationF
 import { captureLegacyCanvasContext } from '../../projectExecutionContext';
 import { importProjectModel, InvalidModelResult, loadModelBytes, stageLibraryGlb } from '../../director/cinema/libraryFiles';
 import { writeModelToCanvas } from '../../director/cinema/modelCanvas';
-import { modelProfile, TOKENHUB_3D } from './catalog';
+import { modelProfile, MESHY_3D, TOKENHUB_3D } from './catalog';
 import { prepareModelInput } from './inputs';
 import { tokenHub } from './tokenhub';
+import { meshy } from './meshy';
 import { modelRequest, resolveModelConnection, type ModelAdapter } from './transport';
 
-const adapters = new Map<string, ModelAdapter>([[TOKENHUB_3D.id, tokenHub]]);
+const adapters = new Map<string, ModelAdapter>([[TOKENHUB_3D.id, tokenHub], [MESHY_3D.id, meshy]]);
 const state = useAppStore.getState;
 const stale = (): never => { throw new DOMException('三维建模上下文已变化', 'AbortError'); };
 
@@ -56,11 +57,18 @@ export async function submitModelJob(canvasId: string, nodeId: string, input: Mo
   const original = state().nodes.find((n) => n.id === nodeId && n.data.type === 'ai-3d');
   if (!original) return stale();
   signal.throwIfAborted();
-  if (!original.data.model3dInstanceId) state().updateNodeData(nodeId, { model3dInstanceId: crypto.randomUUID() });
+  const profile = modelProfile(input.profileId);
+  const prompt = input.prompt?.trim();
+  if (input.prompt !== undefined && (profile.operation !== 'text' || input.sourceIds.length || !prompt
+    || prompt.length > (profile.maxPrompt ?? 0))) throw new Error('请检查建模描述和字符上限');
+  if (!original.data.model3dInstanceId || (prompt && original.data.prompt !== prompt)) {
+    state().updateNodeData(nodeId, { model3dInstanceId: original.data.model3dInstanceId || crypto.randomUUID(),
+      ...(prompt && { prompt }) });
+    state().incrementRevision();
+  }
   const node = state().nodes.find((n) => n.id === nodeId && n.data.type === 'ai-3d');
   const instanceId = node?.data.model3dInstanceId;
   if (!node || !instanceId) return stale();
-  const profile = modelProfile(input.profileId);
   const adapter = getAdapter(profile.provider);
   const guard = registerCanvasDerivation(state(), nodeId);
   if (!guard) return stale();
@@ -70,7 +78,7 @@ export async function submitModelJob(canvasId: string, nodeId: string, input: Mo
   };
   try {
     const connection = await resolveModelConnection(profile, state().config.providers, input.connectionId);
-    const { payload, inputHash } = await prepareModelInput(nodeId, profile, input, signal);
+    const { payload, inputHash } = await prepareModelInput(nodeId, profile, input, signal, adapter);
     const request = adapter.submit(profile, payload);
     current();
     if (await state().saveCurrentProjectSilent(current) !== canvasId) throw new Error('无法保存三维任务回执');
@@ -102,7 +110,7 @@ export async function checkModelJob(input: ModelJob, signal: AbortSignal, progre
   if (connection.hash !== job.connectionHash) return stale();
   const assertCurrent = () => assertProject(job, signal);
   const advance = (patch: Partial<ModelJob>) => saveModelJob({ ...job, revision: job.revision + 1, ...patch }, assertCurrent);
-  if (Date.now() - job.createdAt >= profile.validHours * 3600000) return advance({ status: 'expired' });
+  if (profile.validHours && Date.now() - job.createdAt >= profile.validHours * 3600000) return advance({ status: 'expired' });
   assertCurrent();
   const reply = await modelRequest(connection, adapter.query(profile, job.remoteId), signal);
   const result = adapter.result(reply, job.remoteId);
@@ -150,7 +158,8 @@ export async function adoptModelJob(input: ModelJob, name: string, signal: Abort
   try {
     current();
     if (target) {
-      const check = await prepareModelInput(job.nodeId, modelProfile(job.profileId), job, signal);
+      const profile = modelProfile(job.profileId);
+      const check = await prepareModelInput(job.nodeId, profile, job, signal, getAdapter(profile.provider));
       if (check.inputHash !== job.inputHash) return stale();
     }
     const bytes = await loadModelBytes(job.canvasId, job.candidate, 'glb');

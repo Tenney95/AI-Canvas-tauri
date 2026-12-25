@@ -46,6 +46,15 @@ function editorWithModels(models: CinemaModelEntry[]) {
 }
 
 describe('Project 3D asset panel', () => {
+  it('can start a procedural model with no director or asset in the project', () => {
+    editorWithModels([]);
+    const html = renderToStaticMarkup(<ModelStudio request={{ projectId: 'project', newShape: true }} />);
+    expect(html).toContain('新建程序造型');
+    expect(html).toContain('导入造型 JSON');
+    expect(html).toContain('预览本地换色');
+    expect(html).toContain('生成改型');
+    expect(html).not.toContain('同步到镜头');
+  });
   it('explains the desktop requirement in the web demo without offering native writes', () => {
     vi.mocked(isTauriEnv).mockReturnValueOnce(false);
     const html = renderToStaticMarkup(<ModelStudio request={{ projectId: 'project' }} />);

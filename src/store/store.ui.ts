@@ -24,6 +24,7 @@ export interface ModelStudioRequest {
   projectId: string;
   selection?: CinemaBinding;
   jobs?: boolean;
+  newShape?: boolean;
   importing?: boolean;
 }
 

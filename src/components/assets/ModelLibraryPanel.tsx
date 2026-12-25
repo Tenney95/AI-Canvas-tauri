@@ -17,10 +17,13 @@ export default function ModelLibraryPanel() {
   </p>;
   return <section className="flex min-h-0 flex-1 flex-col gap-3 p-3" aria-label={t('三维模型')}>
     <div className="flex flex-wrap items-center gap-2">
-      <input type="search" value={query} className="ui-input min-w-0 flex-1" placeholder={t('搜索项目模型')}
+      <input type="search" value={query} className="ui-input min-w-32 flex-1" placeholder={t('搜索项目模型')}
         aria-label={t('搜索项目模型')} onChange={(e) => setQuery(e.target.value)} />
       <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => open({ projectId, jobs: true })}>
         <Icon icon="lucide:history" width={14} />{t('建模任务')}
+      </button>
+      <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => open({ projectId, newShape: true })}>
+        <Icon icon="lucide:shapes" width={14} />{t('新建程序造型')}
       </button>
       <button type="button" className="ui-btn ui-btn--primary ui-btn--sm"
         onClick={() => open({ projectId, importing: true })}>

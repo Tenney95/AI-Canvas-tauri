@@ -9,6 +9,8 @@ import { downloadModelGlb, saveDataUrlToProjectData } from '../../src/services/f
 import { readVerifiedProjectFile, writeImmutableProjectFile } from '../../src/services/fs/projectFiles';
 import { checkModelJob, submitModelJob, loadModelJobs, adoptModelJob, dismissModelJob } from '../../src/services/ai/model3d/runtime';
 import { tokenHub } from '../../src/services/ai/model3d/tokenhub';
+import { meshy } from '../../src/services/ai/model3d/meshy';
+import { modelImages } from '../../src/services/ai/model3d/inputs';
 import { initialModelView } from '../../src/types/model3d';
 import { fixture } from './model3dFixture';
 
@@ -74,6 +76,76 @@ beforeEach(() => {
 });
 
 describe('3D model receipts', () => {
+  it('sends only the selected text, persists no prompt on the receipt and rechecks edits before binding', async () => {
+    const prompt = '车顶有灯的白色小车';
+    http.mockResolvedValueOnce(reply({ id: remoteId }));
+    const pending = await submitModelJob(project(), 'box', { ...input, profileId: 'hy36-text-v1', prompt, sourceIds: [] }, signal());
+    expect(JSON.parse(String(http.mock.calls[0][1]?.body))).toEqual({ model: 'hy-3d-3.6-flash', prompt,
+      generate_type: 'Geometry', face_count: 50000, face_strict_mode: true });
+    expect(JSON.stringify(await listModelJobs(project()))).not.toContain(prompt);
+    expect(state().nodes[0].data.prompt).toBe(prompt);
+    http.mockResolvedValueOnce(reply(result));
+    const ready = await checkModelJob(pending, signal());
+    state().updateNodeData('box', { prompt: '自行车' });
+    await expect(adoptModelJob(ready, '车', signal(), target)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+  it('uses a connected text output literally and refuses excessive input before network I/O', async () => {
+    const text = { ...input, profileId: 'hy36-text-v1', sourceIds: ['source'] };
+    state().updateNodeData('source', { type: 'ai-text', output: '字'.repeat(1025) });
+    await expect(submitModelJob(project(), 'box', text, signal())).rejects.toThrow('字符上限');
+    expect(http).not.toHaveBeenCalled();
+    const prompt = '一辆测试车 @{other}';
+    state().updateNodeData('source', { output: prompt });
+    http.mockResolvedValueOnce(reply({ id: remoteId }));
+    await submitModelJob(project(), 'box', text, signal());
+    expect(JSON.parse(String(http.mock.calls[0][1]?.body)).prompt).toBe(prompt);
+  });
+  it('keeps texture parameters separate and refuses ambiguous GLB results', async () => {
+    http.mockResolvedValueOnce(reply({ id: remoteId }));
+    await submitModelJob(project(), 'box', { ...input, profileId: 'hy36-texture-v1' }, signal());
+    expect(JSON.parse(String(http.mock.calls[0][1]?.body))).toMatchObject({
+      generate_type: 'Normal', enable_pbr: false, tex_res: '2k', tex_fmt: 'jpeg',
+    });
+    expect(() => tokenHub.result({ ...result, data: [...result.data, result.data[1]] }, remoteId)).toThrow();
+  });
+  it('submits ordered local views and only consumes the Meshy v2 task GLB', async () => {
+    const provider = 'meshy-3d';
+    expect(getProviderDefinition(provider)).toMatchObject({ kind: 'model3d', defaultBaseUrl: 'https://api.meshy.ai' });
+    useAppStore.setState({ config: { ...state().config, providers: { [provider]: { name: 'Meshy', apiKey: 'test' } } },
+      nodes: [...state().nodes, { ...state().nodes[1], id: 'front' }],
+      edges: [...state().edges, { id: 'front-edge', source: 'front', target: 'box' }] });
+    const multi = { ...input, connectionId: provider, profileId: 'meshy75-multi-v2', sourceIds: ['front', 'source'] };
+    expect(modelImages('box')).toHaveLength(1); // the shared collector already merges identical URLs
+    await expect(submitModelJob(project(), 'box', multi, signal())).rejects.toThrow('连线图片');
+    await expect(submitModelJob(project(), 'box', { ...multi, sourceIds: ['front'] }, signal())).rejects.toThrow();
+    expect(http).not.toHaveBeenCalled();
+    state().updateNodeData('front', { imageUrl: image(350) });
+    const id = 'task-1';
+    http.mockResolvedValueOnce(reply({ id, status: 'PENDING' }));
+    const pending = await submitModelJob(project(), 'box', multi, signal());
+    expect(http.mock.calls[0][0]).toBe('https://api.meshy.ai/openapi/v2/multi-image-to-3d');
+    expect(JSON.parse(String(http.mock.calls[0][1]?.body))).toEqual({
+      ai_model: 'meshy-7.5', should_remesh: true, should_texture: false, topology: 'triangle',
+      target_formats: ['glb'], target_polycount: 50000, image_urls: [image(350), image()],
+    });
+    http.mockResolvedValueOnce(reply({ id, status: 'IN_PROGRESS' }));
+    expect((await checkModelJob(pending, signal())).status).toBe('pending');
+    expect(http.mock.calls[1][0]).toBe('https://api.meshy.ai/openapi/v2/tasks/task-1');
+    expect(http.mock.calls[1][1]?.method).toBe('GET');
+    http.mockResolvedValueOnce(reply({ id, status: 'SUCCEEDED', consumed_credits: 20, expires_at: Date.now() + 60000,
+      output: { model_urls: { glb: result.data[1].url } } }));
+    expect(await checkModelJob(pending, signal())).toMatchObject({ status: 'ready', credits: 20 });
+    expect(download.mock.calls[0][1]).toBe(result.data[1].url);
+    expect(JSON.stringify(await listModelJobs(project()))).not.toMatch(/base64|temporary/);
+  });
+  it('never guesses Meshy v1 results, stale files, or unrelated task IDs', () => {
+    const done = { id: 'test', status: 'SUCCEEDED', model_urls: { glb: result.data[1].url } };
+    expect(() => meshy.result(done, 'test')).toThrow();
+    expect(() => meshy.result({ ...done, output: done }, 'another')).toThrow();
+    expect(meshy.result({ ...done, expires_at: Date.now() - 1 }, 'test').status).toBe('expired');
+    expect(meshy.result({ id: 'test', status: 'CANCELED' }, 'test').status).toBe('failed');
+  });
   it('stores intent before sending and preserves an opaque 64-bit ID without serializing secrets or images', async () => {
     expect(getProviderDefinition(connectionId)).toMatchObject({ kind: 'model3d', allowCustomBaseUrl: false });
     http.mockImplementationOnce(async () => {

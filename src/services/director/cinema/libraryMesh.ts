@@ -1,7 +1,8 @@
-/** A deliberately narrow GLB profile. No URLs, decoders, images, scripts or external buffers. */
+/** No URLs, plugins, scripts or external buffers. Only the single-model viewer opts into embedded base maps. */
 import * as THREE from 'three';
 import { MODEL_LIMITS, modelLabel, type CinemaBinding } from '../../../types/cinemaLibrary';
 import type { CinemaFinish } from '../../../types/directorCinema';
+import { loadBaseMaps, prepareBaseMaps } from './libraryTextures';
 
 type Solid = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
 const fail = (): never => { throw new Error('仅支持内嵌几何与纯色材质的静态三角网格 GLB'); };
@@ -16,7 +17,7 @@ function entries(value: unknown, max: number) {
 }
 
 /** Check graph expansion and typed-array budgets before handing any bytes to GLTFLoader. */
-function inspect(bytes: Uint8Array) {
+function inspect(bytes: Uint8Array, allowMaps: boolean) {
   if (bytes.length < 32 || bytes.length > MODEL_LIMITS.glb) return fail();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const u = (n: number) => view.getUint32(n, true);
@@ -26,16 +27,18 @@ function inspect(bytes: Uint8Array) {
     || u(bin + 4) !== 0x004e4942 || u(bin) !== bytes.length - bin - 8) return fail();
   const json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(20, bin)), (k, v) => {
     if (['uri', 'extensions', '__proto__', 'prototype', 'constructor', 'sparse', 'targets', 'weights',
-      'skin', 'camera'].includes(k) || k.endsWith('Texture')) return fail();
+      'skin', 'camera', 'canvasMapSlot'].includes(k)
+      || (k.endsWith('Texture') && !(allowMaps && k === 'baseColorTexture'))) return fail();
     return v;
   });
-  if (json?.asset?.version !== '2.0' || json.images?.length || json.textures?.length || json.extensionsUsed?.length
+  if (json?.asset?.version !== '2.0' || (!allowMaps && (json.images?.length || json.textures?.length)) || json.extensionsUsed?.length
     || json.extensionsRequired?.length || json.animations?.length || json.skins?.length || json.buffers?.length !== 1
     || Math.abs(count(json.buffers[0]?.byteLength, u(bin)) - u(bin)) > 3) return fail();
   const views = entries(json.bufferViews, 8192);
   for (const v of views) {
     if (v.buffer !== 0 || count(v.byteOffset ?? 0, u(bin)) + count(v.byteLength, u(bin)) > u(bin)) return fail();
   }
+  const textures = allowMaps ? prepareBaseMaps(bytes, bin, json, views) : undefined;
   const accessors = entries(json.accessors, 8192);
   for (const a of accessors) {
     const v = views[count(a.bufferView, views.length - 1)];
@@ -61,13 +64,15 @@ function inspect(bytes: Uint8Array) {
       for (const p of entries(meshes[count(node.mesh, meshes.length - 1)].primitives, MODEL_LIMITS.meshes)) {
         if ((p.mode ?? 4) !== 4 || !p.attributes || typeof p.attributes !== 'object') return fail();
         const attributes = p.attributes as Record<string, unknown>;
+        if (textures?.mapped.has(p.material as number) && attributes.TEXCOORD_0 === undefined) return fail();
         const pos = accessors[count(attributes.POSITION, accessors.length - 1)];
         if (pos.componentType !== 5126 || pos.type !== 'VEC3') return fail();
         const points = Number(pos.count);
         for (const [key, value] of Object.entries(attributes)) {
           const a = accessors[count(value, accessors.length - 1)];
           if (!['POSITION', 'NORMAL', 'TEXCOORD_0', 'TANGENT'].includes(key) || a.count !== points
-            || a.componentType !== 5126 || (key === 'NORMAL' && a.type !== 'VEC3')) return fail();
+            || a.componentType !== 5126 || (key === 'NORMAL' && a.type !== 'VEC3')
+            || (key === 'TEXCOORD_0' && a.type !== 'VEC2') || (key === 'TANGENT' && a.type !== 'VEC4')) return fail();
         }
         const ix = p.indices === undefined ? null : accessors[count(p.indices, accessors.length - 1)];
         if (ix && (ix.type !== 'SCALAR' || ix.componentType === 5126)) return fail();
@@ -86,7 +91,7 @@ function inspect(bytes: Uint8Array) {
   }
   for (const root of scenes[0].nodes) walk(root, 0);
   if (!triangles) return fail();
-  return { triangles, vertices, primitiveCount };
+  return { stats: { triangles, vertices, primitiveCount }, textures };
 }
 
 export function libraryFinish(material: THREE.MeshStandardMaterial): CinemaFinish {
@@ -97,16 +102,21 @@ export function libraryFinish(material: THREE.MeshStandardMaterial): CinemaFinis
   return 'paint';
 }
 
-export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal) {
+export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal, mode: 'shot' | 'viewer' = 'shot') {
   signal.throwIfAborted();
-  const stats = inspect(bytes);
+  const { stats, textures } = inspect(bytes, mode === 'viewer');
   const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
   signal.throwIfAborted();
   const manager = new THREE.LoadingManager().setURLModifier(fail);
-  const { scene } = await new GLTFLoader(manager).parseAsync(Uint8Array.from(bytes).buffer, '');
+  const { scene } = await new GLTFLoader(manager).parseAsync(Uint8Array.from(textures?.data ?? bytes).buffer, '');
+  const maps: THREE.Texture[] = [];
   const meshes: Solid[] = [];
   scene.traverse((o) => { if (o instanceof THREE.Mesh) meshes.push(o as Solid); });
   const dispose = () => {
+    for (const map of maps.splice(0)) {
+      map.dispose();
+      (map.image as ImageBitmap).close();
+    }
     for (const mesh of meshes) {
       mesh.geometry.dispose();
       for (const material of [mesh.material].flat()) material.dispose();
@@ -115,6 +125,8 @@ export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal) 
   try {
     signal.throwIfAborted();
     if (meshes.length !== stats.primitiveCount) return fail();
+    if (textures) await loadBaseMaps(textures.slots, signal, maps);
+    const used = new Set<THREE.Texture>();
     scene.updateMatrixWorld(true);
     for (const mesh of meshes) {
       const geo = mesh.geometry, position = geo.getAttribute('position');
@@ -124,7 +136,15 @@ export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal) 
       if (geo.index) for (let i = 0; i < geo.index.count; i++) if (geo.index.getX(i) >= position.count) return fail();
       if (!geo.getAttribute('normal')) geo.computeVertexNormals();
       const normal = geo.getAttribute('normal');
+      const uv = geo.getAttribute('uv');
+      const slot = mesh.material.userData.canvasMapSlot;
+      if (slot !== undefined) {
+        if (!uv || !maps[slot]) return fail();
+        mesh.material.map = maps[slot];
+        used.add(maps[slot]);
+      }
       for (let i = 0; i < position.count; i++) {
+        if (uv && !(Math.abs(uv.getX(i)) <= 1e5 && Math.abs(uv.getY(i)) <= 1e5)) return fail();
         if (!(Math.abs(position.getX(i)) <= 3000 && Math.abs(position.getY(i)) <= 3000 && Math.abs(position.getZ(i)) <= 3000
           && Math.abs(normal.getX(i)) <= 1.0001 && Math.abs(normal.getY(i)) <= 1.0001 && Math.abs(normal.getZ(i)) <= 1.0001)) return fail();
       }
@@ -132,6 +152,7 @@ export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal) 
       geo.computeBoundingBox();
       geo.computeBoundingSphere();
     }
+    if (used.size !== maps.length) return fail();
     const bounds = new THREE.Box3().setFromObject(scene);
     if (bounds.isEmpty() || !(bounds.getSize(new THREE.Vector3()).length() > 1e-6)
       || ![...bounds.min.toArray(), ...bounds.max.toArray()].every((n) => Math.abs(n) <= 3000)) return fail();
@@ -146,7 +167,7 @@ export async function decodeLibraryMesh(bytes: Uint8Array, signal: AbortSignal) 
       groups.set(name, root);
     }
     for (const name of duplicates) groups.delete(name);
-    return { scene, bounds, stats, groups, dispose };
+    return { scene, bounds, stats, groups, dispose, textured: maps.length > 0 };
   } catch (cause) {
     dispose();
     throw cause;

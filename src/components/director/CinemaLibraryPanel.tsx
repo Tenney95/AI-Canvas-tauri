@@ -36,11 +36,13 @@ function SyncForm({ library }: { library: CinemaLibrary }) {
 
 function ModelDetails({ library }: { library: CinemaLibrary }) {
   const t = useT();
+  const [textureHash, setTextureHash] = useState<string>();
   const { actor, entry, version, projectId, locked, group, setGroup, fit, setFit } = library;
   if (!entry || !version || !projectId) return null;
   const same = actor.model?.modelId === entry.id && actor.model?.revision === version.file.sha256
     && (actor.model.group ?? '') === group && (version.kind !== 'glb' || !!actor.model.fit === fit);
   const index = entry.versions.indexOf(version);
+  const viewOnly = textureHash === version.file.sha256;
   return <div className="cinema-library-detail">
     <div className="cinema-row">
       <h3 className="truncate" title={entry.name} tabIndex={-1}>{entry.name}</h3>
@@ -49,7 +51,8 @@ function ModelDetails({ library }: { library: CinemaLibrary }) {
         size="sm" disabled={locked || entry.versions.length === 1} aria-label={t('资产版本')} />
     </div>
     <CinemaModelPreview key={version.file.sha256} projectId={projectId} version={version} group={group}
-      setGroup={setGroup} locked={locked} />
+      setGroup={setGroup} locked={locked}
+      onReady={(view) => { if (view) setTextureHash(view.textured ? version.file.sha256 : undefined); }} />
     <div className="cinema-row cinema-library-download">
       <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={locked} title={t('原文件另存为')}
         onClick={() => library.saveCopy()}>
@@ -63,9 +66,9 @@ function ModelDetails({ library }: { library: CinemaLibrary }) {
     {version.kind === 'glb' && <label className="cinema-library-check"><input type="checkbox" disabled={locked} checked={fit}
       onChange={(event) => setFit(event.target.checked)} />{t('适配原对象大小')}</label>}
     <div className="cinema-library-actions">
-      <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={locked || same}
+      <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={locked || same || viewOnly}
         onClick={() => library.preview()}>{same ? t('当前版本') : t('试用替换')}</button>
-      <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked} onClick={library.listShots}>
+      <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked || viewOnly} onClick={library.listShots}>
         <Icon icon="lucide:git-branch" width={14} />{t('同步到镜头')}</button>
     </div>
     {actor.model && <button type="button" disabled={locked} className="ui-btn ui-btn--ghost ui-btn--sm"

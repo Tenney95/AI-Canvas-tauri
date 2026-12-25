@@ -7,6 +7,7 @@ export type ModelRequest = { path: string; method: 'POST' | 'GET'; body?: Record
 export type ModelResult = { status: 'pending' | 'failed' | 'expired' }
   | { status: 'complete'; url: string; credits?: number };
 export interface ModelAdapter {
+  build: (profile: ModelProfile, source: { images: string[]; prompt?: string; faces?: number }) => Record<string, unknown>;
   submit: (profile: ModelProfile, payload: Record<string, unknown>) => ModelRequest;
   receipt: (response: Record<string, unknown>) => string;
   query: (profile: ModelProfile, id: string) => ModelRequest;

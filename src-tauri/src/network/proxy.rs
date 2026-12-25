@@ -496,9 +496,45 @@ fn is_ccc_metaso_video_task_request(req: &ProxyFetchRequest) -> bool {
 
 // Canonical model commands use the same bounded, no-redirect, no-retry client as video jobs.
 fn is_model3d_task_request(req: &ProxyFetchRequest) -> bool {
+    if req.method == "GET" {
+        return req.url.strip_prefix("https://api.meshy.ai/openapi/v2/tasks/").is_some_and(|id| {
+            !id.is_empty() && id.len() <= 160 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        });
+    }
     req.method == "POST" && matches!(req.url.as_str(),
+        "https://api.meshy.ai/openapi/v2/text-to-3d" |
+        "https://api.meshy.ai/openapi/v2/image-to-3d" |
+        "https://api.meshy.ai/openapi/v2/multi-image-to-3d" |
         "https://tokenhub.tencentmaas.com/v1/api/3d/submit" |
         "https://tokenhub.tencentmaas.com/v1/api/3d/query")
+}
+
+// Meshy v2 echoes input (including selected faces). Deserialize only the receipt fields,
+// so a large echo is never sent back to the webview or counted against the receipt limit.
+const MESHY_WIRE_MAX_BYTES: usize = 40 * 1024 * 1024;
+
+fn meshy_receipt(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Receipt {
+        id: String,
+        status: String,
+        expires_at: Option<u64>,
+        consumed_credits: Option<f64>,
+        output: Option<Output>,
+    }
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Output {
+        model_urls: Option<Urls>,
+    }
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Urls {
+        glb: Option<String>,
+    }
+    let invalid = |_| "三维建模回执无效".to_string();
+    let task: Receipt = serde_json::from_slice(bytes).map_err(invalid)?;
+    let compact = serde_json::to_vec(&task).map_err(invalid)?;
+    checked_response_size(0, compact.len(), VIDEO_TASK_RESPONSE_MAX_BYTES, "三维模型任务响应")?;
+    Ok(compact)
 }
 
 fn proxy_response_limit(req: &ProxyFetchRequest) -> (usize, &'static str) {
@@ -725,6 +761,7 @@ pub(super) async fn proxy_stream_fetch(
 ) -> Result<(), String> {
     let upload_user_agent = upload_diagnostic_user_agent(&req);
     let (response_limit, resource_name) = proxy_response_limit(&req);
+    let meshy = is_model3d_task_request(&req) && req.url.starts_with("https://api.meshy.ai/");
     let request_id = req
         .request_id
         .clone()
@@ -738,6 +775,20 @@ pub(super) async fn proxy_stream_fetch(
 
     let request = async {
         let mut response = send_proxy_request(&state, req).await?;
+        if meshy && response.status().is_success() {
+            let status = response.status().as_u16();
+            let bytes = read_response_bytes_limited(response, MESHY_WIRE_MAX_BYTES, resource_name).await?;
+            let body = base64::engine::general_purpose::STANDARD.encode(meshy_receipt(&bytes)?);
+            let headers = vec![("content-type".to_string(), "application/json".to_string())];
+            for event in [
+                ProxyFetchStreamEvent::Meta { status, headers, upload_diagnostics: None },
+                ProxyFetchStreamEvent::Chunk { body },
+                ProxyFetchStreamEvent::Done,
+            ] {
+                on_event.send(event).map_err(|e| format!("发送三维建模回执失败: {e}"))?;
+            }
+            return Ok(());
+        }
         let upload_diagnostics = upload_user_agent.map(|user_agent| {
             upload_response_diagnostics(&response, &state.upload_proxy_snapshot, user_agent)
         });

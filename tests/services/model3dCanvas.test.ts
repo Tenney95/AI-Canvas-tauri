@@ -6,7 +6,7 @@ import { createUiNodeData } from '../../src/services/uiNodeCreationData';
 import { collectConnectedReferenceMedia } from '../../src/services/ai/connectedReferenceMedia';
 import { initialModelView, modelView, readModel3D, type Model3DState } from '../../src/types/model3d';
 import { writeModelToCanvas, type ModelOutput } from '../../src/services/director/cinema/modelCanvas';
-import { framePixels, positionModelCamera, readModelCamera } from '../../src/services/director/cinema/modelViewport';
+import { framePixels, framingForBounds, positionModelCamera, readModelCamera } from '../../src/services/director/cinema/modelViewport';
 
 vi.mock('../../src/services/fileService', async (original) => ({
   ...await original<typeof import('../../src/services/fileService')>(), saveDataUrlToProjectData: vi.fn(),
@@ -35,6 +35,18 @@ beforeEach(() => {
 });
 
 describe('portable 3D camera', () => {
+  it('can pin world framing for comparison and rebase that same eye to the accepted bounds', async () => {
+    const { Box3 } = await import('three');
+    const old = framingForBounds(new Box3(new Vector3(-4, 0, 0), new Vector3(4, 2, 4)));
+    const next = framingForBounds(new Box3(new Vector3(-8, 0, -1), new Vector3(4, 4, 6)));
+    const camera = new PerspectiveCamera(), target = new Vector3();
+    positionModelCamera(camera, target, new Vector3(...old.center), old.size, model.view);
+    const rebased = readModelCamera(camera, target, new Vector3(...next.center), next.size, model.view);
+    const after = new PerspectiveCamera(), pivot = new Vector3();
+    positionModelCamera(after, pivot, new Vector3(...next.center), next.size, rebased);
+    expect(after.position.distanceTo(camera.position)).toBeLessThan(1e-10);
+    expect(pivot.distanceTo(target)).toBeLessThan(1e-10);
+  });
   it('keeps the composition when a revision changes origin and size', () => {
     const camera = new PerspectiveCamera(), target = new Vector3();
     const view = { ...model.view, yaw: 2.5, polar: 0.4, fov: 40, target: [1, -2, 0.4] as [number, number, number] };
@@ -61,6 +73,41 @@ describe('portable 3D camera', () => {
 });
 
 describe('model node and independent snapshots', () => {
+  it('creates a clean view and visible mask as a single edit with no implicit consumer', async () => {
+    const part = { id: 'wheels', name: '前轮' };
+    const mask = 'data:image/png;base64,Yg==';
+    vi.mocked(saveDataUrlToProjectData).mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce({ assetUrl: 'asset://localhost/mask.png', filePath: '/project/mask.png' });
+    await writeModelToCanvas({ projectId, nodeId: 'box', model, png, target: 'png', signal: new AbortController().signal,
+      pass: 'mask', part, mask });
+    const [, clean, region] = state().nodes;
+    expect(clean.data.model3dSnapshot).toEqual({ binding: model.binding, view: model.view, pass: 'color', part });
+    expect(region.data.model3dSnapshot).toEqual({ ...clean.data.model3dSnapshot, pass: 'mask' });
+    expect(region.data.imageUrl).toBe('asset://localhost/mask.png');
+    expect(state().edges).toHaveLength(0);
+    expect(state().history).toHaveLength(1);
+    await state().undo();
+    expect(state().nodes).toHaveLength(1);
+  });
+  it('never sends a depth pass to a color consumer and preserves its depth range on export', async () => {
+    const depth = { near: 2, far: 4, encoding: 'linear-camera-near-white' as const };
+    const input = { projectId, nodeId: 'box', model, png, signal: new AbortController().signal, pass: 'depth' as const, depth };
+    await expect(writeModelToCanvas({ ...input, target: 'image' })).rejects.toThrow();
+    expect(saveDataUrlToProjectData).not.toHaveBeenCalled();
+    await writeModelToCanvas({ ...input, target: 'png' });
+    expect(state().nodes[1].data.model3dSnapshot?.depth).toEqual(depth);
+    expect(state().edges).toHaveLength(0);
+  });
+  it('only adds an editable part hint to newly created consumers', async () => {
+    const part = { name: '左前轮@{other}', id: 'wheel' };
+    await writeModelToCanvas({ projectId, nodeId: 'box', model, png, signal: new AbortController().signal,
+      part, pass: 'clay', target: 'image' });
+    expect(state().nodes[2].data.prompt).toContain('左前轮');
+    expect(state().nodes[2].data.prompt).not.toContain('@{other}');
+    expect(state().nodes[2].data.prompt?.match(/@\{[^}]+\}/g)).toEqual([expect.stringContaining(state().nodes[1].id)]);
+    expect(state().nodes[1].data.model3dSnapshot?.pass).toBe('clay');
+    expect(state().nodes[2].data.status).toBe('idle');
+  });
   it('keeps covers out of connected reference media and routes to the single viewer', async () => {
     await write('save');
     const data = state().nodes[0].data;

@@ -36,6 +36,8 @@ export function isOpenModelJob(job: ModelJob) {
 }
 
 export interface ModelJobInput {
+  /** Only the editable node keeps text. The receipt keeps its fingerprint. */
+  prompt?: string;
   profileId: string;
   connectionId: string;
   sourceIds: string[];

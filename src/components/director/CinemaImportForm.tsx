@@ -21,7 +21,7 @@ export default function CinemaImportForm({ library, mode, close }: {
   }}>
     <h3>{mode === 'shape' ? t('保存当前造型') : t('导入三维模型')}</h3>
     <span className="ui-hint">{mode === 'shape' ? t('仅保存造型，运镜和轨迹留在镜头中。')
-      : t('选择静态 GLB，支持纯色材质和部件分组，最大 64 MB。')}</span>
+      : t('静态 GLB 最大 64 MB。内嵌基础色贴图仅供查看和出图。')}</span>
     {mode === 'glb' && <>
       <label className="cinema-file-choice ui-btn ui-btn--secondary">
         <Icon icon="lucide:box" width={15} /><span className="truncate">{file?.name ?? t('选择 GLB 文件')}</span>

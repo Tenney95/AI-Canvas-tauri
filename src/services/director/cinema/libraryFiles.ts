@@ -29,7 +29,7 @@ async function describeFile(data: Uint8Array, kind: Format) {
 
 export async function stageLibraryGlb(projectId: string, data: Uint8Array, signal: AbortSignal, assertCurrent: () => void) {
   const { decodeLibraryMesh } = await import('./libraryMesh');
-  const mesh = await decodeLibraryMesh(data, signal).catch((cause: unknown) => {
+  const mesh = await decodeLibraryMesh(data, signal, 'viewer').catch((cause: unknown) => {
     signal.throwIfAborted();
     throw new InvalidModelResult('建模结果与当前 GLB 规范不兼容', { cause });
   });
@@ -63,7 +63,7 @@ async function prepare(input: CinemaImport, signal: AbortSignal) {
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const { decodeLibraryMesh } = await import('./libraryMesh');
-  (await decodeLibraryMesh(bytes, signal)).dispose();
+  (await decodeLibraryMesh(bytes, signal, 'viewer')).dispose();
   const mesh = await describeFile(bytes, 'glb');
   if (!source) return { mesh };
   // .sculta is a source attachment. It never enters an interpreter or a Blender job.

@@ -3,7 +3,7 @@ import { t } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import { derivedNodePlacement, generateId } from '../../../store/store.utils';
 import type { BaseNodeData } from '../../../types';
-import { MODEL_ASPECT, readModel3D, type Model3DState } from '../../../types/model3d';
+import { MODEL_ASPECT, readModel3D, type Model3DState, type ModelSnapshot } from '../../../types/model3d';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation, registerCanvasImport } from '../../canvasDerivationGuard';
 import { getCanvasPointerPosition } from '../../canvasPointerService';
 import { buildNodeFileName, saveDataUrlToProjectData } from '../../fileService';
@@ -30,12 +30,16 @@ function placement(nodes: CanvasNode[], source: CanvasNode | undefined, width: n
 function changed(): never { throw new DOMException('Canvas changed', 'AbortError'); }
 
 /** PNG source and its optional consumer are one undoable edit. No generation is started. */
-export async function writeModelToCanvas({ projectId, nodeId, model, png, target, signal }: {
+export async function writeModelToCanvas({ projectId, nodeId, model, png, target, signal, pass = 'color', depth, part, mask }: {
   projectId: string; nodeId?: string; model: Model3DState; png: string; target: ModelOutput; signal: AbortSignal;
-}) {
+  mask?: string;
+} & Pick<ModelSnapshot, 'part' | 'pass' | 'depth'>) {
   const original = useAppStore.getState();
   const savedModel = readModel3D(model);
   if (!savedModel || !png.startsWith('data:image/png;base64,') || original.currentProjectId !== projectId) return changed();
+  if ((pass === 'depth' || pass === 'mask') && target !== 'png') return changed();
+  if (pass === 'depth' && (!depth || !Number.isFinite(depth.far) || !(depth.near > 0 && depth.near < depth.far))) return changed();
+  if (pass === 'mask' && (!part || !mask?.startsWith('data:image/png;base64,'))) return changed();
   const source = nodeId ? original.nodes.find((n) => n.id === nodeId) : undefined;
   if (nodeId && source?.data.type !== 'ai-3d') return changed();
   const { binding, view } = savedModel;
@@ -51,11 +55,18 @@ export async function writeModelToCanvas({ projectId, nodeId, model, png, target
   };
   try {
     assertCurrent();
-    const label = entry.name + ' · ' + t(target === 'save' ? '模型封面' : '视角图');
+    const label = entry.name + ' · ' + t(target === 'save' ? '模型封面' : pass === 'clay' ? '白模'
+      : pass === 'depth' ? '深度图' : pass === 'outline' ? '轮廓图' : '视角图');
     const fileName = buildNodeFileName(label, 'png', 'view');
     const saved = await saveDataUrlToProjectData(png, projectId, fileName, { throwOnError: true, assertCurrent });
     assertCurrent();
     if (!saved?.assetUrl || !saved.filePath || saved.assetUrl.startsWith('data:')) throw new Error('Missing PNG');
+    const maskLabel = part?.name + ' · ' + t('部件蒙版');
+    const maskName = pass === 'mask' ? buildNodeFileName(maskLabel, 'png', 'mask') : '';
+    const masked = pass === 'mask' && mask
+      ? await saveDataUrlToProjectData(mask, projectId, maskName, { throwOnError: true, assertCurrent }) : undefined;
+    assertCurrent();
+    if (pass === 'mask' && (!masked?.assetUrl || !masked.filePath || masked.assetUrl.startsWith('data:'))) throw new Error('Missing mask');
     const state = useAppStore.getState();
     const media = { fileName, filePath: saved.filePath, thumbnailUrl: saved.assetUrl, status: 'success' as const };
     if (target === 'save') {
@@ -78,15 +89,24 @@ export async function writeModelToCanvas({ projectId, nodeId, model, png, target
       || ((target === 'video' || target === 'first') && !!video?.operations && !video.operations.includes('image-to-video'));
     const connect = target !== 'png' && !fallback;
     const image: CanvasNode = { id: imageId, type: 'ai-image',
-      ...placement(state.nodes, source, connect ? 600 : 280, Math.max(height, 160)),
+      ...placement(state.nodes, source, connect || masked ? 640 : 280, Math.max(height, 160)),
       data: { ...createUiNodeData('ai-image', label, 'source'), ...media, imageUrl: saved.assetUrl,
-        model3dSnapshot: { binding, view }, nodeHeight: height } };
+        model3dSnapshot: { binding, view, pass: masked ? 'color' : pass, ...(part && { part }), ...(depth && { depth }) },
+        nodeHeight: height } };
     const nodes = [image], edges: Edge[] = [];
+    if (masked) nodes.push({ id: 'node-' + generateId(), type: 'ai-image', ...derivedNodePlacement(image), data: {
+      ...createUiNodeData('ai-image', maskLabel, 'source'), fileName: maskName, filePath: masked.filePath, status: 'success',
+      thumbnailUrl: masked.assetUrl, imageUrl: masked.assetUrl, nodeHeight: height,
+      model3dSnapshot: { binding, view, part, pass: 'mask' },
+    } });
     if (connect) {
       const id = 'node-' + generateId();
       const data = createUiNodeData(consumer, t(consumer === 'ai-image' ? '生成图像' : '生成视频'), 'generator');
       nodes.push({ id, type: consumer, ...derivedNodePlacement(image), data: {
         ...data, ...preferred, ...(consumer === 'ai-image' && { aspectRatio: view.frame }),
+        ...(part && { prompt: t('保持参考图的机位和构图，重点调整「{name}」，其余部位保持一致。', {
+          name: part.name.replaceAll('@', '＠'),
+        }) }),
         ...(consumer === 'ai-video' && { videoReferences: [{ id: imageId, kind: 'frame',
           role: target === 'first' ? 'first_frame' : 'reference', url: saved.assetUrl, label, sourceNodeId: imageId }] }),
       } });

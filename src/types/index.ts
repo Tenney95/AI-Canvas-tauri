@@ -5,7 +5,7 @@ import type { AudioOutputFormat, AudioSpeechSettings, AudioTtsVoice, ModelExecut
 import type { AudioGenerationPurpose } from './media';
 import type { ImageAnnotationLayer } from '@tenney95/xiaoluo-image-editor';
 import type { CanvasNoteData } from './canvasNote';
-import type { Model3DState } from './model3d';
+import type { Model3DState, ModelSnapshot } from './model3d';
 import type { WebPreview } from './webPreview';
 import type { CinemaReference } from './directorCinema';
 import type { DirectorPrevisReference } from './directorPrevis';
@@ -378,7 +378,7 @@ export interface BaseNodeData {
   directorCinemaScene?: CinemaReference; // 独立电影工程，保存相机、运动轨迹与可编辑造型
   model3dInstanceId?: string;
   model3d?: Model3DState;
-  model3dSnapshot?: Pick<Model3DState, 'binding' | 'view'>;
+  model3dSnapshot?: ModelSnapshot;
   webPreview?: WebPreview;
   directorCinemaPrompt?: string;
   directorCinemaModel?: string;

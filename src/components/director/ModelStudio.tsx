@@ -4,13 +4,14 @@ import { useT } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ModelStudioRequest } from '../../store/store.ui';
 import type { CinemaModelEntry, CinemaModelVersion } from '../../types/cinemaLibrary';
-import { initialModelView, readModel3D, type ModelView } from '../../types/model3d';
+import { initialModelView, readModel3D, type ModelPass, type ModelView } from '../../types/model3d';
 import { writeModelToCanvas, type ModelOutput } from '../../services/director/cinema/modelCanvas';
 import type { ModelViewport } from '../../services/director/cinema/modelViewport';
 import { isTauriEnv } from '../../services/fileService';
 import ModelGenerationPanel from './ModelGenerationPanel';
 import ModelViewControls from './ModelViewControls';
-import { importProjectModel } from '../../services/director/cinema/libraryFiles';
+import { importProjectModel, loadModelShape } from '../../services/director/cinema/libraryFiles';
+import ModelShapeEditor, { type ShapeDraft } from './ModelShapeEditor';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import Select from '../shared/Select';
@@ -32,6 +33,8 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
   const setModelStudio = useAppStore((s) => s.setModelStudio);
   const [pin, setPin] = useState(request.selection);
   const [group, setGroup] = useState(pin?.group ?? '');
+  const [part, setPart] = useState('');
+  const [editing, setEditing] = useState<ShapeDraft | undefined>(() => request.newShape ? { part: '', view: seed } : undefined);
   const [generating, setGenerating] = useState(() => !!request.jobs || !!(nodeId && !saved &&
     useAppStore.getState().edges.some((edge) => edge.target === nodeId)));
   const desktop = isTauriEnv();
@@ -48,6 +51,7 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
     setModelStudio(null);
   }
   function choose(item: CinemaModelEntry, selected = item.versions.at(-1)!) {
+    setPart('');
     setPin({ modelId: item.id, revision: selected.file.sha256, kind: selected.kind });
     const switching = pin?.modelId === item.id;
     setSeed(switching ? viewport?.read() ?? seed : initialModelView());
@@ -70,15 +74,30 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
     }
   }
   function switchGroup(name: string, view?: ModelView) {
+    setPart('');
     setSeed(view ?? initialModelView(viewport?.read().frame));
     setGroup(name);
   }
-  function output(target: ModelOutput, edge: 1024 | 2048) {
+  function editShape() {
+    if (!entry || version?.kind !== 'shape' || !viewport) return;
+    const view = viewport.read();
+    void run(async (signal) => {
+      const parts = await loadModelShape(projectId, version);
+      signal.throwIfAborted();
+      setSeed(view);
+      setEditing({ base: { entry, version, parts }, view, part });
+    }, () => '无法读取三维资产，请检查项目文件');
+  }
+  function output(target: ModelOutput, edge: 1024 | 2048, pass: ModelPass = 'color') {
     if (!pin || !viewport) return;
     void run(async (signal) => {
       const binding = { kind: pin.kind, modelId: pin.modelId, revision: pin.revision, ...(group && { group }) };
+      const selected = viewport.parts.find((item) => item.id === part);
       const result = await writeModelToCanvas({ projectId, nodeId, signal, target,
-        model: { binding, view: viewport.read(), bookmarks }, png: viewport.capture(target === 'save' ? 512 : edge) });
+        model: { binding, view: viewport.read(), bookmarks },
+        png: viewport.capture(target === 'save' ? 512 : edge, pass === 'mask' ? 'color' : pass),
+        pass, part: selected, mask: pass === 'mask' ? viewport.capture(edge, 'mask') : undefined,
+        depth: pass === 'depth' ? viewport.depth() : undefined });
       signal.throwIfAborted();
       if (target === 'save' && nodeId) { setFeedback('模型版本、封面和机位已保存到节点'); return; }
       const state = useAppStore.getState();
@@ -108,10 +127,10 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
 
   return <ModalOverlay isOpen ariaLabel={t('三维模型')} onClose={close} closeOnBackdrop={false}
     className="model-studio" zIndex={340}>
-    <div className="flex items-center gap-2 border-b border-canvas-border p-3">
+    <div className="flex flex-wrap items-center gap-2 border-b border-canvas-border p-3">
       <Icon icon="lucide:box" width={17} />
       <h2 className="mr-auto font-semibold">{t('三维模型')}</h2>
-      {desktop && !importing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked}
+      {desktop && !importing && !editing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked}
         onClick={() => {
           if (viewport) setSeed(viewport.read());
           setGenerating(!generating);
@@ -120,15 +139,34 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
         <Icon icon={generating ? 'lucide:arrow-left' : 'lucide:wand-sparkles'} width={14} />
         {generating ? t('返回模型') : nodeId ? t('AI 建模') : t('建模任务')}
       </button>}
-      {desktop && !importing && !generating && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
-        disabled={locked} onClick={() => { setFeedback(''); setImporting(true); }}>{t('导入 GLB')}</button>}
+      {desktop && !importing && !generating && !editing && <>
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={locked} onClick={() => {
+          if (viewport) setSeed(viewport.read());
+          setFeedback('');
+          setEditing({ part: '', view: initialModelView() });
+        }}>{t('新建程序造型')}</button>
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+          disabled={locked} onClick={() => {
+            if (viewport) setSeed(viewport.read());
+            setFeedback(''); setImporting(true);
+          }}>{t('导入 GLB')}</button>
+      </>}
       <PopupCloseButton onClick={close} />
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-      {!desktop ? <p className="ui-hint m-auto">{t('仅桌面版可查看本地模型')}</p> : generating ?
+      {!desktop ? <p className="ui-hint m-auto">{t('仅桌面版可查看本地模型')}</p> : editing ?
+        <ModelShapeEditor draft={editing} projectId={projectId} nodeId={nodeId} close={() => setEditing(undefined)}
+          saved={(item, next, view, duplicate) => {
+            choose(item, next);
+            setSeed(view);
+            setGroup('');
+            setEditing(undefined);
+            setFeedback(duplicate ? '该版本已在资产库中' : '入库后可另行保存到节点，已有镜头保持原版。');
+          }} /> : generating ?
         <ModelGenerationPanel projectId={projectId} nodeId={nodeId} onAdopt={(job) => {
           if (job.adopted) {
             setPin(job.adopted);
+            setPart('');
             setGroup('');
             const selected = readModel3D(useAppStore.getState().nodes.find((n) => n.id === nodeId)?.data.model3d);
             setSeed(job.status === 'applied' && selected ? selected.view : initialModelView());
@@ -151,10 +189,11 @@ export default function ModelStudio({ request }: { request: ModelStudioRequest }
         </div>
         {entry && version ? <>
           <CinemaModelPreview key={version.file.sha256} projectId={projectId} version={version}
-            group={group} setGroup={switchGroup} locked={locked} expanded initialView={seed} onReady={setViewport} />
+            group={group} setGroup={switchGroup} locked={locked} expanded initialView={seed} onReady={setViewport}
+            selectedPart={part} onPick={setPart} />
           {viewport && <ModelViewControls key={version.file.sha256 + group} viewport={viewport} group={group}
             switchGroup={switchGroup} bookmarks={bookmarks} setBookmarks={setBookmarks} locked={locked}
-            onCanvas={!!nodeId} output={output} />}
+            onCanvas={!!nodeId} output={output} part={part} setPart={setPart} editShape={version.kind === 'shape' ? editShape : undefined} />}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={locked}
               onClick={() => save(entry, version)}>

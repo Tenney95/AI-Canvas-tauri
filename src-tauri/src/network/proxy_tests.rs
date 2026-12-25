@@ -802,7 +802,37 @@ async fn registered_cancellation_is_checked_before_polling_the_network_request()
 }
 
 #[test]
+fn meshy_receipts_ignore_large_task_input_and_drop_other_formats() {
+    let raw = serde_json::json!({
+        "id":"task_1", "status":"SUCCEEDED", "expires_at": 1_800_000_000_000_u64,
+        "consumed_credits":20, "input":{"image_url": "x".repeat(200_000)},
+        "output": {"model_urls": {"glb":"https://cdn.example/a.glb", "obj":"hidden"}, "extra": "hidden"}
+    });
+    let bytes = meshy_receipt(&serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert!(bytes.len() < 256);
+    let compact: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(compact["id"], "task_1");
+    assert_eq!(compact["output"]["model_urls"]["glb"], "https://cdn.example/a.glb");
+    assert!(compact.get("input").is_none());
+    assert!(compact["output"]["model_urls"].get("obj").is_none());
+    assert!(meshy_receipt(br#"{"result":"v1"}"#).is_err());
+    let large = serde_json::json!({"id":"t", "status":"x".repeat(VIDEO_TASK_RESPONSE_MAX_BYTES)});
+    assert!(meshy_receipt(&serde_json::to_vec(&large).unwrap()).is_err());
+}
+
+#[test]
 fn model3d_task_requests_are_bounded_and_exact() {
+    let base = "https://api.meshy.ai/openapi/v2";
+    for action in ["text-to-3d", "image-to-3d", "multi-image-to-3d"] {
+        let url = format!("{base}/{action}");
+        assert!(is_model3d_task_request(&test_request(url.clone(), "POST")));
+        assert!(!is_model3d_task_request(&test_request(url, "GET")));
+    }
+    for suffix in ["", "abc?a=b", "a/b", "..", "%2F", "任务"] {
+        assert!(!is_model3d_task_request(&test_request(format!("{base}/tasks/{suffix}"), "GET")));
+    }
+    assert!(is_model3d_task_request(&test_request(format!("{base}/tasks/task-1_2"), "GET")));
+    assert!(!is_model3d_task_request(&test_request(format!("{base}/tasks/task-1_2"), "POST")));
     for action in ["submit", "query"] {
         let url = format!("https://tokenhub.tencentmaas.com/v1/api/3d/{action}");
         let request = test_request(url.clone(), "POST");

@@ -20,6 +20,17 @@ export interface Model3DState {
   view: ModelView;
   bookmarks?: ModelBookmark[];
 }
+export type ModelPass = 'color' | 'clay' | 'outline' | 'depth' | 'mask';
+export interface ModelDepth {
+  near: number;
+  far: number;
+  encoding: 'linear-camera-near-white';
+}
+export interface ModelSnapshot extends Pick<Model3DState, 'binding' | 'view'> {
+  pass?: ModelPass;
+  part?: { id: string; name: string };
+  depth?: ModelDepth;
+}
 export const MAX_MODEL_BOOKMARKS = 8;
 export const MODEL_ASPECT = { '1:1': 1, '16:9': 16 / 9, '9:16': 9 / 16 } as const;
 

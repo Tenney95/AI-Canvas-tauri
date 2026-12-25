@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { isOpenModelJob, type ModelJob, type ModelJobStatus } from '../../types/model3dJob';
-import { MODEL_PROFILES } from '../../services/ai/model3d/catalog';
+import { MODEL_PROFILES, modelOperation } from '../../services/ai/model3d/catalog';
 import { adoptModelJob, checkModelJob, dismissModelJob, loadModelJobs, submitModelJob } from '../../services/ai/model3d/runtime';
 import type { ModelViewport } from '../../services/director/cinema/modelViewport';
 import ModelGenerationForm from './ModelGenerationForm';
@@ -92,7 +92,7 @@ export default function ModelGenerationPanel({ projectId, nodeId, onAdopt }: {
         const reason = error instanceof Error ? error.message : '';
         setMessage(['请检查连线图片和建模参数', '图片尺寸或格式不符合建模要求', '无法保存三维任务回执',
           '请选择本地 PNG、JPEG 或 WebP 图片', '请先配置对应的三维建模连接', '三维建模任务已变化，请重新打开',
-          '三维资产保存失败，原版本已保留'].includes(reason) ? reason : failed);
+          '请使用不同视角的图片', '请检查建模描述和字符上限', '三维资产保存失败，原版本已保留'].includes(reason) ? reason : failed);
       }
     } finally {
       if (active.current === controller) {
@@ -126,7 +126,7 @@ export default function ModelGenerationPanel({ projectId, nodeId, onAdopt }: {
     {job && <>
       <div className="ui-card p-3 text-sm">
         <div className="flex flex-wrap items-center gap-2">
-          <strong>{profile?.name ?? job.profileId}</strong>
+          <strong>{profile ? profile.name + ' · ' + t(modelOperation(profile)) : job.profileId}</strong>
           <span role="status">{t(labels[job.status])}</span>
           {job.credits !== undefined && <span>{job.credits} {t('积分')}</span>}
           {job.remoteId && <code className="ml-auto select-text break-all text-xs">{job.remoteId}</code>}
