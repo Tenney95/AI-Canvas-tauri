@@ -124,6 +124,13 @@ export interface FolderProjectAggregate {
 }
 
 const OVERVIEW_CACHE_KEY = 'ai-canvas:folder-project-overviews-v1';
+const REMOVED_FOLDER_PREFIX = 'ai-canvas:removed-folder-v1:';
+
+/** 只屏蔽旧库中的同 ID 副本。重新打开的目录仍由原生登记表决定是否显示。 */
+export function isRemovedFolderProject(projectId: string): boolean {
+  try { return localStorage.getItem(REMOVED_FOLDER_PREFIX + projectId) === '1'; }
+  catch { return false; }
+}
 
 interface CachedOverviewSummary {
   project: ProjectRecord;
@@ -377,9 +384,19 @@ export async function closeActiveFolderProject(projectId?: string): Promise<void
   }
 }
 
-export async function unregisterFolderProject(projectId: string): Promise<boolean> {
+export async function unregisterFolderProject(projectId: string, options?: { hideLegacyCopy?: boolean }): Promise<boolean> {
   if (!isFolderStoreEnabled()) return false;
-  const removed = await projectStoreUnregister(projectId);
+  const mark = options?.hideLegacyCopy && !isRemovedFolderProject(projectId);
+  const key = REMOVED_FOLDER_PREFIX + projectId;
+  // 先确保本机能记住选择，原生注销失败时回滚本次标记。保留旧库正文和先前标记。
+  if (mark) localStorage.setItem(key, '1');
+  let removed: boolean;
+  try {
+    removed = await projectStoreUnregister(projectId);
+  } catch (error) {
+    if (mark) localStorage.removeItem(key);
+    throw error;
+  }
   forgetFolderRegistryEntry(projectId);
   deleteLocalOverviewSummary(projectId);
   clearPersistedFolderCanvasCache(projectId);
@@ -431,6 +448,7 @@ export async function listFolderProjectIdentities(): Promise<FolderProjectIdenti
         { op: 'projectOverview' },
         { binary: false },
       );
+      if (getRegisteredFolderEntry(entry.projectId)?.rootPath !== entry.rootPath) continue;
       if (overview.project) {
         cacheOverviewMembers(overview);
         const episodes = [...overview.episodes].sort((a, b) => a.orderRank - b.orderRank);
@@ -471,7 +489,8 @@ export async function listFolderProjectIdentities(): Promise<FolderProjectIdenti
     });
   }
 
-  return results;
+  // 缓存缺失时上面的异步读取可能跨过一次注销，失败回退的占位项也要复核。
+  return results.filter(({ project }) => isRegisteredFolderProject(project.id));
 }
 
 // ============================================

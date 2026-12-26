@@ -25,6 +25,7 @@ import {
   convertFolderProjectToSeries,
   createFolderEpisode,
   deleteFolderEpisode,
+  isRemovedFolderProject,
   listFolderProjectIdentities,
   listFolderRetiredIds,
   readFolderCanvasPreviews,
@@ -750,10 +751,11 @@ async function scanNativeProjectIdentities(options: NativeProjectOptions, isolat
       }
       return { entries: [...entries.values()], unavailableIds };
     }, [ROOTS, EPISODES, CANVASES]);
-    if (!folderEntries.length) return idbCatalog;
-    // 已升级为 FolderV1 的项目以目录工程库为权威，合并时去重并覆盖原 IDB 兜底记录。
+    if (!shouldUseFolderStore(options)) return idbCatalog;
+    // 即使移除的是最后一个目录，也不能让已升级的旧副本在下次启动时重新出现。
     return {
-      entries: [...folderEntries, ...idbCatalog.entries.filter((entry) => !folderIds.has(entry.project.id))],
+      entries: [...folderEntries, ...idbCatalog.entries.filter(({ project }) =>
+        !folderIds.has(project.id) && !isRemovedFolderProject(project.id))],
       unavailableIds: idbCatalog.unavailableIds,
     };
   } finally { database.close(); }
@@ -1106,9 +1108,8 @@ export async function listNativeProjects(options: NativeProjectOptions = {}): Pr
         || project.lastOpenedCanvasId !== undefined && !isNativeCanvasId(project.lastOpenedCanvasId))) return fail('invalid-project-list');
       return projects;
     });
-    return folderProjects.length
-      ? [...folderProjects, ...idbProjects.filter((project) => !folderIds.has(project.id))]
-      : idbProjects;
+    if (!shouldUseFolderStore(options)) return idbProjects;
+    return [...folderProjects, ...idbProjects.filter(({ id }) => !folderIds.has(id) && !isRemovedFolderProject(id))];
   } finally { database.close(); }
 }
 

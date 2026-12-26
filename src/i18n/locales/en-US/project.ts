@@ -135,8 +135,8 @@ const project = {
   '重新定位项目文件夹': 'Relocate project folder',
   '从列表移除': 'Remove from list',
   '项目目录当前不可用：{name}': 'Project folder unavailable: {name}',
-  '原路径可能因外接硬盘未连接或文件夹被移动而无法访问。你可以重新连接硬盘后再试、重新定位到新目录，或仅从本机列表移除（不删磁盘文件）。':
-    'The original path is unreachable because an external drive may be disconnected or the folder was moved. Reconnect the drive and retry, relocate the folder, or remove it from the list only (files on disk remain untouched).',
+  '磁盘可能未连接，或项目文件夹已移动或删除。你可以重新检测、重新定位文件夹，或仅从本机列表移除项目。':
+    'The drive may be disconnected, or the project folder may have been moved or deleted. You can check again, locate the folder, or remove the project from the local list.',
   '重新检测': 'Re-check',
   '目录仍不可用，请确认磁盘已连接或重新定位文件夹': 'Folder is still unavailable. Check the drive connection or relocate the folder',
   '项目工程库校验未通过：{name}': 'Project database integrity check failed: {name}',
@@ -144,9 +144,15 @@ const project = {
     'The damaged database will be preserved as a .corrupt file and restored from the latest healthy automatic snapshot. Media files are untouched.',
   '从备份恢复并打开': 'Restore from backup & open',
   '从列表移除“{name}”？': 'Remove "{name}" from list?',
-  '仅从本机项目列表移除登记，磁盘上的项目文件夹、工程库和全部素材文件都会完整保留，随时可再次原地打开。':
-    'Only removes this project from the local list. The project folder, database, and all media files remain intact on disk and can be opened again anytime.',
+  '仅从本机列表移除项目，不会删除磁盘上的文件。如果项目文件夹仍在，可以重新打开。':
+    'This removes the project from the local list only. No files will be deleted. If the project folder still exists, you can open it again.',
   '确认移除': 'Remove',
+  '正在移除': 'Removing…',
+  '项目已从本机列表移除': 'Project removed from the local list',
+  '请先关闭当前项目，再从列表移除': 'Close the current project before removing it from the list.',
+  '项目登记已变化，请刷新列表后重试': 'The project registration has changed. Refresh the list and try again.',
+  '项目正在处理中，请稍后再移除': 'The project is busy. Try removing it later.',
+  '未能从列表移除项目，请重试': 'Could not remove the project from the list. Please try again.',
 };
 
 export default project;

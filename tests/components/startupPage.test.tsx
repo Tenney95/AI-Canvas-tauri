@@ -4,11 +4,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NativeProjectViewItem } from '../../src/store/nativeProjectView';
 import type { AppState } from '../../src/store/useAppStore';
+import type { ProjectRootProbeStatus } from '../../src/services/projectStore/types';
 
 interface Element { type: unknown; props: Record<string, unknown> & { children?: unknown } }
 const driver = vi.hoisted(() => ({
   state: {} as AppState,
   flush: vi.fn<(id: string) => Promise<boolean>>(),
+  folder: null as { projectId: string; rootPath: string } | null,
+  probe: vi.fn<() => Promise<ProjectRootProbeStatus[]>>(),
   values: [] as unknown[], index: 0,
   effects: [] as Array<() => void | (() => void)>,
   nativeWindow: null as null | {
@@ -24,7 +27,9 @@ vi.mock('react', async () => ({
   useState: <T,>(initial: T | (() => T)) => {
     const index = driver.index++;
     if (!(index in driver.values)) driver.values[index] = typeof initial === 'function' ? (initial as () => T)() : initial;
-    return [driver.values[index], (next: T) => { driver.values[index] = next; }];
+    return [driver.values[index], (next: T | ((value: T) => T)) => {
+      driver.values[index] = typeof next === 'function' ? (next as (value: T) => T)(driver.values[index] as T) : next;
+    }];
   },
   useMemo: <T,>(factory: () => T) => factory(),
   useRef: <T,>(value: T) => ({ current: value }),
@@ -51,6 +56,12 @@ vi.mock('../../src/components/shared/PopupCloseButton', () => ({ default: 'close
 vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control' }));
 vi.mock('../../src/components/assets/RecentAssetsSection', () => ({ default: 'recent-assets-section' }));
 vi.mock('../../src/services/fileService', () => ({}));
+vi.mock('../../src/services/projectStore/registryCache', async (original) => ({
+  ...await original<typeof import('../../src/services/projectStore/registryCache')>(),
+  getRegisteredFolderEntry: (id: string) => driver.folder?.projectId === id ? driver.folder : undefined,
+  isRegisteredFolderProject: (id: string) => driver.folder?.projectId === id,
+  probeFolderProjectRoots: driver.probe,
+}));
 vi.mock('../../src/hooks/useAutoSave', () => ({ flushPendingAutoSave: driver.flush }));
 vi.mock('../../src/utils/assetSearchWindow', () => ({ openAssetSearchWindow: vi.fn() }));
 vi.mock('../../src/utils/nodeAnimations', () => ({ playNodeExit: vi.fn() }));
@@ -108,19 +119,21 @@ function button(tree: Element, label: string) {
 async function click(element: Element) {
   await (element.props.onClick as () => unknown)();
 }
-function openMore(name: string) {
-  const trigger = button(render(), `更多操作 ${name}`);
+function openMore(name: string, page = true) {
+  const trigger = button(render(page), `更多操作 ${name}`);
   expect(trigger.props['aria-haspopup']).toBe('menu');
   (trigger.props.onClick as (event: unknown) => void)({
     currentTarget: { getBoundingClientRect: () => ({ right: 982, top: 605, bottom: 634 }), focus: vi.fn() },
   });
-  return find(render(), (element) => element.props.role === 'menu');
+  return find(render(page), (element) => element.props.role === 'menu');
 }
 beforeEach(() => {
   vi.clearAllMocks();
   driver.values = [];
   driver.effects = [];
   driver.nativeWindow = null;
+  driver.folder = null;
+  driver.probe.mockReset();
   driver.nativeShortcuts.clear();
   driver.rejectNativeResourceSearch = false;
   driver.state = {
@@ -358,6 +371,107 @@ describe('project startup page', () => {
       await click(button(render(), '删除'));
       expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { recycleMedia: true, includeRecoveryPoints: true });
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  describe('目录项目的列表移除', () => {
+    const registration = { projectId: 'owner', rootPath: '/media/移动盘/示例项目' };
+    beforeEach(() => {
+      driver.folder = { ...registration };
+      const card: NativeProjectViewItem = { ...driver.state.projects[0], snapshot: 'preview',
+        nativeView: { projectId: registration.projectId, episodeId: null, canvasId: 'p1' } };
+      driver.state.projects = [card];
+      driver.state.deleteProject = vi.fn(async () => undefined);
+    });
+
+    async function probe(status: ProjectRootProbeStatus['status'], page = true) {
+      vi.stubGlobal('window', { __TAURI__: {}, __TAURI_INTERNALS__: {}, innerWidth: 1000, innerHeight: 700 });
+      vi.stubGlobal('document', { body: {} });
+      driver.probe.mockResolvedValue([{ projectId: registration.projectId, status }]);
+      render(page);
+      // 只触发目录探测，不挂载原生拖放监听。
+      const cleanup = driver.effects[3]();
+      await Promise.resolve();
+      cleanup?.();
+      expect(driver.probe).toHaveBeenCalled();
+    }
+
+    it.each(['offline', 'timeout', 'mismatch'] as const)('%s 卡片只提供移除和重新定位，确认后仍传原登记', async (status) => {
+      try {
+        await probe(status);
+        const menu = openMore('示例项目');
+        expect(findAll(menu, (element) => element.props.label === '删除项目')).toHaveLength(0);
+        expect(findAll(menu, (element) => element.props.label === '重新定位文件夹')).toHaveLength(1);
+        await click(find(menu, (element) => element.props.label === '从列表移除'));
+        expect(driver.state.deleteProject).not.toHaveBeenCalled();
+        await click(button(render(), '取消'));
+        expect(driver.state.deleteProject).not.toHaveBeenCalled();
+        await click(find(openMore('示例项目'), (element) => element.props.label === '从列表移除'));
+        driver.folder = { ...registration, rootPath: '/new/location' };
+        const dialog = find(render(), (element) => element.props.role === 'alertdialog');
+        expect(findAll(dialog, (element) => element.props.children === registration.rootPath)).toHaveLength(1);
+        await click(button(dialog, '确认移除'));
+        expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { recycleMedia: false, offlineRegistration: registration });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('启动时上次画布已脱机且没有活动项目，仍允许确认移除登记', async () => {
+      try {
+        driver.state.projectLoadStatus = 'error';
+        await probe('offline');
+        const menu = openMore('示例项目');
+        expect(findAll(menu, (element) => element.props.label === '删除项目')).toHaveLength(0);
+        const remove = find(menu, (element) => element.props.label === '从列表移除');
+        expect(remove.props.disabled).toBeFalsy();
+        await click(remove);
+        const confirm = button(render(), '确认移除');
+        expect(confirm.props.disabled).toBeFalsy();
+        await click(confirm);
+        expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { recycleMedia: false, offlineRegistration: registration });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('启动失败时仍禁止在线项目移除或物理删除', async () => {
+      try {
+        driver.state.projectLoadStatus = 'error';
+        await probe('online');
+        const menu = openMore('示例项目');
+        expect(find(menu, (element) => element.props.label === '从列表移除').props.disabled).toBe(true);
+        expect(find(menu, (element) => element.props.label === '删除项目').props.disabled).toBe(true);
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('弹窗从脱机提示移除时要再确认，只传提示中显示的路径', async () => {
+      try {
+        await probe('offline', false);
+        await click(button(render(false), '打开项目 示例项目'));
+        driver.folder = { ...registration, rootPath: '/changed' };
+        await click(button(render(false), '从列表移除'));
+        expect(driver.state.deleteProject).not.toHaveBeenCalled();
+        await click(button(render(false), '确认移除'));
+        expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { recycleMedia: false, offlineRegistration: registration });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it.each(['online', 'corrupt'] as const)('%s 保留原有的列表移除与明确物理删除选项', async (status) => {
+      try {
+        await probe(status);
+        const menu = openMore('示例项目');
+        expect(findAll(menu, (element) => element.props.label === '删除项目')).toHaveLength(1);
+        await click(find(menu, (element) => element.props.label === '从列表移除'));
+        await click(button(render(), '确认移除'));
+        expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { recycleMedia: false });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('物理删除确认期间探测为脱机，不提交原回收请求', async () => {
+      try {
+        await probe('online');
+        await click(find(openMore('示例项目'), (element) => element.props.label === '删除项目'));
+        await probe('offline');
+        await click(button(render(), '删除'));
+        expect(driver.state.deleteProject).not.toHaveBeenCalled();
+      } finally { vi.unstubAllGlobals(); }
+    });
   });
 
   it('桌面项目库统一提供打开 / 导入入口，并且不再提供回收遗留目录入口', () => {

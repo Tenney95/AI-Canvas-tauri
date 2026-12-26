@@ -73,8 +73,6 @@ export function captureFolderOwnerIndexes(projectId: string): () => void {
 }
 
 export function replaceFolderLocation(entry: RegistryEntry): void {
-  locationVersion++;
-  pendingRefresh = null;
   forgetFolderRegistryEntry(entry.projectId);
   rememberFolderRegistryEntry(entry);
 }
@@ -125,6 +123,9 @@ export function rememberFolderRegistryEntry(entry: RegistryEntry, hasCachedCover
 }
 
 export function forgetFolderRegistryEntry(projectId: string): void {
+  // 移除或改址前发出的列表和探测请求不能恢复旧登记。
+  locationVersion++;
+  pendingRefresh = null;
   state.entries.delete(projectId);
   state.probeStatuses.delete(projectId);
   for (const [member, owner] of state.memberToProjectId) {

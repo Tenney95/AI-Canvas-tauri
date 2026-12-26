@@ -19,6 +19,7 @@ import {
   registerFolderProjectMembers,
   replaceFolderLocation,
   forgetFolderRegistryEntry,
+  getConnectedFolderProjectId,
   isFolderStoreEnabled,
   isRegisteredFolderProject,
   probeFolderProjectRoots,
@@ -90,6 +91,54 @@ export function createProjectNavigationActions(
   } = context;
   const loadNativeEntry = (projectId: string) => loadProjectCatalog(projectId)
     .catch((error: unknown) => readNativeEntryAfterCatalogError(projectId, error));
+  let removalVersion = 0;
+
+  // 脱机时不打开工程库，也不触发普通删除的素材、恢复点或旧库清理。
+  const removeOfflineRegistration = async (id: string, projectId: string, rootPath: string) => {
+    const state = get();
+    const affected = new Set([projectId, ...state.projects
+      .filter(item => nativeBinding(item)?.projectId === projectId).map(item => item.id)]);
+    if ((state.currentProjectId && affected.has(state.currentProjectId)) || getConnectedFolderProjectId() === projectId) {
+      state.showToast(t('请先关闭当前项目，再从列表移除'), 'info');
+      return;
+    }
+    const detached = state.projectLoadStatus === 'error' && state.currentProjectId === null;
+    const release = isNativeProjectReadyForDelivery(get, projectId, { allowDetachedRecovery: true })
+      && beginFolderRelocation(projectId);
+    if (!release) {
+      state.showToast(t('项目正在处理中，请稍后再移除'), 'info');
+      return;
+    }
+    const sequence = getProjectSwitchSequence();
+    for (const member of affected) projectImportsApplying.add(member);
+    try {
+      await serializeProjectTransfers(projectId, async () => {
+        const current = get();
+        const binding = nativeBinding(current.projects.find(item => item.id === id));
+        if (sequence !== getProjectSwitchSequence() || current.currentProjectId !== state.currentProjectId
+          || current.switchingProjectName !== null || current.projectLoadStatus !== (detached ? 'error' : 'ready')
+          || current.isCreatingProject || current.isReturningToStartPage || getConnectedFolderProjectId() === projectId
+          || binding?.projectId !== projectId || binding.episodeId !== null
+          || !isFolderStoreEnabled() || getRegisteredFolderEntry(projectId)?.rootPath !== rootPath) {
+          current.showToast(t('项目登记已变化，请刷新列表后重试'), 'error');
+          return;
+        }
+        await unregisterFolderProject(projectId, { hideLegacyCopy: true });
+        removalVersion++;
+        set(latest => ({
+          projects: latest.projects.filter(item => nativeBinding(item)?.projectId !== projectId),
+          ...(detached && latest.currentProjectId === null && latest.projectLoadStatus === 'error'
+            && sequence === getProjectSwitchSequence() ? { projectLoadStatus: 'ready' as const } : {}),
+        }));
+        get().showToast(t('项目已从本机列表移除'));
+      });
+    } catch {
+      get().showToast(t('未能从列表移除项目，请重试'), 'error');
+    } finally {
+      for (const member of affected) projectImportsApplying.delete(member);
+      release();
+    }
+  };
   return {
     createProject: async (name, options) => {
       const current = get();
@@ -402,6 +451,16 @@ export function createProjectNavigationActions(
     deleteProject: async (id, options) => {
       const state = get();
       const target = state.projects.find((project) => project.id === id);
+      if (options?.offlineRegistration) {
+        const { projectId, rootPath } = options.offlineRegistration;
+        const binding = nativeBinding(target);
+        if (options.recycleMedia !== false || binding?.projectId !== projectId || binding.episodeId !== null
+          || !rootPath || getRegisteredFolderEntry(projectId)?.rootPath !== rootPath) {
+          state.showToast(t('项目登记已变化，请刷新列表后重试'), 'error');
+          return;
+        }
+        return removeOfflineRegistration(id, projectId, rootPath);
+      }
       if (!target) return;
       if (id === 'default') {
         // 启动失败时留下的是临时卡片，只从列表移走，项目库仍可重试读取。
@@ -739,7 +798,10 @@ export function createProjectNavigationActions(
     },
 
     refreshProjectCatalog: async () => {
+      const version = removalVersion;
       const catalog = await loadProjectCatalog();
+      // 源目录读取、旧库合并或素材索引同步期间已移除过项目，不能回写旧列表。
+      if (version !== removalVersion) return;
       set((state) => {
         const currentId = state.currentProjectId;
         const current = state.projects.find((item) => item.id === currentId);
