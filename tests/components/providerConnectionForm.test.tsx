@@ -41,6 +41,12 @@ function render(providerId: string, baseUrl = 'https://gateway.example/v1') {
 }
 
 describe('ProviderConnectionForm chat protocol selector', () => {
+  it('普通连接的表单内不再重复显示标题栏链接', () => {
+    for (const id of ['toapis', 'runninghub-model', 'grsai']) {
+      expect(render(id)).not.toContain('provider-external-link');
+    }
+  });
+
   it('合并系统提示词开关只出现在可用文本模型的连接', () => {
     for (const id of ['custom-openai', 'magpie', 'next-router']) {
       const html = render(id);
@@ -96,6 +102,7 @@ describe('ProviderConnectionForm chat protocol selector', () => {
   it('shows the verified CCC groups and explains independent Key routing', () => {
     const html = renderToStaticMarkup(<CccGroupConnectionsForm providerConfigs={{}} presetModels={[...getProviderDefinition('cccapi')!.models!]} onSave={vi.fn()} onClose={vi.fn()} />);
     expect(html).toContain('所有已填写分组一起保存');
+    expect(html).not.toContain('provider-external-link');
     for (const group of CCC_PROVIDER_GROUPS) expect(html).toContain(group.name);
     expect(html).toContain('无需切换分组');
     expect(html).toContain('保存全部分组');

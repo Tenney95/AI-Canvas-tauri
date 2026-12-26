@@ -9,7 +9,9 @@ import type {
   ProviderModelSelection,
 } from '../../../types';
 import { CHAT_API_PROTOCOL_LABELS } from '../../../services/ai/chatApiProtocol';
-import { RUNNINGHUB_API_SITES } from '../../../constants/api';
+import { RUNNINGHUB_API_SITES, TOAPIS_API_SITES } from '../../../constants/api';
+import type { ProviderDefinition } from '../../../services/ai/providerCatalogService';
+import { runningHubSiteId } from '../../../services/runninghubSiteCredentials';
 import type { RunningHubSiteKeyDrafts } from '../../../types/runninghub';
 
 export const CATEGORY_ORDER: GeneralModelCategory[] = ['text', 'image', 'video', 'audio'];
@@ -30,6 +32,19 @@ export const PROVIDER_LINKS: Record<string, string> = {
   'zhipu-search': 'https://open.bigmodel.cn/usercenter/apikeys',
   exa: 'https://dashboard.exa.ai/api-keys',
 };
+
+/** 站点下拉框和标题链接使用同一份站点映射，不能直接打开用户填写的接口地址。 */
+export function resolveProviderConnectionSite(definition: ProviderDefinition, baseUrl: string) {
+  const address = (baseUrl || definition.defaultBaseUrl || '').replace(/\/+$/, '');
+  const runningHubId = definition.id === 'runninghub-model' ? runningHubSiteId(address) : undefined;
+  const runningHubSite = runningHubId && RUNNINGHUB_API_SITES.find((site) => site.id === runningHubId);
+  const toapisSite = definition.id === 'toapis'
+    ? TOAPIS_API_SITES.find((site) => site.baseUrl === address) : undefined;
+  return {
+    runningHubBaseUrl: address, runningHubSite, toapisSite,
+    externalUrl: toapisSite?.consoleUrl || runningHubSite?.consoleUrl || definition.externalUrl || PROVIDER_LINKS[definition.id],
+  };
+}
 
 export function buildRelayAssistantPrompt(
   connectionName: string,

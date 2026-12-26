@@ -71,6 +71,8 @@ import {
 import {
   CATEGORY_ORDER,
   buildRelayAssistantPrompt,
+  openExternal,
+  resolveProviderConnectionSite,
   type CatalogStatus,
   type ProviderConnectionDialogProps,
 } from './providerConnection/providerConnectionShared';
@@ -259,6 +261,7 @@ export default function ProviderConnectionDialog({
   }));
 
   const definition = getProviderDefinition(definitionId);
+  const externalUrl = definition && resolveProviderConnectionSite(definition, baseUrl).externalUrl;
   const definitions = getProviderDefinitions();
   const webSearchDefinitions = getWebSearchProviderDefinitions();
   const isWebSearchProvider = definition?.kind === 'web-search';
@@ -978,11 +981,19 @@ export default function ProviderConnectionDialog({
       zIndex={260}
     >
       <header className="provider-dialog-header">
-        <div>
+        <div className="min-w-0">
           <span className="provider-dialog-kicker">{editing ? t('编辑连接') : t('新建连接')}</span>
-          <h3>{isWebSearchProvider ? t('联网搜索') : definition ? isWorkflowApi ? t(definition.name) : definition.name : showSandConnections ? 'Sand AI' : t('选择 API 厂商')}</h3>
+          <div className="flex flex-wrap items-center gap-x-3">
+            <h3>{isWebSearchProvider ? t('联网搜索') : definition ? isWorkflowApi ? t(definition.name) : definition.name : showSandConnections ? 'Sand AI' : t('选择 API 厂商')}</h3>
+            {externalUrl && (
+              <button type="button" className="provider-external-link" disabled={saving} onClick={() => void openExternal(externalUrl)}>
+                <Icon icon="mdi:open-in-new" width="13" />
+                {definition?.id === 'grsai' ? t('前往 API Key 页面') : t('前往厂商控制台')}
+              </button>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {definition?.id === 'custom-openai' && (
             <AnimatedButton
               type="button"
