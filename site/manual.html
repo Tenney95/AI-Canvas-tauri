@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.12.1 操作说明书，介绍全局 Codex 文本模型、3D 资产库、网页预览节点、高分屏界面缩放与项目目录迁移。">
-<title>AI Canvas 0.12.1 · 操作说明书</title>
+<meta name="description" content="AI Canvas 0.12.2 操作说明书，介绍 3D 模型取景、云端建模与改型、Antigravity 助手、批量生成恢复与项目迁移。">
+<title>AI Canvas 0.12.2 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
 :root{color-scheme:dark;--theme-bg:#0a0a0f;--theme-surface:#14141c;--theme-card:#1a1a26;--theme-border:#2a2a3a;--theme-hover:#252535;--theme-text:#dddde4;--theme-text-secondary:#8888a0;--brand:#6366f1;--brand-light:#818cf8;--brand-pale:#a5b4fc;--node-markdown:#a855f7;--success:#22c55e;--success-bg:rgba(16,185,129,.15);--warning:#f97316;--warning-bg:rgba(249,115,22,.15);--danger:#ef4444;--white:#fff;--black-alpha-30:rgba(0,0,0,.3)}
@@ -34,7 +34,7 @@ dialog .character-actions-shot{width:1912px}
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <nav class="toc" aria-label="说明书目录">
-<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.12.1 · 操作说明书<br>从素材整理到逐镜制作</small>
+<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.12.2 · 操作说明书<br>从素材整理到逐镜制作</small>
 <a class="back" href="index.html">← 返回软件首页</a>
 <label for="search">查找章节或操作</label><input id="search" type="search" placeholder="如：文件夹、回收站、视频批次" autocomplete="off" aria-describedby="search-status" aria-controls="search-results toc-links">
 <p id="search-status" class="search-status" role="status">支持空格分隔关键词；Ctrl + F 查找全文。</p>
@@ -47,8 +47,10 @@ dialog .character-actions-shot{width:1912px}
 <a href="#connection">06 · 添加厂商与模型</a><a href="#provider-catalog-select">↳ 从内置目录启用模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
+<div class="group">0.12.2 更新入口</div>
+<a href="#updates-0-12-2">↳ 3D 模型与机位出图</a><a href="#modeling-0-12-2">↳ 云端建模与改型</a><a href="#antigravity-0-12-2">↳ Antigravity 助手</a><a href="#batch-0-12-2">↳ 批量生成恢复</a>
 <div class="group">0.12.1 更新入口</div>
-<a href="#updates-0-12-1">↳ 本版操作指南</a><a href="#migrate-0-12-1">↳ 受限目录旧项目迁出</a><a href="#ui-scale-0-12-1">↳ 界面缩放与快捷键</a>
+<a href="#updates-0-12-1">↳ Codex 与电影资产库</a><a href="#migrate-0-12-1">↳ 受限目录旧项目迁出</a><a href="#ui-scale-0-12-1">↳ 界面缩放与快捷键</a>
 <div class="group">0.12.0 更新入口</div>
 <a href="#updates-0-12-0">↳ 0.12.0 操作指南</a><a href="#folders-0-12-0">↳ 升级与备份项目</a><a href="#codex-0-12-0">↳ 连接 Codex</a><a href="#cinema-0-12-0">↳ 试拍电影动画</a>
 <div class="group">0.11.28 更新入口</div>
@@ -152,9 +154,10 @@ dialog .character-actions-shot{width:1912px}
 <div class="eyebrow">AI CANVAS · USER MANUAL</div>
 <h1>AI Canvas 操作说明书<br>从首次生成到完整创作</h1>
 <p>从启动页选择项目，在资源库整理素材，再用无限画布连接文本、图像、视频与音频。按步骤完成首次出图、剧本分集、逐镜生成和剪辑；需要接入自己的服务时，查阅接口与工作流示例。</p>
-<span class="badge">0.12.1 说明书</span><span class="badge">2026-12-24 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
+<span class="badge">0.12.2 说明书</span><span class="badge">2026-12-26 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
+<aside class="tip"><a href="#updates-0-12-2">0.12.2 · 3D 建模工作台、Antigravity 助手与批量生成修复</a></aside>
 <aside class="tip"><a href="#updates-0-12-1">0.12.1 · 全局 Codex 文本模型、3D 资产库与高分屏界面缩放</a></aside>
 <aside class="tip"><a href="#updates-0-12-0">0.12.0 · 文件夹项目、Codex 助手与电影动画</a></aside>
 <aside class="tip"><a href="#updates-0-11-28">0.11.28 · ComfyUI 参数选择与 ImagineArt 模型接入</a></aside>
@@ -1241,6 +1244,20 @@ dialog .character-actions-shot{width:1912px}
 <p>ComfyUI H3 低显存优化默认关闭，启用前核对工作流和后端插件。Windows 更新受保护目录时按需请求同账户 UAC，标准用户不能通过另一个管理员账户继续安装。以上能力须在桌面端按实际工作流验收。</p>
 </section>
 
+<section id="updates-0-12-2"><h2>0.12.2 · 3D 建模工作台、Antigravity 助手与批量生成修复</h2>
+<h3>从 GLB 到图片或视频参考</h3>
+<ol class="steps"><li>在桌面版打开<b>资产库 → 三维模型</b>，导入 GLB，选定版本并放到画布。双击「3D 模型」节点，或选中后按空格打开查看器。</li>
+<li>拖动旋转，按住右键平移，滚轮缩放。调整画幅和视角后存下机位，点「保存到节点」。每个节点最多保存 8 个机位。</li>
+<li>用「输出视角图」生成独立 PNG，或选「发给生图」「视频参考」「用作首帧」。检查目标节点后自行启动生成。以后调整机位不会改写已输出的图片。</li></ol>
+<h3 id="modeling-0-12-2">试用云端建模、改型与分割</h3>
+<p>在<b>设置 → API Key</b>配置腾讯 TokenHub、Meshy 或 RunningHub，将图片或文本连到「3D 模型」节点，双击后选择「AI 建模」。用 Meshy 多图建模时按顺序选择 2–4 张图，第一张用正面图。核对实际发送的素材与费用，勾选确认后再提交。</p>
+<p>要修改已有模型，先选完整模型并保存到节点。「云端改几何」会把完整原始 GLB 和选面信息发给 Meshy，修改可能超出选区。「智能分割模型」可尝试拆分部件。用相同机位对比候选和原版后，再决定是否入库。</p>
+<aside class="tip">关闭面板后厂商可能继续计费。回到原画布，在「三维模型 → 建模任务」查看进度或取回候选。若提交状态不明，请先查厂商记录，避免重复提交。</aside>
+<h3 id="antigravity-0-12-2">用 Antigravity 进行文字对话</h3>
+<p>先在本机安装 <code>agy</code>，打开<b>设置 → 外部 Agent → Antigravity ACP</b>，选择 Google 登录或 Gemini API Key。在助手底部的模型菜单展开 Antigravity，选择模型和思考强度。直聊只收发文字，不能调用画布工具。多模型团队也可为单个角色选择此连接。</p>
+<h3 id="batch-0-12-2">批量生成中途失败怎么办</h3>
+<p>桌面画布批量执行普通图片节点时，每轮最多处理 3 个节点，待本轮交付后再开始下一轮。若只有部分图片生成成功，先保留原节点，核对缺图对应的任务。已有任务编号时优先续查原任务，保存失败时先尝试取回已有结果。待核对的节点及依赖它的分支会跳过，其他独立分支可以继续。</p>
+</section>
 <section id="updates-0-12-1"><h2>0.12.1 · 全局 Codex 文本模型、3D 资产库与高分屏界面缩放</h2>
 <h3>全局使用 Codex 文本模型与 3D 电影资产库</h3>
 <ol class="steps"><li>在主窗口和独立助手的底部模型菜单可直接切换本机 Codex 与推理档位；文本节点、剧本工作台、角色形象和提示词润色也已接入 Codex 文本模型，按项目和节点隔离续聊上下文。</li><li>在导演节点「AI 电影动画」打开三维资产库，可为镜头锁定模型版本、按选区同步并随项目导出，Three.js 预览与 Blender Cycles 共用同一模型。画布新增交互式网页预览节点，支持离线站点和公开 HTTPS 网址。</li></ol>
@@ -1653,7 +1670,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.12.1 源码</b>，<b>2026-12-24</b> 核对了全局 Codex 文本模型、3D 资产库、交互式网页预览、受限目录旧项目迁出与高分屏界面缩放。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
+<p>本说明书面向 <b>0.12.2 源码</b>，<b>2026-12-26</b> 核对了 3D 模型节点、云端建模、Antigravity 助手和批量生成恢复入口。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
@@ -1670,7 +1687,7 @@ dialog .character-actions-shot{width:1912px}
 <p>内容依据当前版本的启动页、资源库、设置界面、应用帮助与相关操作实现核对。接口示例用于本地配置校验，<b>未调用真实厂商接口</b>；所有 example.com 地址与示例模型 ID 均为占位内容。按钮准备草稿、创建节点、实际模型生成和媒体保存是不同步骤，请按各章检查实际结果。</p>
 <p class="small">页面所需样式、脚本和十一张截图均在当前 HTML 内，无外部字体或 CDN 依赖。可直接双击离线打开；点击“返回软件首页”需同时保留 site 目录中的首页。打印按钮使用浏览器打印功能，可选择保存为 PDF。</p>
 </section>
-<footer>AI Canvas · 0.12.1 操作说明书 · 2026-12-24 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
+<footer>AI Canvas · 0.12.2 操作说明书 · 2026-12-26 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
 </main>
 <dialog id="zoom" aria-label="放大界面截图"><button class="action" id="zoom-close" type="button">关闭放大图（Esc）</button><div class="zoom-box"></div></dialog>
 <!-- 编辑 site/manual.js 后运行 node scripts/sync-site-manual.mjs -->

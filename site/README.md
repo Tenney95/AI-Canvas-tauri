@@ -27,7 +27,7 @@ site/
 
 [manual.html](./manual.html) 可直接离线打开，也可在本地服务的 `/manual.html` 访问；通过应用开发服务预览时路径为 `/site/manual.html`。它不依赖 `site/app/` 构建，支持章节搜索、锚点导航、复制示例、图片放大、明暗主题与打印。
 
-当前说明书面向 0.12.1「全局 Codex 文本模型、3D 资产库与高分屏界面缩放」源码，核对日期为 2026-12-24。请先阅读[0.12.1 新增功能与迁出指南](./manual.html#updates-0-12-1)，再查看[项目升级与文件夹备份](./manual.html#folders-0-12-0)和[连接 Codex](./manual.html#codex-0-12-0)。安装包及公开状态以 GitHub Releases 为准。
+当前说明书面向 0.12.2「3D 建模工作台、Antigravity 助手与批量生成修复」源码，核对日期为 2026-12-26。请先阅读[3D 取景、云端建模、Antigravity 与批量生成指南](./manual.html#updates-0-12-2)。旧项目请参阅[受限目录迁出](./manual.html#migrate-0-12-1)和[项目升级与文件夹备份](./manual.html#folders-0-12-0)。安装包及公开状态以 GitHub Releases 为准。
 
 维护时同步目录和锚点，使用占位凭据；现有 11 张截图以内嵌 Data URL 保存。更换或压缩截图应验证像素与尺寸，纯文案更新需保证图片数据完全不变。文档导航见[模块入口](../doc/文档导航.md)。
 

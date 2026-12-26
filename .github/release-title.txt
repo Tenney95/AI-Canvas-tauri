@@ -1,1 +1,1 @@
-AI Canvas v0.12.1 - 全局 Codex 文本模型、3D 资产库与高分屏界面缩放
+AI Canvas v0.12.2 - 3D 建模工作台、Antigravity 助手与批量生成修复

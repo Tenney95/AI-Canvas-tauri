@@ -16,7 +16,7 @@
 
 AI Canvas Tauri 将文本、图像、视频、音频、逐帧动画、Markdown、分镜、360° 全景和手绘笔记组织成可连接的画布节点。你可以在同一个项目中编排生成链路、统一管理角色库、人物/场景/道具与本地素材、执行 ComfyUI 工作流、安装 JavaScript 或可信 Python 用户插件，也可以通过对话助手查询或修改画布、生成媒体、派出只读子智能体、读取授权文件并沉淀项目记忆。项目还能拆成剧集与分集，一部 AI短剧的每一集各占一张画布，角色库与素材整部剧共用。
 
-![Version](https://img.shields.io/badge/version-0.12.1-6366f1)
+![Version](https://img.shields.io/badge/version-0.12.2-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)
@@ -106,6 +106,8 @@ AI Canvas Tauri 将文本、图像、视频、音频、逐帧动画、Markdown�
 | --- | --- |
 | 文件夹项目 | 从「打开 / 导入」选择项目文件夹或 `project.aicproj`，在原位置读写。升级前请备份，搬家时关闭项目并复制整个文件夹，包括隐藏的 `.aicanvas` 目录。 |
 | Codex 与电影动画 | 连接本机 Codex 进行文字对话，可在同一线程切换模型。在导演节点用文字生成可编辑的 3D 单镜头，导出带立体声的 MP4。 |
+| 3D 模型与取景 | 导入 GLB，保存机位，把视角图用作生图或视频参考。可选用试验性云端建模，服务商可能收费。 |
+| Antigravity 助手 | 通过本机 `agy` 连接 Antigravity ACP，进行文字对话或为多模型团队分配角色。 |
 | 多模态节点画布 | 用可连接的节点组织文本、图像、视频、音频、动画、Markdown、分镜、全景、3D 导演台与画布笔记。单选 Markdown 节点可从文本工具栏使用快捷指令或生成宫格分镜。 |
 | 多图编辑与 AI 分层 | 用 Nano Banana 3 将选中的图片拆成背景、人物等图层，分别调整位置和顺序，按住对比原图，再合成为新图。 |
 | Windows 网页图片拖入 | 将支持的网页图片拖到桌面版主画布空白处，创建图片节点。也可复制图片粘贴，或保存后从文件管理器拖入。 |
