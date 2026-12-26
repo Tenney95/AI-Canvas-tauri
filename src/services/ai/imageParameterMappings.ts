@@ -62,7 +62,7 @@ export const IMAGE_PARAMETER_MAPPINGS: readonly ImageParameterMapping[] = [
     providerId: 'volcengine',
     modelPattern: /seedream/i,
     fields: { model: 'model', prompt: 'prompt', imageSize: 'size', referenceImageUrls: 'image' },
-    staticFields: { response_format: 'url', stream: false, watermark: true },
+    staticFields: { response_format: 'url', stream: false, watermark: false },
   },
   {
     providerId: 'runninghub',

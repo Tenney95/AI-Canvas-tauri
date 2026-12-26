@@ -62,6 +62,7 @@ describe('Volcengine Seedream image requests', () => {
       prompt: '生成角色三视图',
       image: ['https://cdn.example/reference.png'],
       size: '2816x1584',
+      watermark: false,
     });
     expect(body).not.toHaveProperty('sequential_image_generation');
     expect(body).not.toHaveProperty('stream');
@@ -95,7 +96,7 @@ describe('Volcengine Seedream image requests', () => {
     });
     expect(transportMocks.corsSafeFetch).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(transportMocks.corsSafeFetch.mock.calls[0]?.[1].body));
-    expect(body).toMatchObject({ model: 'doubao-seedream-5-0-flash-260915', size: '1152x2048' });
+    expect(body).toMatchObject({ model: 'doubao-seedream-5-0-flash-260915', size: '1152x2048', watermark: false });
     expect(body).not.toHaveProperty('sequential_image_generation');
     expect(body).not.toHaveProperty('stream');
     expect(body).not.toHaveProperty('n');
@@ -115,7 +116,7 @@ describe('Volcengine Seedream image requests', () => {
     const body = JSON.parse(String(transportMocks.corsSafeFetch.mock.calls[0]?.[1].body));
     expect(body).toEqual({
       model: 'doubao-seedream-5-5-261028', prompt: baseParams.prompt, size,
-      response_format: 'url', watermark: true,
+      response_format: 'url', watermark: false,
       ...(imageUrls.length ? { image: imageUrls } : {}),
     });
   });
@@ -137,7 +138,7 @@ describe('Volcengine Seedream image requests', () => {
     const size = `${width}x${height}`;
     expect(transportMocks.corsSafeFetch).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(transportMocks.corsSafeFetch.mock.calls[0]?.[1].body));
-    expect(body).toMatchObject({ model, size, sequential_image_generation: 'disabled', stream: false });
+    expect(body).toMatchObject({ model, size, sequential_image_generation: 'disabled', stream: false, watermark: false });
     expect(body).not.toHaveProperty('n');
     expect(billingMocks.createBillingRun).toHaveBeenCalledWith(expect.objectContaining({
       details: expect.objectContaining({ imageSize: size, aspectRatio, width, height }),

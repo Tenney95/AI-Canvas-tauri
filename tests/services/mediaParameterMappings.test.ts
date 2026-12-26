@@ -57,7 +57,7 @@ describe('media parameter mappings', () => {
     })).toMatchObject({
       size: '2K',
       image: ['https://example.com/ref.png'],
-      watermark: true,
+      watermark: false,
     });
   });
 
