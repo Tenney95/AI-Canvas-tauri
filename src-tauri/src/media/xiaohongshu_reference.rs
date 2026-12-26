@@ -151,6 +151,7 @@ fn toolbar_stylesheet(path: &str) -> Option<&'static str> {
         "/ui-kit.css" => Some(UI_KIT_STYLE),
         "/ui-kit-controls.css" => Some(include_str!("../../../src/styles/ui-kit-controls.css")),
         "/ui-kit-selection.css" => Some(include_str!("../../../src/styles/ui-kit-selection.css")),
+        "/ui-kit-scrollbar.css" => Some(include_str!("../../../src/styles/ui-kit-scrollbar.css")),
         _ => None,
     }
 }
@@ -805,6 +806,7 @@ mod tests {
         for (path, expected_css) in [
             ("/ui-kit-controls.css", include_str!("../../../src/styles/ui-kit-controls.css")),
             ("/ui-kit-selection.css", include_str!("../../../src/styles/ui-kit-selection.css")),
+            ("/ui-kit-scrollbar.css", include_str!("../../../src/styles/ui-kit-scrollbar.css")),
         ] {
             assert!(ui_kit.contains(&format!("@import '.{path}';")));
             assert!(toolbar_stylesheet(path) == Some(expected_css), "incorrect stylesheet for {path}");
