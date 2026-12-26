@@ -306,6 +306,7 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
       { type: 'video_url', video_url: { url: videoUrl } },
     ] : resolvedContent;
     const messages: ChatApiMessage[] = [{ role: 'user', content: messageContent }];
+    const mergeSystemMessages = config.providers[providerConfigId]?.mergeSystemMessages === true;
 
     if (generalModel?.executionProfile && generalModel.executionProfile.preset !== 'plugin' && !nativeTextProtocol && !nativeVideo) {
       const protocol = resolveModelExecutionProfile(generalModel.executionProfile);
@@ -315,6 +316,7 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
         apiKey,
         baseUrl,
         protocol,
+        mergeSystemMessages,
         ...(usesVolcengineTos || videoInput ? { sensitive: true } : {}),
         ...(videoInput ? { beforeSubmit: assertVideoCurrent } : {}),
         variables: {
@@ -338,6 +340,7 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
       baseUrl,
       model: modelName,
       messages,
+      mergeSystemMessages,
       stream: false,
       ...getMagpieChatBudgetOptions(chatApiProtocol, budget, catalogOutputDeclared),
       signal,

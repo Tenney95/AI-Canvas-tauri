@@ -629,6 +629,8 @@ export interface ApiProviderConfig {
   baseUrl?: string;
   /** 文本/对话请求协议；旧配置缺失时按 openai-compatible 处理。 */
   chatApiProtocol?: ChatApiProtocol;
+  /** 兼容只接受首条 system 的文本模型，缺省关闭，仅在组装请求时合并。 */
+  mergeSystemMessages?: boolean;
   /** 需要公网图片链接时，使用此连接自己的图床。 */
   imageHosting?: import('./imageHosting').ImageHostingConfig;
   /** 火山官方连接的私有北京 TOS 参考素材上传，仅保存 AK/SK bundle 引用。 */

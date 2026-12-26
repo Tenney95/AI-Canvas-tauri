@@ -69,6 +69,57 @@ beforeEach(() => {
   revokePluginProtocolPresets();
 });
 
+describe('按连接合并系统提示词', () => {
+  it('自定义协议遇到模板错误也只发送一次', async () => {
+    configureAssistant({ preset: 'openai-chat' });
+    useAppStore.getState().setProviderConfig('custom-assistant', { mergeSystemMessages: true });
+    const error = 'System message must be at the beginning';
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(
+      JSON.stringify({ error: { message: error } }), { status: 500, headers: { 'Content-Type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', fetch);
+    const user = { role: 'user' as const, content: '执行' };
+    await expect(streamAssistantReply({
+      systemPrompt: '', userMessage: '', nonStream: true, resolveVisualReferences: false,
+      messages: [user, { role: 'system', content: '规则' }, { role: 'system', content: '补充' }],
+      onEvent: vi.fn(), tools: [],
+    })).rejects.toThrow(error);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body)).messages).toEqual([
+      { role: 'system', content: '规则\n\n补充' }, user,
+    ]);
+  });
+
+  it.each([false, true])('多轮消息只在发送时合并，流式 %s', async (stream) => {
+    configureAssistant();
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response(stream
+      ? 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+      : JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }),
+    { headers: { 'Content-Type': stream ? 'text/event-stream' : 'application/json' } })));
+    vi.stubGlobal('fetch', fetch);
+    const nonce = process.env.CHECK_NONCE ?? 'local';
+    const messages: AssistantModelMessage[] = [
+      { role: 'system', content: nonce },
+      { role: 'user', content: '执行' },
+      { role: 'assistant', content: '', tool_calls: [{ type: 'function', id: 'c1', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c1', content: '读取结果' },
+      { role: 'system', content: '工具反馈' },
+    ];
+    const original = structuredClone(messages);
+    const send = () => streamAssistantReply({ systemPrompt: '', userMessage: '', messages,
+      resolveVisualReferences: false, nonStream: !stream, tools: [], onEvent: vi.fn() });
+    await send();
+    expect(JSON.parse(fetch.mock.calls[0][1].body).messages).toEqual(original);
+    useAppStore.getState().setProviderConfig('custom-assistant', { mergeSystemMessages: true });
+    await send();
+    const sent = JSON.parse(fetch.mock.calls[1][1].body).messages;
+    expect(sent).toEqual([{ role: 'system', content: nonce + '\n\n工具反馈' }, ...original.slice(1, 4)]);
+    if (process.env.CHECK_NONCE) console.info('MERGED_SYSTEM', JSON.stringify(sent[0]));
+    expect(messages).toEqual(original);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('plugin Responses execution', () => {
   const reference = { pluginId: 'example.responses', presetId: 'responses' };
   function install() {

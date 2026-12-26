@@ -381,6 +381,35 @@ describe('local ComfyUI text execution', () => {
 });
 
 describe('custom text model protocol', () => {
+  it('合并系统提示词只影响启用的连接，包括自定义模板里的消息', async () => {
+    const makeModel = (id: string) => ({
+      id, name: id, category: 'text' as const, providerConfigId: id, modelId: 'same-model',
+      executionProfile: { preset: 'custom', protocol: {
+        version: 1, mode: 'sync', resultTextPath: 'answer',
+        submit: { method: 'POST', path: '/chat', body: { messages: [
+          { role: 'system', content: '规则' }, { role: 'user', content: '{{prompt}}' },
+          { role: 'system', content: '备注' },
+        ] } },
+      } } as ModelExecutionProfile,
+    });
+    const connection = { name: 'local', apiKey: 'fixture', catalogId: 'custom-openai', baseUrl: 'https://gateway.example' };
+    useAppStore.setState((state) => ({ config: {
+      ...state.config, providers: { first: { ...connection, mergeSystemMessages: true }, second: connection },
+      generalModels: [makeModel('first'), makeModel('second')],
+    } }));
+    const fetch = vi.fn().mockImplementation(async () => jsonResponse({ answer: 'ok' }));
+    vi.stubGlobal('fetch', fetch);
+    for (const id of ['first', 'second']) {
+      await expect(generateText({ provider: 'general', model: 'general/' + id, prompt: '正文' })).resolves.toBe('ok');
+    }
+    const user = { role: 'user', content: '正文' };
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetch.mock.calls[0][1].body).messages).toEqual([{ role: 'system', content: '规则\n\n备注' }, user]);
+    expect(JSON.parse(fetch.mock.calls[1][1].body).messages).toEqual([
+      { role: 'system', content: '规则' }, user, { role: 'system', content: '备注' },
+    ]);
+  });
+
   it('keeps an explicit custom connection named comfyui on its HTTP text protocol when no workflow is selected', async () => {
     useAppStore.setState((state) => ({ config: { ...state.config, providers: { comfyui: {
       name: '同名自定义连接', catalogId: 'custom-openai', apiKey: 'custom-fixture-key', baseUrl: 'https://custom-text.test/v1',

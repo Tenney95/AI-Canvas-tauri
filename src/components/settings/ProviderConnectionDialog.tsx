@@ -158,6 +158,7 @@ export default function ProviderConnectionDialog({
   const [chatApiProtocol, setChatApiProtocol] = useState<ChatApiProtocol>(
     () => resolveChatApiProtocol(initialConfig?.chatApiProtocol),
   );
+  const [mergeSystemMessages, setMergeSystemMessages] = useState(initialConfig?.mergeSystemMessages === true);
   const [genericApiKey, setGenericApiKey] = useState(initialConfig?.apiKey || '');
   const [museCredentialReady, setMuseCredentialReady] = useState(false);
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
@@ -254,6 +255,7 @@ export default function ProviderConnectionDialog({
   const [draftBaseline, setDraftBaseline] = useState(() => ({
     snapshot: serializeConnectionDraft(currentConnectionDraft()),
     apiKey,
+    mergeSystemMessages,
   }));
 
   const definition = getProviderDefinition(definitionId);
@@ -360,6 +362,7 @@ export default function ProviderConnectionDialog({
   const workflowOnlyConnection = definition?.id === 'runninghub-model' && !apiKey.trim();
 
   const hasConnectionChanges = () => (showSandConnections && hasSandKeys)
+    || (!!definition && mergeSystemMessages !== draftBaseline.mergeSystemMessages)
     || ((definition?.id === 'custom-openai' || definition?.id === 'volcengine')
       && (apiKey !== draftBaseline.apiKey
         || !!imageHostingApiKey
@@ -402,6 +405,7 @@ export default function ProviderConnectionDialog({
       setDefinitionId(nextDefinition.id);
       setConnectionName(savedConfig?.name || nextDefinition.name);
       setChatApiProtocol(resolveChatApiProtocol(savedConfig?.chatApiProtocol));
+      setMergeSystemMessages(savedConfig?.mergeSystemMessages === true);
       setGenericApiKey(savedConfig?.apiKey || '');
       setBaseUrl(savedConfig?.baseUrl || nextDefinition.defaultBaseUrl || '');
       setImageHosting(savedConfig?.imageHosting);
@@ -442,6 +446,7 @@ export default function ProviderConnectionDialog({
           tosUpload: savedConfig?.tosUpload,
         }),
         apiKey: savedConfig?.apiKey || '',
+        mergeSystemMessages: savedConfig?.mergeSystemMessages === true,
       });
     }, true);
   };
@@ -932,6 +937,7 @@ export default function ProviderConnectionDialog({
           baseUrl: isWorkflowApi ? normalizeWorkflowApiBaseUrl(baseUrl, true)
             : (definition.id === 'magpie' ? normalizeMagpieBaseUrl(baseUrl) : normalizeBaseUrl(baseUrl, chatApiProtocol)) || undefined,
           catalogId: definition.id,
+          ...(mergeSystemMessages || draftBaseline.mergeSystemMessages ? { mergeSystemMessages } : {}),
           ...(definition.id === 'custom-openai' ? { chatApiProtocol, imageHosting: savedImageHosting } : {}),
           ...(definition.id === 'volcengine' ? { tosUpload: savedTosUpload } : {}),
           ...modelConfig,
@@ -941,7 +947,7 @@ export default function ProviderConnectionDialog({
           ? { runninghubWorkflowApiKey: workflowApiKey.trim(), ...(activeRunningHubSite ? { runninghubSiteKeys: siteKeys } : {}) }
           : isWorkflowApi ? { workflowApiDrafts: workflowDrafts } : undefined,
       );
-      setDraftBaseline({ snapshot: serializeConnectionDraft({ ...currentConnectionDraft(), imageHosting: savedImageHosting, tosUpload: savedTosUpload }), apiKey });
+      setDraftBaseline({ snapshot: serializeConnectionDraft({ ...currentConnectionDraft(), imageHosting: savedImageHosting, tosUpload: savedTosUpload }), apiKey, mergeSystemMessages });
       if (definition.id === 'volcengine') {
         if (savedTosUpload?.credentialRef) tosCleanupRefs.current.delete(savedTosUpload.credentialRef);
         // 持久化过的旧引用由配置事务清理，这里只管前次保存失败留下的草稿。
@@ -1041,6 +1047,9 @@ export default function ProviderConnectionDialog({
               connectionName={connectionName}
               setConnectionName={setConnectionName}
               chatApiProtocol={chatApiProtocol}
+              mergeSystemMessages={mergeSystemMessages}
+              setMergeSystemMessages={setMergeSystemMessages}
+              hasTextModels={configuredModels.some((model) => model.category === 'text')}
               setChatApiProtocol={(next) => {
                 if (definition.id === 'magpie' && next !== chatApiProtocol) invalidateMagpieCatalog();
                 setChatApiProtocol(next);
@@ -1106,6 +1115,7 @@ export default function ProviderConnectionDialog({
             {usesModelPicker && (
               <ProviderModelSection
                 definition={definition}
+                mergeSystemMessages={mergeSystemMessages}
                 models={configuredModels}
                 preferMultipartDraft={isNewCustomConnection}
                 filteredModels={filteredModels}

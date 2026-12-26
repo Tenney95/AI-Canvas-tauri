@@ -93,6 +93,21 @@ beforeEach(() => {
 });
 
 describe('CCC simultaneous group settings', () => {
+  it('合并系统提示词只保存到勾选的文本分组', async () => {
+    render();
+    expect(field(`合并系统提示词 ${banana}`)).toBeUndefined();
+    const name = 'GPT-Pro分组';
+    const other = 'CC-MAX满血';
+    key(name, 'key-a');
+    key(other, 'key-b');
+    expect(field(`合并系统提示词 ${name}`).props['aria-checked']).toBe(false);
+    (field(`合并系统提示词 ${name}`).props.onClick as () => void)(); render();
+    await save();
+    const configs = Object.values(vi.mocked(props.onSave).mock.calls[0][0]);
+    expect(configs.find((item) => item.cccGroup === name)?.mergeSystemMessages).toBe(true);
+    expect(configs.find((item) => item.cccGroup === other)?.mergeSystemMessages).toBeUndefined();
+  });
+
   it('shows every group Key field and its own models at once without a group switch', () => {
     render();
     for (const group of CCC_PROVIDER_GROUPS) expect(field(`${group.name} API Key`)).toBeDefined();

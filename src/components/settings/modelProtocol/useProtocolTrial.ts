@@ -167,7 +167,7 @@ function createResponseSample(): ProtocolJsonValue {
 }
 
 export function useProtocolTrial({
-  model, catalogId, initialPreviewVariables, workflowMode, testSessionScope, apiKey, baseUrl, preset,
+  model, catalogId, initialPreviewVariables, workflowMode, testSessionScope, mergeSystemMessages, apiKey, baseUrl, preset,
   protocol, protocolJson, error, invalidFormFieldsRef, pluginReference, pluginUnavailable, t,
 }: {
   model: ProviderModelSelection;
@@ -175,6 +175,7 @@ export function useProtocolTrial({
   initialPreviewVariables?: ModelProtocolVariables;
   workflowMode: boolean;
   testSessionScope?: string;
+  mergeSystemMessages?: boolean;
   apiKey: string;
   baseUrl: string;
   preset: ProtocolChoice;
@@ -221,7 +222,8 @@ export function useProtocolTrial({
       : sand ? { id: '9223372036854775807', model: 'magi-2', status: 'succeeded', content: { video_url: 'https://cdn.example/result.mp4' } }
         : createResponseSample()),
   );
-  const testRunContext = useMemo(() => ({ identity: sessionIdentity, authenticated: !!apiKey.trim() }), [sessionIdentity, apiKey]);
+  const mergeSystem = mergeSystemMessages === true && !workflowMode && model.category === 'text';
+  const testRunContext = useMemo(() => ({ identity: sessionIdentity, authenticated: !!apiKey.trim(), mergeSystem }), [sessionIdentity, apiKey, mergeSystem]);
   const [testRunState, setTestRunState] = useState<{ context: object; value: ProtocolTestRunState }>(
     () => ({ context: testRunContext, value: { status: 'idle' } }),
   );
@@ -244,6 +246,7 @@ export function useProtocolTrial({
           baseUrl: baseUrl.trim() || 'https://preview.invalid',
           protocol: currentProtocol,
           variables: parsed,
+          ...(mergeSystem ? { mergeSystemMessages: true } : {}),
         }),
       };
     } catch (previewError) {
@@ -251,7 +254,7 @@ export function useProtocolTrial({
         error: previewError instanceof Error ? previewError.message : '请求预览失败',
       };
     }
-  }, [preset, previewVariablesJson, protocol, protocolJson, baseUrl, error]);
+  }, [preset, previewVariablesJson, protocol, protocolJson, baseUrl, error, mergeSystem]);
   const supportsStructuredResponse = protocol.mode === 'async'
     || protocol.response.type === 'json';
   const responsePreviewState = useMemo<ProtocolResponsePreviewState>(() => {
@@ -342,6 +345,7 @@ export function useProtocolTrial({
           baseUrl,
           model: model.id,
           messages: nativeProtocolTestMessages(variables),
+          ...(mergeSystem ? { mergeSystemMessages: true } : {}),
           stream: false,
           ...getMagpieChatBudgetOptions(nativeChatProtocol, budget, outputLimit !== undefined),
           signal: controller.signal,
@@ -388,6 +392,7 @@ export function useProtocolTrial({
           ? (kling ?? model).imageCapability?.outputCountRange : undefined;
         result = await startProtocolTestSession({
           identity: sessionIdentity, category: model.category, apiKey, protocol: submitProtocol, variables: submitVariables,
+          ...(mergeSystem ? { mergeSystemMessages: true } : {}),
           ...(kling?.imageCapability ? { validateResponse: assertKlingImageResponse } : {}),
           ...(imageOutputCountRange ? { imageOutputCountRange } : {}),
         });

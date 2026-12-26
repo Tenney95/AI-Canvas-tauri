@@ -5,6 +5,7 @@
  * Responses、Anthropic Messages 或 Gemini generateContent，避免 Agent Runtime 和画布业务分叉。
  */
 import { buildResponsesBody, parseResponsesResponse, RESPONSES_OUTPUT } from './responsesApiProtocol';
+import { mergeSystemMessages } from './mergeSystemMessages';
 import { estimateTokens } from '../chat/tokenEstimate';
 import type { TextModelContextSpec } from './textModelCapabilities';
 import type { ChatApiProtocol } from '../../types';
@@ -87,6 +88,7 @@ export interface BuildChatApiRequestOptions {
   baseUrl: string;
   model: string;
   messages: ChatApiMessage[];
+  mergeSystemMessages?: boolean;
   tools?: ChatApiToolDefinition[];
   stream: boolean;
   /** 当前调用协议已核实支持的输出限制。 */
@@ -387,11 +389,16 @@ export function normalizeGeminiModelId(model: string): string {
 export function buildChatApiRequest(options: BuildChatApiRequestOptions): { url: string; init: RequestInit } {
   const protocol = resolveChatApiProtocol(options.protocol);
   const baseUrl = options.baseUrl.replace(/\/+$/, '');
+  // Anthropic 和 Gemini 已在各自的原生系统字段中合并。
+  const request = options.mergeSystemMessages === true
+    && (protocol === 'openai-compatible' || protocol === 'openai-responses')
+    ? { ...options, messages: mergeSystemMessages(options.messages) }
+    : options;
   let path: string;
   let body: Record<string, unknown>;
   if (protocol === 'openai-responses') {
     path = '/responses';
-    body = buildResponsesBody(options);
+    body = buildResponsesBody(request);
   } else if (protocol === 'anthropic-compatible') {
     path = '/messages';
     body = buildAnthropicBody(options);
@@ -402,7 +409,7 @@ export function buildChatApiRequest(options: BuildChatApiRequestOptions): { url:
     body = buildGeminiBody(options);
   } else {
     path = '/chat/completions';
-    body = buildOpenAiBody(options);
+    body = buildOpenAiBody(request);
   }
   if (options.estimatedInputTokenLimit !== undefined) {
     const estimated = estimateChatRequestInput(body);

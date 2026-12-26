@@ -609,6 +609,7 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
       apiKey: source.apiKey,
       baseUrl: source.baseUrl,
       chatApiProtocol: source.chatApiProtocol,
+      ...(source.mergeSystemMessages === true ? { mergeSystemMessages: true } : {}),
       selectedModels,
       catalogModels: source.catalogModels,
       visibleModelCategories: source.visibleModelCategories,

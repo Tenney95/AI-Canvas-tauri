@@ -23,6 +23,33 @@ describe('chat API protocol adapter', () => {
     messages: [{ role: 'user' as const, content: 'hello' }], stream: false };
   const budget = { contextWindow: 32_000, outputBudget: 1_024, source: 'declared' as const };
 
+  it('合并系统提示词时将单条移到首位，不凭空添加，其他角色与图片保持原样', () => {
+    const user = { role: 'user' as const, content: [{ type: 'image_url', image_url: { url: 'https://example.test/a.jpg' } }] };
+    const system = { role: 'system' as const, content: '  原文\n' };
+    const build = (messages: Array<typeof user | typeof system>, mergeSystemMessages = true) =>
+      JSON.parse(String(buildChatApiRequest({ ...baseRequest, messages, mergeSystemMessages }).init.body)).messages;
+    expect(build([user])).toEqual([user]);
+    expect(build([user, system], false)).toEqual([user, system]);
+    expect(build([user, system])).toEqual([system, user]);
+    expect(build([system, user, system])[0].content).toBe(system.content + '\n\n' + system.content);
+  });
+
+  it.each(['openai-responses', 'anthropic-compatible', 'gemini-native'] as const)(
+    '合并系统提示词保留 %s 原生格式', (protocol) => {
+      const { init } = buildChatApiRequest({ ...baseRequest, protocol, mergeSystemMessages: true, messages: [
+        { role: 'system', content: '规则' }, { role: 'user', content: '正文' },
+        { role: 'system', content: [{ type: 'text', text: '备注' }] },
+      ] });
+      const body = JSON.parse(String(init.body));
+      const text = '规则\n\n备注';
+      if (protocol === 'openai-responses') {
+        expect(body.input).toHaveLength(2);
+        expect(body.input[0]).toEqual({ role: 'system', content: [{ type: 'input_text', text }] });
+      } else if (protocol === 'gemini-native') expect(body.systemInstruction.parts).toEqual([{ text }]);
+      else expect(body.system).toBe(text);
+    },
+  );
+
   it.each([
     ['openai-compatible', '/chat/completions', 'max_completion_tokens'],
     ['openai-responses', '/responses', 'max_output_tokens'],

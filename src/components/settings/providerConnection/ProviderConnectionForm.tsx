@@ -19,6 +19,23 @@ import MuseAccountControls from '../MuseAccountControls';
 import { PROVIDER_LINKS, openExternal, type CatalogStatus } from './providerConnectionShared';
 import { materializeLegacyImageProtocolDefault, mergeModels } from './providerConnectionModels';
 
+function renderSystemMessageSwitch(
+  t: ReturnType<typeof useT>, enabled: boolean, onChange: (enabled: boolean) => void,
+  group?: string, disabled = false,
+) {
+  const title = t('合并系统提示词');
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="ui-label">{title}</div>
+        <p className="ui-hint">{t('将多条系统提示词按顺序合并到消息开头，适用于部分 Ollama 模型。')}</p>
+      </div>
+      <button type="button" role="switch" aria-label={group ? `${title} ${group}` : title} aria-checked={enabled}
+        className="ui-switch shrink-0" disabled={disabled} onClick={() => onChange(!enabled)} />
+    </div>
+  );
+}
+
 interface CccGroupDraft {
   id: string;
   config: ApiProviderConfig;
@@ -117,7 +134,9 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
   const relayRowChanged = (row: CccGroupDraft) => {
     const saved = providerConfigs[row.id];
     return row.existing
-      ? row.config.apiKey !== saved?.apiKey || row.config.relayonGroup !== saved?.relayonGroup || row.catalogEdited || relaySelectionChanged(row)
+      ? row.config.apiKey !== saved?.apiKey || row.config.relayonGroup !== saved?.relayonGroup
+        || (row.config.mergeSystemMessages === true) !== (saved?.mergeSystemMessages === true)
+        || row.catalogEdited || relaySelectionChanged(row)
       : Boolean(row.config.apiKey.trim() || row.selectedIds.size);
   };
   const hasUnsavedRelayChanges = isRelay && rows.some(relayRowChanged);
@@ -268,6 +287,12 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
               </label>
               <button type="button" className="ui-btn ui-btn--sm ui-btn--secondary" aria-label={`${t('拉取模型')} ${group}`} disabled={busy || !row.config.apiKey.trim() || row.status === 'loading'} onClick={() => fetchModels(row.id)}>{row.status === 'loading' ? t('正在拉取') : t('拉取模型')}</button>
               {row.message && <p role={row.status === 'error' ? 'alert' : 'status'} className={`ui-hint ${row.status === 'error' ? 'ui-alert ui-alert--danger' : ''}`}>{row.message}</p>}
+              {row.models.some((model) => model.category === 'text') && renderSystemMessageSwitch(
+                t, row.config.mergeSystemMessages === true,
+                (mergeSystemMessages) => setRows((current) => current.map((item) => item.id === row.id
+                  ? { ...item, config: { ...item.config, mergeSystemMessages } } : item)),
+                group, busy,
+              )}
               <details>
                 <summary className="cursor-pointer text-canvas-text">{t('启用模型')} · {currentSelectedCount}/{currentModels.length}</summary>
                 <div className="mt-2 space-y-2">
@@ -342,6 +367,9 @@ interface ProviderConnectionFormProps {
   setConnectionName: Dispatch<SetStateAction<string>>;
   chatApiProtocol: ChatApiProtocol;
   setChatApiProtocol: (protocol: ChatApiProtocol) => void;
+  mergeSystemMessages: boolean;
+  setMergeSystemMessages: (enabled: boolean) => void;
+  hasTextModels?: boolean;
   apiKey: string;
   setApiKey: Dispatch<SetStateAction<string>>;
   baseUrl: string;
@@ -369,6 +397,9 @@ export default function ProviderConnectionForm({
   setConnectionName,
   chatApiProtocol,
   setChatApiProtocol,
+  mergeSystemMessages,
+  setMergeSystemMessages,
+  hasTextModels,
   apiKey,
   setApiKey,
   baseUrl,
@@ -458,6 +489,11 @@ export default function ProviderConnectionForm({
           </small>
         </label>
       )}
+
+      {definition.authType === 'api-key' && !isWorkflowApi
+        && (definition.id === 'custom-openai' || definition.id === 'magpie'
+          || (hasTextModels ?? definition.models?.some((model) => model.category === 'text')))
+        && renderSystemMessageSwitch(t, mergeSystemMessages, setMergeSystemMessages)}
 
       {definition.authType === 'browser-session' ? (
         <MuseAccountControls onLoggedInChange={onMuseLoggedInChange} onCredentialReadyChange={onMuseCredentialReadyChange} />

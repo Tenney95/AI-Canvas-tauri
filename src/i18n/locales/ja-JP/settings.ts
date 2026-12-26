@@ -1102,6 +1102,8 @@ const settings = {
   '所有已填写分组一起保存，调用时自动匹配 Key。': '入力済みのすべてのグループをまとめて保存し、呼び出し時にキーを自動照合します。',
   '保存全部分组': 'すべてのグループを保存',
   '对话协议': 'チャットプロトコル',
+  '合并系统提示词': 'システムプロンプトを統合',
+  '将多条系统提示词按顺序合并到消息开头，适用于部分 Ollama 模型。': '複数のシステムプロンプトを順番にまとめ、メッセージの先頭に配置します。一部の Ollama モデルに適しています。',
   '使用 Responses API、input_image 和 Responses 流式事件': 'Responses API、input_image、Responses のストリームイベントを使用',
   '使用 Messages API、x-api-key 和 Anthropic 流式事件': 'Messages API、x-api-key、Anthropic のストリームイベントを使用',
   '使用原生 generateContent、x-goog-api-key 和 Gemini 内容结构': 'ネイティブの generateContent、x-goog-api-key、Gemini のコンテンツ構造を使用',
