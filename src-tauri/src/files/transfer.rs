@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     future::Future,
-    io::{self, BufWriter, Cursor, Read, Write},
+    io::{self, BufWriter, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
@@ -148,6 +148,30 @@ pub(crate) fn stream_to_file<R, C, P, V>(
     expected_bytes: Option<u64>,
     disk_space_bytes: Option<u64>,
     max_bytes: Option<u64>,
+    cancelled: C,
+    on_progress: P,
+    validate_temp: V,
+) -> Result<u64, String>
+where
+    R: Read,
+    C: FnMut() -> Result<bool, String>,
+    P: FnMut(u64),
+    V: FnOnce(&Path) -> Result<(), String>,
+{
+    stream_to_file_checked(
+        task_id, reader, destination, expected_bytes, disk_space_bytes, max_bytes,
+        None, cancelled, on_progress, validate_temp,
+    )
+}
+
+fn stream_to_file_checked<R, C, P, V>(
+    task_id: &str,
+    reader: &mut R,
+    destination: &Path,
+    expected_bytes: Option<u64>,
+    disk_space_bytes: Option<u64>,
+    max_bytes: Option<u64>,
+    expected_copy: Option<&ExpectedCopyContent>,
     mut cancelled: C,
     mut on_progress: P,
     validate_temp: V,
@@ -175,6 +199,7 @@ where
             return Err("文件传输已取消".to_string());
         }
         let output = fs::OpenOptions::new()
+            .read(expected_copy.is_some())
             .write(true)
             .create_new(true)
             .open(&temp_path)
@@ -235,12 +260,24 @@ where
         })();
         // 失败时丢弃未写缓冲，避免 BufWriter::drop 在取消后继续刷盘；先关句柄再清理临时文件。
         let (output, _) = output.into_parts();
-        drop(output);
+        // 普通传输仍在路径校验前关闭写句柄。校验副本则在版本复核后关闭。
+        let mut checked_file = expected_copy.map(|expected| (expected, output));
         write_result?;
         if !still_owned(temp_id) { return Err("暂存位置已变化，未发布文件".into()); }
         let written = Version::read(&temp_path)?;
+        if let Some((expected, output)) = &mut checked_file {
+            // Unix 目录授权不匹配隐藏的 .part。只从本次独占创建的句柄回读，
+            // 不重新按路径打开暂存文件，也不把隐藏文件加入窗口的读取范围。
+            output.rewind().map_err(|_| "无法读取文件内容")?;
+            if written.len() != expected.bytes
+                || digest_reader(output, &mut cancelled)? != expected.sha256
+            {
+                return Err("复制文件的内容或目标目录已变化，未发布文件".into());
+            }
+        }
         validate_temp(&temp_path)?;
         written.check(&temp_path)?;
+        drop(checked_file);
         if !still_owned(temp_id) { return Err("目标目录已变化，未发布文件".into()); }
         if cancelled()? {
             return Err("文件传输已取消".to_string());
@@ -922,21 +959,19 @@ pub async fn copy_file_streamed(
         }
         let version = expected_content.as_ref().map(|_| Version::read(&source)).transpose()?;
         let mut input = File::open(&source).map_err(|e| format!("打开源文件失败: {e}"))?;
-        let transferred = stream_to_file(
+        let transferred = stream_to_file_checked(
             &task_id,
             &mut input,
             &destination,
             Some(total_bytes),
             Some(total_bytes),
             None,
+            expected_content.as_ref(),
             || is_cancelled(&task_id),
             |bytes| emit_transfer_progress(&app, &task_id, bytes, Some(total_bytes)),
-            |temp| {
-                if let Some(expected) = &expected_content {
-                    if crate::path_policy::authorize_existing_plain_file(&app, &temp.to_string_lossy())? != temp
-                        || file_digest(temp, || is_cancelled(&task_id))? != expected.sha256
-                        || authorize_path(&app, &destination_path, PathAccess::Write)? != destination
-                    {
+            |_| {
+                if expected_content.is_some() {
+                    if authorize_path(&app, &destination_path, PathAccess::Write)? != destination {
                         return Err("复制文件的内容或目标目录已变化，未发布文件".into());
                     }
                     crate::file_job::commit_after(|| {
@@ -1362,6 +1397,13 @@ pub(crate) fn file_digest(
     cancelled: impl Fn() -> Result<bool, String>,
 ) -> Result<String, String> {
     let mut input = File::open(path).map_err(|_| "无法读取文件内容")?;
+    digest_reader(&mut input, cancelled)
+}
+
+fn digest_reader(
+    input: &mut File,
+    mut cancelled: impl FnMut() -> Result<bool, String>,
+) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; BUFFER_SIZE];
     loop {
