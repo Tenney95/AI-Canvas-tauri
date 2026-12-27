@@ -15,6 +15,7 @@ import type { HistoryRecord } from '../../indexedDbService';
 import { listNativeMediaTrashIntents } from '../../fs/undoTrashJournal';
 import { nativeGeneratedMediaTrashState } from '../../fs/trash';
 import { getActiveFolderProjectId, resolveFolderProjectOwner } from '../../projectStore/registryCache';
+import { isProjectStoreError } from '../../projectStore/types';
 
 export interface RecycledOutputFile {
   canvasId: string;
@@ -66,6 +67,7 @@ export async function readRecycledOutputFiles(canvasId: string, entryIds?: reado
 }
 
 const syncing = new Map<string, Promise<void>>();
+type HistoryTarget = NonNullable<Awaited<ReturnType<typeof readNativeOutputHistoryTarget>>>;
 
 function resolveRootImageHistory(display: NativeMediaDisplayResolver, proof: NativeOutputHistoryProjection) {
   if (proof.storage !== 'project-root-image-v1' || proof.bytes === undefined) throw new Error('输出历史文件缺少图片摘要证明');
@@ -76,19 +78,22 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
   if (!isNativeCanvasId(canvasId)) return Promise.resolve();
   const running = syncing.get(canvasId);
   if (running) return running;
-  const pending = (async () => {
+  const projectPending = async (previousTarget?: HistoryTarget): Promise<void> => {
     const candidates = await readNativeOutputHistory(canvasId);
     const folderOwner = resolveFolderProjectOwner(canvasId);
     // 非活动目录只读现有历史。等用户切回原项目，再由持有写锁的会话消费回执。
     if (folderOwner && (folderOwner !== getActiveFolderProjectId()
       || candidates.some((candidate) => candidate.ownerProjectId !== folderOwner))) return;
+    if (previousTarget && folderOwner !== previousTarget.project.id) return;
+    const retryTarget = previousTarget && await readNativeOutputHistoryTarget(canvasId);
+    if (previousTarget && !configValuesEqual(previousTarget, retryTarget)) return;
     const unseen = await getUnprojectedNativeOutputHistory(candidates.map((item) => item.entry));
     if (!unseen.length) return;
     const ids = new Set(unseen.map((entry) => entry.id));
     const selected = candidates.filter((item) => ids.has(item.entry.id));
     const projectId = selected[0]?.ownerProjectId;
     if (!projectId || selected.some((item) => item.ownerProjectId !== projectId)) throw new Error('新项目输出历史归属异常');
-    const target = await readNativeOutputHistoryTarget(canvasId);
+    const target = retryTarget ?? await readNativeOutputHistoryTarget(canvasId);
     if (!target || target.project.id !== projectId) return;
     const display = createNativeMediaDisplayResolver(target.project);
     const records: HistoryRecord[] = [];
@@ -127,8 +132,16 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
     }
     const latest = await readNativeOutputHistoryTarget(canvasId);
     if (!configValuesEqual(latest, target) || resolveFolderProjectOwner(canvasId) !== folderOwner) return;
-    await putNativeOutputHistoryEntries(records);
-  })().finally(() => { if (syncing.get(canvasId) === pending) syncing.delete(canvasId); });
+    try {
+      await putNativeOutputHistoryEntries(records);
+    } catch (error) {
+      // 同一画布的保存可能先推进版本。只重算一次本地历史，重新核验回执、消费标记和文件。
+      if (previousTarget || !folderOwner || !isProjectStoreError(error) || error.code !== 'versionConflict'
+        || getActiveFolderProjectId() !== folderOwner || resolveFolderProjectOwner(canvasId) !== folderOwner) throw error;
+      return projectPending(target);
+    }
+  };
+  const pending = projectPending().finally(() => { if (syncing.get(canvasId) === pending) syncing.delete(canvasId); });
   syncing.set(canvasId, pending);
   return pending;
 }

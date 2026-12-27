@@ -44,6 +44,73 @@ beforeEach(() => {
   }));
 });
 
+async function folderProjection() {
+  const registry = await import('../../../src/services/projectStore/registryCache');
+  const { ProjectStoreClientError } = await import('../../../src/services/projectStore/types');
+  const service = await import('../../../src/services/indexedDbService');
+  const { syncNativeOutputHistory } = await import('../../../src/services/ai/nativeMedia/nativeOutputHistorySync');
+  const active = vi.spyOn(registry, 'getActiveFolderProjectId').mockReturnValue(ownerProjectId);
+  vi.spyOn(registry, 'resolveFolderProjectOwner').mockReturnValue(ownerProjectId);
+  const unseen = vi.spyOn(service, 'getUnprojectedNativeOutputHistory').mockImplementation(async (rows) => rows);
+  const put = vi.spyOn(service, 'putNativeOutputHistoryEntries').mockResolvedValue(undefined);
+  const conflict = new ProjectStoreClientError({ code: 'versionConflict', message: '另一节点已保存', recoverable: true });
+  return { sync: () => syncNativeOutputHistory(canvasId), active, unseen, put, conflict };
+}
+
+it('同画布保存抢先提交时，首次打开历史按新回执和文件重新核验，列表和计数共用一次刷新', async () => {
+  const { sync, put, conflict } = await folderProjection();
+  io.read.mockResolvedValueOnce([candidate()]).mockResolvedValueOnce([candidate(1)]);
+  put.mockRejectedValueOnce(conflict);
+  const first = sync();
+  expect(sync()).toBe(first);
+  await first;
+  expect(io.read).toHaveBeenCalledTimes(2);
+  expect(io.display).toHaveBeenCalledTimes(2);
+  expect(put.mock.calls.map(([rows]) => rows.map((row) => row.id))).toEqual([[candidate().entry.id], [candidate(1).entry.id]]);
+});
+
+it('版本冲突后已消费的历史不再写入', async () => {
+  const { sync, unseen, put, conflict } = await folderProjection();
+  unseen.mockResolvedValueOnce([candidate().entry]).mockResolvedValueOnce([]);
+  put.mockRejectedValueOnce(conflict);
+  await sync();
+  expect(unseen).toHaveBeenCalledTimes(2);
+  expect(io.display).toHaveBeenCalledOnce();
+  expect(put).toHaveBeenCalledOnce();
+});
+
+it('冲突后同 ID 画布已恢复到另一代时，旧读取不能补写', async () => {
+  const { sync, put, conflict } = await folderProjection();
+  put.mockImplementationOnce(async () => {
+    const previous = await io.target();
+    io.target.mockResolvedValue({ ...previous, canvas: { ...previous.canvas, epoch: 1 } });
+    throw conflict;
+  });
+  await sync();
+  expect(put).toHaveBeenCalledOnce();
+});
+
+it('再次版本冲突时保留异常，随后可单独重新加载', async () => {
+  const { sync, put, conflict } = await folderProjection();
+  put.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict);
+  await expect(sync()).rejects.toBe(conflict);
+  expect(put).toHaveBeenCalledTimes(2);
+  await sync();
+  expect(put).toHaveBeenCalledTimes(3);
+});
+
+it.each(['已切走', '其他错误'])('历史写入%s时不重试', async (reason) => {
+  const { sync, active, put, conflict } = await folderProjection();
+  const failure = reason === '已切走' ? conflict : new Error('写盘失败');
+  put.mockImplementationOnce(async () => {
+    if (reason === '已切走') active.mockReturnValue(null);
+    throw failure;
+  });
+  await expect(sync()).rejects.toBe(failure);
+  expect(io.read).toHaveBeenCalledOnce();
+  expect(put).toHaveBeenCalledOnce();
+});
+
 it('面板与节点历史、筛选和导出共用确定性记录，另一画布不串入', async () => {
   const service = await import('../../../src/services/indexedDbService');
   const [page, count] = await Promise.all([service.getHistoryEntriesPage(canvasId, 16), service.getHistoryEntryCount(canvasId)]);
