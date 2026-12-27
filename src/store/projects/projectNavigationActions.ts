@@ -41,6 +41,7 @@ import {
   projectStoreRelocate,
 } from '../../services/projectStore/client';
 import { serializeProjectTransfers } from '../../services/projectStore/transferGuard';
+import { parseProjectStoreError } from '../../services/projectStore/types';
 import { upgradeLegacyNativeProjectToFolder } from '../../services/projectStore/legacyNativeUpgrade';
 import { resolveProjectModel } from '../../services/projectModelRouter';
 import { formatProjectCreateError, type ProjectCreateStage } from '../../utils/projectCreateError';
@@ -760,6 +761,7 @@ export function createProjectNavigationActions(
         }
       // 遮罩由 switchingProjectName 驱动；后来的切换会接管它，所以只有最新一次负责收尾。
       set({ switchingProjectName: get().projects.find((p) => p.id === id)?.name ?? '' });
+      let openingFolder = false;
       try {
         if (get().projectLoadStatus === 'ready') {
           if (options?.captureSnapshot) {
@@ -786,10 +788,12 @@ export function createProjectNavigationActions(
           await upgradeLegacyNativeProjectToFolder(native.projectId).catch(() => false);
           if (!isLatestSwitch()) return;
         }
+        openingFolder = !!options?.throwOnFolderOpenError && isRegisteredFolderProject(native.projectId);
         const entry = await loadNativeEntry(native.projectId);
         if (!isLatestSwitch()) return;
         if (!entry) throw new Error('项目已不存在');
         const openedId = await activateNativeProject(set, get, entry, id, assertCanReplaceSource);
+        openingFolder = false;
         rememberActiveProject(openedId);
         get().loadConversationsForProject(openedId).catch((e) => console.warn('[切换项目] 加载会话失败:', e));
         get().repairInterruptedForProject(openedId).catch((e) => console.warn('[切换项目] 修复中断消息失败:', e));
@@ -798,7 +802,12 @@ export function createProjectNavigationActions(
         setTimeout(() => window.dispatchEvent(new CustomEvent('canvas-fit-view')), 0);
         return openedId;
       } catch (error) {
-        if (isLatestSwitch()) get().showToast(error instanceof Error ? error.message : '项目切换失败，已保留当前画布', 'error');
+        if (!isLatestSwitch()) return;
+        if (openingFolder) {
+          const storeError = parseProjectStoreError(error);
+          if (storeError?.code === 'corrupt' || storeError?.code === 'directoryUnavailable') throw storeError;
+        }
+        get().showToast(error instanceof Error ? error.message : '项目切换失败，已保留当前画布', 'error');
         return undefined;
       } finally {
         if (switchSequence === getProjectSwitchSequence()) set({ switchingProjectName: null });

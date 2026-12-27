@@ -437,6 +437,23 @@ describe('project startup page', () => {
       expect(driver.probe).toHaveBeenCalled();
     }
 
+    it('清单在线但实际打开报损坏时，先提示确认，取消不恢复', async () => {
+      try {
+        await probe('online');
+        driver.state.recoverFolderProjectBackup = vi.fn(async () => true);
+        vi.mocked(driver.state.switchProject).mockRejectedValueOnce({ code: 'corrupt', message: '库损坏' });
+        await click(button(render(), '打开项目 示例项目'));
+        expect(driver.state.switchProject).toHaveBeenCalledExactlyOnceWith('p1', {
+          captureSnapshot: false, throwOnFolderOpenError: true,
+        });
+        const dialog = find(render(), (element) => element.props['aria-labelledby'] === 'corrupt-project-title');
+        expect(button(dialog, '从备份恢复并打开')).toBeDefined();
+        await click(button(dialog, '取消'));
+        expect(driver.state.recoverFolderProjectBackup).not.toHaveBeenCalled();
+        expect(driver.state.showToast).not.toHaveBeenCalled();
+      } finally { vi.unstubAllGlobals(); }
+    });
+
     it.each(['offline', 'timeout', 'mismatch'] as const)('%s 卡片只提供移除和重新定位，确认后仍传原登记', async (status) => {
       try {
         await probe(status);

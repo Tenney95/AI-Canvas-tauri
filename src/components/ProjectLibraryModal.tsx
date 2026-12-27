@@ -497,7 +497,10 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     setIsOpeningProject(true);
     try {
       const targetId = resolveProjectCardTargetId(useAppStore.getState().projects, projectId);
-      const openedId = await switchProject(targetId, { captureSnapshot: !isStartPage });
+      const openedId = await switchProject(targetId, {
+        captureSnapshot: !isStartPage,
+        ...(isDesktopRuntime && folderEntry ? { throwOnFolderOpenError: true } : {}),
+      });
       const state = useAppStore.getState();
       if (openedId === targetId && state.currentProjectId === targetId
         && (targetId === projectId || state.projects.some((project) => project.id === targetId && project.parentId === projectId))

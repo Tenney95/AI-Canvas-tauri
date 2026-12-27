@@ -5,6 +5,7 @@ import { createProjectNavigationActions } from '../../src/store/projects/project
 import { projectNativeCatalogEntry } from '../../src/store/nativeProjectView';
 import * as registry from '../../src/services/projectStore/registryCache';
 import * as client from '../../src/services/projectStore/client';
+import { ProjectStoreClientError } from '../../src/services/projectStore/types';
 import { unregisterFolderProject } from '../../src/services/projectStore/folderProjectRepository';
 import { hideLegacyFolderFallback, readNativeProjectCapture, retireLegacyNativeIdbCopyIfPresent } from '../../src/services/indexedDb/nativeProjectRepository';
 import { deleteProjectAuxiliaryDomainData } from '../../src/services/indexedDbService';
@@ -162,6 +163,36 @@ describe('project relocation', () => {
     beforeEach(() => {
       registry.setActiveFolderProjectId(null);
       vi.mocked(client.projectStoreRecoverBackup).mockReset().mockResolvedValue(backup);
+    });
+    it.each(['corrupt', 'directoryUnavailable'] as const)('只向项目库传递打开目标时的 %s 错误', async (code) => {
+      const { current, context, state } = closedProject();
+      const error = new ProjectStoreClientError({ code, message: '目标工程库不可用', recoverable: true });
+      context.activateNativeProject.mockRejectedValue(error);
+      await expect(current.switchProject(canvas, { throwOnFolderOpenError: true })).rejects.toBe(error);
+      expect(state.showToast).not.toHaveBeenCalled();
+      expect(current.switchingProjectName).toBeNull();
+      expect(await current.switchProject(canvas)).toBeUndefined();
+      expect(state.showToast).toHaveBeenCalledExactlyOnceWith(error.message, 'error');
+    });
+    it('保存源画布失败时不提示恢复目标工程库', async () => {
+      const { current, context, state } = closedProject();
+      const error = new ProjectStoreClientError({ code: 'corrupt', message: '源画布保存失败', recoverable: true });
+      vi.mocked(current.saveCurrentProject).mockRejectedValueOnce(error);
+      expect(await current.switchProject(canvas, { throwOnFolderOpenError: true })).toBeUndefined();
+      expect(context.activateNativeProject).not.toHaveBeenCalled();
+      expect(state.showToast).toHaveBeenCalledWith(error.message, 'error');
+    });
+    it('已撤销的打开请求不再弹出恢复提示', async () => {
+      const { current, context, state } = closedProject();
+      const controller = new AbortController();
+      context.activateNativeProject.mockImplementationOnce(async () => {
+        controller.abort();
+        throw new ProjectStoreClientError({ code: 'corrupt', message: '库损坏', recoverable: true });
+      });
+      expect(await current.switchProject(canvas, { signal: controller.signal, throwOnFolderOpenError: true })).toBeUndefined();
+      expect(context.activateNativeProject).toHaveBeenCalledOnce();
+      expect(state.showToast).not.toHaveBeenCalled();
+      expect(current.switchingProjectName).toBeNull();
     });
     it('打开窗口绑定所选目录和快照，失败保留原登记并释放占用，项目库仍可按 ID 恢复', async () => {
       const { actions, context, state } = fixture(false);

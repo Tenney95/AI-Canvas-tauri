@@ -175,8 +175,12 @@ export interface ProjectSlice {
     /** 脱机确认时的登记快照，仅在内存中核对，不用于文件操作。 */
     offlineRegistration?: { projectId: string; rootPath: string };
   }) => Promise<void>;
-  /** 成功返回实际打开的项目 ID；captureSnapshot 仅项目库使用，signal 只在本次加载内存中保留。 */
-  switchProject: (id: string, options?: { captureSnapshot?: boolean; signal?: AbortSignal }) => Promise<string | undefined>;
+  /** 成功返回实际打开的项目 ID。项目库可接管目标目录脱机或库损坏的提示。 */
+  switchProject: (id: string, options?: {
+    captureSnapshot?: boolean;
+    signal?: AbortSignal;
+    throwOnFolderOpenError?: boolean;
+  }) => Promise<string | undefined>;
   /** 保存当前画布后返回启动页；保存失败不卸载当前画布。 */
   returnToStartPage: () => Promise<boolean>;
   saveCurrentProject: () => Promise<string | undefined>;
