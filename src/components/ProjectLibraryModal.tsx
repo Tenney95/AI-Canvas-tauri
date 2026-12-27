@@ -1386,7 +1386,12 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                         if (fresh) setProbeByProjectId((prev) => ({ ...prev, [target.projectId]: fresh }));
                         setCorruptTarget(null);
                         setRecoveryBusy(false);
-                        await openProject(target.project.id, false, fresh);
+                        // 无本机摘要时原卡片使用占位画布 ID。恢复后按工程库归属重新取顶层卡片。
+                        const state = useAppStore.getState();
+                        const restored = state.projects.find((item) => !item.parentId
+                          && (item as Partial<NativeProjectViewItem>).nativeView?.projectId === target.projectId);
+                        if (restored) await openProject(restored.id, false, fresh);
+                        else state.showToast(t('项目已登记，但目录刷新失败，请重试'), 'error');
                       }
                     } finally {
                       setRecoveryBusy(false);

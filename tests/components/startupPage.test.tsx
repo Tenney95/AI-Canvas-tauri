@@ -471,6 +471,24 @@ describe('project startup page', () => {
       } finally { vi.unstubAllGlobals(); }
     });
 
+    it('无本地摘要时按恢复后的真实画布打开，不复用占位卡片 ID', async () => {
+      try {
+        await probe('corrupt');
+        driver.state.recoverFolderProjectBackup = vi.fn(async () => {
+          const restored: NativeProjectViewItem = { ...driver.state.projects[0], id: 'real-canvas',
+            nativeView: { projectId: registration.projectId, episodeId: null, canvasId: 'real-canvas' } };
+          driver.state.projects = [restored];
+          return true;
+        });
+        await click(button(render(), '打开项目 示例项目'));
+        driver.probe.mockResolvedValue([{ projectId: registration.projectId, status: 'online' }]);
+        await click(button(render(), '从备份恢复并打开'));
+        expect(driver.state.switchProject).toHaveBeenCalledExactlyOnceWith('real-canvas', {
+          captureSnapshot: false, throwOnFolderOpenError: true,
+        });
+      } finally { vi.unstubAllGlobals(); }
+    });
+
     it.each(['offline', 'timeout', 'mismatch'] as const)('%s 卡片只提供移除和重新定位，确认后仍传原登记', async (status) => {
       try {
         await probe(status);
