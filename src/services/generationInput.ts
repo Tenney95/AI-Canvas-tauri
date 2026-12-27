@@ -4,6 +4,13 @@ import type { AppState } from '../store/useAppStore';
 import { getProjectModelKind, parseProjectModelRef } from './projectSettingsService';
 import { isCloudWorkflow } from './workflowExecutionService';
 
+/** 连续编辑可能还未提交历史，回填前需额外核对文本和本轮输入。 */
+export function matchesTextGenerationTarget(source: BaseNodeData | undefined, current: BaseNodeData) {
+  return !!source && current.type === source.type && current.role === source.role
+    && current.output === source.output && current.prompt === source.prompt
+    && current.model === source.model && current.provider === source.provider && current.workflowId === source.workflowId;
+}
+
 export function resolveGenerationSelection(
   data: BaseNodeData,
   state: Pick<AppState, 'currentProjectId' | 'projects' | 'workflows'>,

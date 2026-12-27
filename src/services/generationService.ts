@@ -8,7 +8,7 @@ import { t } from '../i18n';
 import { pickImageOutputParameters, resolveConfiguredImageOutput } from './ai/imageOutputParameters';
 import { buildAnimationSpritePrompt, resolveAnimationSheetAspectRatio } from './ai/animationPrompt';
 import { animationProcessing, animationResultPatch } from './animationService';
-import { resolveGenerationSelection } from './generationInput';
+import { matchesTextGenerationTarget, resolveGenerationSelection } from './generationInput';
 import type { AppConfig, BaseNodeData, ImagePostProcess } from '../types';
 import type { GenerationRecovery, MediaTaskReceipt, TextGenerationResult } from '../types/aiTypes';
 import { imageJobCount, unresolvedImageSiblings } from './ai/imageBatchSafety';
@@ -629,7 +629,9 @@ async function executeClaimedGeneration(
   let comfyDeliveryError: unknown;
   let savingSignal: AbortSignal | undefined;
   const beginMediaSaving = () => savingSignal ??= registerNodePolling(nodeId, generationSignal);
-  const guardedSubmission = mediaSubmission || runningHubTask || localComfyTask;
+  const plainText = nodeType === 'ai-text' && !runningHubTask && !localComfyTask;
+  let pendingText = plainText;
+  const guardedSubmission = mediaSubmission || runningHubTask || localComfyTask || plainText;
   let cloudGuard = guardedSubmission ? registerCanvasDerivation(store, nodeId) : null;
   const videoNode = useAppStore.getState().nodes.find((n) => n.id === nodeId);
   const videoFingerprint = nodeType === 'ai-video' && videoNode
@@ -652,7 +654,8 @@ async function executeClaimedGeneration(
   const isStillCurrentSubmission = () => {
     const s = useAppStore.getState();
     const currentVideo = hasProtectedVideoInputs ? s.nodes.find((node) => node.id === nodeId) : undefined;
-    return ownsGeneration(s) && s.nodes.some((n) => n.id === nodeId)
+    return ownsGeneration(s) && s.nodes.some((n) => n.id === nodeId
+      && (!pendingText || matchesTextGenerationTarget(videoNode?.data, n.data)))
       && (!guardedSubmission || (!!cloudGuard && isCanvasDerivationFresh(cloudGuard, s)))
       && (!videoOwner || videoSubmissionOwners.get(submissionKey) === videoOwner)
       && (!hasProtectedVideoInputs || (!!currentVideo
@@ -1076,8 +1079,9 @@ async function executeClaimedGeneration(
         if (!isStillCurrentSubmission()) return { success: false, message: '任务已取消' };
         output = attachScriptReferenceReport(report, effectivePrompt, useAppStore.getState(), globalAssets);
       }
+      pendingText = false;
       updateResult(nodeId, { output, status: 'success' });
-      if (comfyTaskId && cloudGuard) {
+      if ((comfyTaskId || plainText) && cloudGuard) {
         completeCanvasDerivation(cloudGuard);
         cloudGuard = registerCanvasDerivation(useAppStore.getState(), nodeId);
       }
@@ -1252,7 +1256,7 @@ async function executeClaimedGeneration(
       current.updateNodeDataTransient(nodeId, { status: 'idle', mediaTaskStage: undefined });
     }
     const leaseRevoked = Boolean(lease && (!leaseValid || lease.signal?.aborted));
-    if (leaseRevoked && endOperation.isCurrent?.()
+    if ((leaseRevoked || (pendingText && currentNode?.data.type === videoNode?.data.type)) && endOperation.isCurrent?.()
       && current.currentProjectId === submittingProjectId && currentNode?.data.status === 'loading') {
       // 只结束本地等待；回执与已写文件继续保留，不能据此承诺远端任务已取消。
       current.updateNodeDataTransient(nodeId, { status: 'idle', error: undefined });

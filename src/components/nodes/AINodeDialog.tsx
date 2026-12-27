@@ -16,6 +16,7 @@ import type { BaseNodeData, ImagePostProcess, ModelOption } from '../../types';
 import { generateShotlistRows } from '../../services/shotlistService';
 import type { TextGenerationResult } from '../../types/aiTypes';
 import { generateText, generateTextResult } from '../../services/aiService';
+import { matchesTextGenerationTarget } from '../../services/generationInput';
 import { isCodexTextRef } from '../../services/ai/codexTextModel';
 import { useNodeModelParameterActions } from './useNodeModelParameterActions';
 import PromptPanel from './shared/PromptPanel';
@@ -587,7 +588,9 @@ function AINodeDialog() {
     let comfyTaskId: string | undefined;
     let comfyDeliveryError: unknown;
     let savingSignal: AbortSignal | undefined;
-    const guardedSubmission = cloudWorkflow || latestData.provider === 'runninghub' || localComfyTask;
+    const plainText = latestData.type === 'ai-text' && !cloudWorkflow && latestData.provider !== 'runninghub' && !localComfyTask;
+    let pendingText = plainText;
+    const guardedSubmission = cloudWorkflow || latestData.provider === 'runninghub' || localComfyTask || plainText;
     let cloudGuard = guardedSubmission ? registerCanvasDerivation(store, submittingNodeId) : null;
     const isStillCurrentSubmission = () => {
       const state = useAppStore.getState();
@@ -595,11 +598,12 @@ function AINodeDialog() {
         state.currentProjectId === submittingProjectId
         && !savingSignal?.aborted
         && endOperation?.isCurrent?.() !== false
-        && state.nodes.some((n) => n.id === submittingNodeId)
+        && state.nodes.some((n) => n.id === submittingNodeId
+          && (!pendingText || matchesTextGenerationTarget(latestNode?.data, n.data)))
         && (!guardedSubmission || (!!cloudGuard && isCanvasDerivationFresh(cloudGuard, state)))
       );
     };
-    const endOperation = localComfyTask ? registerMediaNodeOperation(submittingNodeId, true) : undefined;
+    const endOperation = localComfyTask || plainText ? registerMediaNodeOperation(submittingNodeId, true) : undefined;
     updateNodeDataTransient(activeNodeId!, { status: 'loading', error: undefined, videoTaskState: undefined, mediaTaskState: undefined });
     try {
       if (latestData.type === 'ai-shotlist') {
@@ -640,8 +644,9 @@ function AINodeDialog() {
           if (!isStillCurrentSubmission()) return;
           output = attachScriptReferenceReport(report, effectivePrompt, useAppStore.getState(), globalAssets);
         }
+        pendingText = false;
         updateNodeData(activeNodeId!, { output, status: 'success' });
-        if (comfyTaskId && cloudGuard) {
+        if ((comfyTaskId || plainText) && cloudGuard) {
           completeCanvasDerivation(cloudGuard);
           cloudGuard = registerCanvasDerivation(useAppStore.getState(), submittingNodeId);
         }
@@ -702,6 +707,13 @@ function AINodeDialog() {
     } finally {
       if (comfyTaskId) pauseComfyNodeDelivery(submittingNodeId, comfyTaskId, isStillCurrentSubmission, comfyDeliveryError);
       if (savingSignal) cleanupNodePolling(submittingNodeId, savingSignal);
+      if (pendingText && endOperation?.isCurrent?.() !== false) {
+        const current = useAppStore.getState();
+        const target = current.nodes.find((node) => node.id === submittingNodeId)?.data;
+        if (current.currentProjectId === submittingProjectId && target?.status === 'loading' && target.type === latestNode?.data.type) {
+          current.updateNodeDataTransient(submittingNodeId, { status: 'idle', error: undefined });
+        }
+      }
       if (cloudGuard) completeCanvasDerivation(cloudGuard);
       endOperation?.();
     }

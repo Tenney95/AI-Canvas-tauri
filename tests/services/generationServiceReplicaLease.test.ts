@@ -1188,6 +1188,27 @@ describe('宿主租约覆盖所有节点生成分支', () => {
     expectNoCommit();
   });
 
+  it.each([
+    { type: 'ai-text', edit: { output: '手工补写' }, failed: false },
+    { type: 'source-text', edit: { output: '手工补写' }, failed: true },
+    { type: 'ai-markdown', edit: { prompt: '下一稿提示词' }, failed: false },
+  ] as const)('$type 请求晚于手工补写时保留编辑，结束本轮 loading 且不写历史', async ({ type, edit, failed }) => {
+    const response = deferred<string>();
+    mocks.store.nodes = [{ id: 'video', data: { ...data(), type, output: '初稿' } }];
+    mocks.store.updateNodeDataTransient.mockImplementation((nodeId: string, patch: Partial<BaseNodeData>) => {
+      mocks.store.nodes = mocks.store.nodes.map((node) => node.id === nodeId ? { ...node, data: { ...node.data, ...patch } } : node);
+    });
+    mocks.text.mockReset().mockReturnValueOnce(response.promise);
+    const pending = run();
+    await vi.waitFor(() => expect(mocks.text).toHaveBeenCalledOnce());
+    mocks.store.updateNodeDataTransient('video', edit);
+    if (failed) response.reject(new Error('过期错误'));
+    else response.resolve('过期回复');
+    expect((await pending).success).toBe(false);
+    expect(mocks.store.nodes[0].data).toMatchObject({ type, output: '初稿', ...edit, status: 'idle', error: undefined });
+    expectNoCommit();
+  });
+
   it('文本请求取消也结束本轮 loading，不写失败历史', async () => {
     const controller = new AbortController();
     const response = deferred<string>();

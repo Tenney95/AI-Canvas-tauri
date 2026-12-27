@@ -150,6 +150,22 @@ export function registerImageGenerationTests() {
         prepareMediaNodeGeneration, textReceipt };
     }
 
+    it.each([true, false])('普通文本回填尊重手工补写（已编辑 %s）', async (edited) => {
+      const { store, panel, generateText } = await setupLocalTextDialog();
+      store.updateNodeDataTransient('local-text', { provider: 'general', model: 'general/text', workflowId: undefined, output: '初稿' });
+      const response = deferred<string>();
+      generateText.mockReturnValueOnce(response.promise);
+      const pending = (panel().props.onSubmit as () => Promise<void>)();
+      await vi.waitFor(() => expect(generateText).toHaveBeenCalledOnce());
+      if (edited) store.updateNodeDataTransient('local-text', { output: '手工补写' });
+      response.resolve('模型回复');
+      await pending;
+      expect(store.nodes[0].data).toMatchObject(edited
+        ? { output: '手工补写', status: 'idle' }
+        : { output: '模型回复', status: 'success' });
+      expect(store.recordOutputHistory).toHaveBeenCalledTimes(edited ? 0 : 1);
+    });
+
     it('passes the selected local workflow without an API key and confirms it after durable text history', async () => {
       const { store, panel, generateText, generateTextResult, completeComfyNodeTask, prepareMediaNodeGeneration, textReceipt } = await setupLocalTextDialog();
       const history = deferred<void>();
