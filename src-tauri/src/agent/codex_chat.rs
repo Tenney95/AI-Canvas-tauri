@@ -11,6 +11,14 @@ pub struct ChatSession {
     pub thread: Option<String>,
 }
 
+#[cfg(unix)]
+impl Drop for ChatSession {
+    fn drop(&mut self) {
+        // A duplicate descriptor can outlive the session that owns the lock.
+        let _ = fs2::FileExt::unlock(&self._lease);
+    }
+}
+
 fn scope(identity: &str, project: &str, conversation: &str, first_message: &str) -> String {
     let mut hash = Sha256::new();
     for part in ["chat-v1", identity, project, conversation, first_message] {
@@ -90,8 +98,12 @@ mod tests {
         assert!(session.bind("../escape").is_err());
         let id = std::env::var("AI_CANVAS_VERIFY_NONCE").unwrap_or_else(|_| "thr_12".to_owned());
         session.bind(&id).unwrap();
+        #[cfg(unix)]
+        let duplicate = session._lease.try_clone().unwrap();
         drop(session);
         let resumed = open("me", "p", "chat", "first").unwrap();
+        #[cfg(unix)]
+        drop(duplicate);
         assert_eq!(resumed.thread.as_ref(), Some(&id));
         assert!(resumed.bind("other").is_err());
         println!("resumed {:?}", resumed.thread);
