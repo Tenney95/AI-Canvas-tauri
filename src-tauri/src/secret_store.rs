@@ -559,7 +559,9 @@ mod tests {
             std::process::exit(0);
         }
         for index in 0..12 {
-            set_entry(&file, &format!("provider/{id}-{index}"), "fixture", None).unwrap();
+            set_entry(&file, &format!("provider/{id}-{index}"), "fixture", None).unwrap_or_else(
+                |error| panic!("测试进程写入第 {} 项失败，错误码 {}", index + 1, error.code),
+            );
         }
     }
 
@@ -570,14 +572,19 @@ mod tests {
             .map(|id| {
                 worker(&file, &id.to_string())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
                     .spawn()
                     .unwrap()
             })
             .collect();
-        for mut child in children {
-            assert!(child.wait().unwrap().success());
-        }
+        // 即使一个进程出错，也先回收其余进程，并保留子进程的脱敏错误码。
+        let statuses: Vec<_> = children
+            .into_iter()
+            .map(|mut child| child.wait().unwrap())
+            .collect();
+        assert!(
+            statuses.iter().all(std::process::ExitStatus::success),
+            "并发写入测试进程退出异常 {statuses:?}"
+        );
         assert_eq!(read_map(&file).unwrap().len(), 36);
         assert!(worker(&file, "exit-with-lock")
             .output()
