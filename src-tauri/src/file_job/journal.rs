@@ -12,6 +12,14 @@ pub(super) struct Marker {
     _lease: File,
 }
 
+#[cfg(unix)]
+impl Drop for Marker {
+    fn drop(&mut self) {
+        // 文件描述符的副本可能晚于标记释放。任务结束时就解锁，让下一次核对能看到中断记录。
+        let _ = File::unlock(&self._lease);
+    }
+}
+
 fn safe_dir(root: &Path, create: bool) -> io::Result<PathBuf> {
     let path = root.join("file-job-checks-v1");
     if create {
@@ -190,6 +198,23 @@ pub(crate) fn stage(kind: &'static str) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn retired_marker_is_visible_while_a_duplicate_handle_is_still_open() {
+        let (root, _) = super::super::tests::fixture();
+        let id = "0123456789abcdef0123456789abcdef";
+        let marker = Marker::prepare(&root.0, "pack", id).unwrap();
+        let duplicate = marker._lease.try_clone().unwrap();
+        assert!(review(&root.0, Some(id)).unwrap().is_empty());
+        drop(marker);
+        let rows = review(&root.0, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+        drop(duplicate);
+        assert!(review(&root.0, Some(id)).unwrap().is_empty());
+    }
+
     #[test]
     fn marker_name_reuse_or_foreign_content_prevents_cleanup() {
         for replace in [true, false] {
