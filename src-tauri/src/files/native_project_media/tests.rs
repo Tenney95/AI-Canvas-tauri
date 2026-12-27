@@ -537,6 +537,172 @@ mod unix_media {
         (root, project)
     }
 
+    fn prepare_attachment(root: &Path, relative: &str) -> NodeTrashProof {
+        let request = serde_json::from_str(r#"{"action":"prepare"}"#).unwrap();
+        let response =
+            unix_io::recycle_node_file(root, PROJECT, relative, request, || Ok(())).unwrap();
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["status"], "prepared");
+        assert!(json["proof"]["stagedName"]
+            .as_str()
+            .unwrap()
+            .starts_with("native-node-"));
+        serde_json::from_value(json["proof"].clone()).unwrap()
+    }
+
+    #[test]
+    fn node_attachment_round_trip_keeps_collision_and_allows_retry() {
+        use NodeTrashRequest::{Restore, Stage};
+        let root = fixture();
+        fs::create_dir(root.join("镜头 1")).unwrap();
+        let path = "镜头 1/河畔.PNG";
+        let original = root.join(path);
+        fs::write(&original, b"original").unwrap();
+        let proof = prepare_attachment(&root, path);
+        let staged = root.join(".trash").join(&proof.staged_name);
+        assert_eq!(proof.bytes, 8);
+        assert_eq!(proof.sha256, format!("{:x}", Sha256::digest(b"original")));
+        assert!(!root.join(".trash").exists());
+        let run =
+            |request| unix_io::recycle_node_file(&root, PROJECT, path, request, || Ok(())).unwrap();
+        let restore = || Restore {
+            proof: proof.clone(),
+        };
+        assert!(matches!(run(restore()), NodeTrashResult::Untracked));
+        assert!(!root.join(".trash").exists());
+        assert!(matches!(
+            run(Stage {
+                proof: proof.clone()
+            }),
+            NodeTrashResult::Staged
+        ));
+        assert!(!original.exists());
+        fs::write(&original, b"occupied").unwrap();
+        assert!(matches!(run(restore()), NodeTrashResult::Occupied));
+        assert_eq!(fs::read(&original).unwrap(), b"occupied");
+        assert_eq!(fs::read(&staged).unwrap(), b"original");
+        fs::remove_file(&original).unwrap();
+        assert!(matches!(run(restore()), NodeTrashResult::Restored));
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        assert!(matches!(run(restore()), NodeTrashResult::Untracked));
+        assert_ne!(
+            proof.staged_name,
+            prepare_attachment(&root, path).staged_name
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn node_attachment_rejects_changed_source_receipt_and_recovery_destination() {
+        use NodeTrashRequest::{Restore, Stage};
+        let root = fixture();
+        let path = "note.png";
+        let original = root.join(path);
+        fs::write(&original, b"photo").unwrap();
+        let proof = prepare_attachment(&root, path);
+        let staged = root.join(".trash").join(&proof.staged_name);
+        let stage =
+            |proof| unix_io::recycle_node_file(&root, PROJECT, path, Stage { proof }, || Ok(()));
+        for name in [
+            "../outside",
+            ".trash/file",
+            "native-image-12345678-1234-4123-8123-123456789abc.png",
+        ] {
+            assert!(stage(NodeTrashProof {
+                staged_name: name.into(),
+                ..proof.clone()
+            })
+            .is_err());
+        }
+        assert!(stage(NodeTrashProof {
+            bytes: 6,
+            ..proof.clone()
+        })
+        .is_err());
+        assert!(stage(NodeTrashProof {
+            sha256: "0".repeat(64),
+            ..proof.clone()
+        })
+        .is_err());
+        assert!(!root.join(".trash").exists());
+        fs::write(&original, b"other").unwrap();
+        assert!(stage(proof.clone()).is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"other");
+        fs::write(&original, b"photo").unwrap();
+        stage(proof.clone()).unwrap();
+        let restore = |owner, relative| {
+            unix_io::recycle_node_file(
+                &root,
+                owner,
+                relative,
+                Restore {
+                    proof: proof.clone(),
+                },
+                || Ok(()),
+            )
+        };
+        assert!(restore(PROJECT, "other.png").is_err());
+        assert!(restore("p2-00000000-1111-4222-8333-123456789abc", path).is_err());
+        assert!(!root.join("other.png").exists());
+        assert_eq!(fs::read(&staged).unwrap(), b"photo");
+        fs::write(&staged, b"other").unwrap();
+        assert!(restore(PROJECT, path).is_err());
+        assert!(!original.exists());
+        assert_eq!(fs::read(&staged).unwrap(), b"other");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn node_attachment_rejects_links_directories_and_lost_project_ownership() {
+        let root = fixture();
+        let original = root.join("note.png");
+        fs::write(&original, b"photo").unwrap();
+        symlink(&original, root.join("link.png")).unwrap();
+        symlink(&root, root.join("Group")).unwrap();
+        fs::create_dir(root.join("folder.png")).unwrap();
+        let prepare = |path| {
+            unix_io::recycle_node_file(
+                &root,
+                PROJECT,
+                path,
+                NodeTrashRequest::Prepare {},
+                || Ok(()),
+            )
+        };
+        for path in ["link.png", "Group/note.png", "folder.png"] {
+            assert!(prepare(path).is_err());
+        }
+        let hard = root.join("hard.png");
+        fs::hard_link(&original, &hard).unwrap();
+        assert!(prepare("hard.png").is_err());
+        fs::remove_file(hard).unwrap();
+        let proof = prepare_attachment(&root, "note.png");
+        let request = || NodeTrashRequest::Stage {
+            proof: proof.clone(),
+        };
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            unix_io::recycle_node_file(&root, PROJECT, "note.png", request(), || {
+                calls.set(calls.get() + 1);
+                if calls.get() > 2 {
+                    return Err(ERROR.into());
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 3);
+        fs::rename(root.join(".trash"), root.join("outside")).unwrap();
+        symlink(root.join("outside"), root.join(".trash")).unwrap();
+        assert!(
+            unix_io::recycle_node_file(&root, PROJECT, "note.png", request(), || Ok(())).is_err()
+        );
+        assert_eq!(fs::read(&original).unwrap(), b"photo");
+        assert!(!root.join("outside").join(&proof.staged_name).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn native_named_image_rejects_linked_entries_and_busy_sources() {
         let root = fixture();
@@ -886,6 +1052,61 @@ fn native_named_image_group_moves_one_physical_file_and_refuses_collisions() {
     assert!(!grouped.exists());
     assert_eq!(fs::read(&original).unwrap(), bytes);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn node_attachment_accepts_only_ordinary_media_and_closed_requests() {
+    for path in [
+        "图片.png",
+        "目录 2/scene.mp4",
+        "voice.ogg",
+        "剧本.txt",
+        "captions.srt",
+    ] {
+        assert!(safe_node_attachment(path), "{path}");
+    }
+    for path in [
+        "",
+        "../file.png",
+        "/absolute.png",
+        "C:\\outside.png",
+        "a/b/file.png",
+        "a//file.png",
+        ".trash/old.png",
+        ".aicanvas/cover.webp",
+        ".agent-workspace/file.txt",
+        "archive-assets/file.png",
+        "imports/file.png",
+        "roots/photo.png",
+        "MEDIA/file.png",
+        "AppData/a.png",
+        "agent-private/a.png",
+        "plugin-private/a.png",
+        "blender-private/a.png",
+        "secrets/file.txt",
+        "director/file.png",
+        "Library/file.png",
+        "manuscripts/file.txt",
+        "agent-teams/file.txt",
+        "agent-results/file.txt",
+        "asset-image-references/ref.png",
+        "project.aicproj",
+        "project.db",
+        "file.sh",
+        "data.json",
+        "NUL.txt",
+        "file.png\0",
+    ] {
+        assert!(!safe_node_attachment(path), "{path}");
+    }
+    for input in [
+        r#"{"action":"list"}"#,
+        r#"{"action":"prepare","target":"elsewhere"}"#,
+        r#"{"action":"restore"}"#,
+        r#"{"action":"stage","proof":{"stagedName":"missing"}}"#,
+    ] {
+        assert!(serde_json::from_str::<NodeTrashRequest>(input).is_err());
+    }
 }
 
 #[test]

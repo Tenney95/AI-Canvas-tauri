@@ -463,14 +463,44 @@ async function assertTrashParentsSafe(path: string, root: string): Promise<void>
   }
 }
 
+async function prepareNativeNodeFile(args: { projectId: string; originalRelativePath: string }) {
+  const prepared = await invoke<{ status: string; proof?: { stagedName: string; bytes: number; sha256: string } }>(
+    'recycle_native_node_file', { ...args, request: { action: 'prepare' } });
+  if (prepared?.status !== 'prepared' || !prepared.proof) throw new Error('附件暂存凭据无效');
+  return prepared.proof;
+}
+
+// Unix 只把独占的普通附件交给原生命令，通用文件插件无需访问隐藏目录。
+async function stageNativeNodeFile(filePath: string, root: string, projectId: string, canMove: () => Promise<boolean>): Promise<boolean> {
+  const originalRelativePath = relativeUndoTrashPath(filePath, root);
+  if (!originalRelativePath) return false;
+  await assertTrashParentsSafe(filePath, root);
+  if (!await exists(filePath)) return false;
+  const args = { projectId, originalRelativePath };
+  const { stagedName, bytes, sha256 } = await prepareNativeNodeFile(args);
+  return stageUndoTrashMove(joinPath(root, '.trash'), originalRelativePath, stagedName, async () => {
+    // 读取原件和提交日志都可能耗时，最后再核对一次画布、共享引用及在途复制。
+    if (!await canMove()) return false;
+    const reply = await invoke<{ status: string }>('recycle_native_node_file', {
+      ...args, request: { action: 'stage', proof: { stagedName, bytes, sha256 } },
+    });
+    if (reply?.status !== 'staged') throw new Error('附件暂存结果未确认');
+    return true;
+  }, { projectId, bytes, sha256 });
+}
+
 /** Move a file to the project-level .trash staging directory (for undo support) */
 export async function moveToUndoTrash(
   filePath: string, projectId?: string | null, canMove?: () => Promise<boolean>,
 ): Promise<void> {
   if (!isTauriEnv()) return;
   try {
+    const owner = projectId && getNativeProjectOwner(projectId);
     const root = await projectUndoTrashRoot(projectId, filePath);
-    const moved = root && await stageProjectTrashPath(filePath, root, canMove);
+    if (!root) return;
+    const moved = owner && unixProjectRoot.test(root)
+      ? canMove && await stageNativeNodeFile(filePath, root, owner, canMove)
+      : await stageProjectTrashPath(filePath, root, canMove);
     if (moved) notifyProjectDiskChanged();
   } catch {
     // 绝不退回系统回收站：那条路径撤销不回来，节点复活后就成了指向空文件的死节点。
@@ -540,6 +570,29 @@ async function restoreUndoTrashEntry(entry: UndoTrashEntry, assertCurrent?: () =
   const { originalPath: filePath, stagedPath: trashPath, root } = entry;
   try {
     if (isUndoTrashMoveActive(entry)) return 'failed';
+    if (entry.nativeFile) {
+      const { projectId, bytes, sha256 } = entry.nativeFile;
+      const currentRoot = await getProjectDataDir(projectId);
+      const originalRelativePath = relativeUndoTrashPath(filePath, root);
+      const stagedName = relativeUndoTrashPath(trashPath, joinPath(root, '.trash'));
+      if (!currentRoot || trashPathKey(currentRoot) !== trashPathKey(root) || !originalRelativePath || !stagedName) return 'failed';
+      assertCurrent?.();
+      const reply = await invoke<{ status: string }>('recycle_native_node_file', {
+        projectId, originalRelativePath, request: { action: 'restore', proof: { stagedName, bytes, sha256 } },
+      });
+      if (reply?.status === 'occupied') return 'occupied';
+      if (reply?.status !== 'restored' && reply?.status !== 'untracked') return 'failed';
+      // 移动前中断或还原后丢失回复，只有原位置仍是同一份内容才能结清记录。
+      if (reply.status === 'untracked') {
+        if (!await exists(filePath)) return 'failed';
+        assertCurrent?.();
+        const current = await prepareNativeNodeFile({ projectId, originalRelativePath });
+        if (current.bytes !== bytes || current.sha256 !== sha256) return 'failed';
+      }
+      await forgetUndoTrashEntry(entry).catch(() => undefined);
+      if (reply.status === 'restored') notifyProjectDiskChanged();
+      return reply.status;
+    }
     await assertTrashParentsSafe(filePath, root);
     await assertTrashParentsSafe(trashPath, root);
     const trashExists = await exists(trashPath);
@@ -576,6 +629,7 @@ export async function restoreUndoTrashForHistory(filePath: string, projectId?: s
     if (!root || !isPathInsideDir(filePath, root)) return 'untracked';
     const entries = await readProjectTrashEntries(root);
     for (const entry of entries.filter((item) => trashPathKey(item.originalPath) === key).sort(newestStagedFirst)) {
+      if (entry.nativeFile && (!projectId || getNativeProjectOwner(projectId) !== entry.nativeFile.projectId)) return 'failed';
       const result = await restoreUndoTrashEntry(entry);
       if (result !== 'untracked') return result;
     }

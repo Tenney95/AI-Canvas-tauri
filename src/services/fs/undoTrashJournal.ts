@@ -1,5 +1,6 @@
 import { openDB, STORE_METADATA } from '../indexedDb/schema';
 import { joinPath } from './core';
+import { sha256Hex } from './projectFiles';
 import { isNativeNamedVideoPath, isNativePlacedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
 import { hasC0ControlCharacters } from '../../utils/controlCharacters';
 
@@ -26,10 +27,17 @@ export function usesTrashPath(filePath: string, references: ReadonlySet<string>)
   return false;
 }
 
+interface NativeNodeFile {
+  projectId: string;
+  bytes: number;
+  sha256: string;
+}
+
 interface JournalRow {
   id: string;
   originalRelativePath: string;
   stagedName: string;
+  nativeFile?: NativeNodeFile;
 }
 
 export interface UndoTrashEntry {
@@ -38,9 +46,18 @@ export interface UndoTrashEntry {
   originalPath: string;
   stagedPath: string;
   stagedAt: number;
+  nativeFile?: NativeNodeFile;
 }
 
 const prefix = (directory: string) => `undo-trash-v1:${encodeURIComponent(trashPathKey(directory))}:`;
+// 新记录按目录摘要查询，项目重开时无需扫描其他工程，也不把绝对路径写入键。
+async function nodeFilePrefix(directory: string): Promise<string | undefined> {
+  const key = trashPathKey(directory);
+  if (!/^\/(?!\/)/.test(key) || !key.endsWith('/.trash')) return;
+  const digest = await sha256Hex(new TextEncoder().encode(key));
+  return `undo-native-node-v1:${digest}:`;
+}
+const nativeNodeTrashName = /^native-node-(\d{1,16})-[a-f0-9]{64}-[a-f0-9]{64}$/;
 const storageCleanupRelativeDirectory = 'AppData/StorageCleanup';
 export const storageCleanupDirectory = (root: string): string => joinPath(root, storageCleanupRelativeDirectory);
 const activeMoves = new Set<string>();
@@ -128,29 +145,44 @@ export async function prepareNativeMediaTrashIntent(intent: NativeMediaTrashInte
 
 export const isUndoTrashMoveActive = (entry: UndoTrashEntry): boolean => activeMoves.has(entry.id);
 
-function toEntry(directory: string, row: JournalRow): UndoTrashEntry {
+function toEntry(directory: string, row: JournalRow, nativePrefix?: string): UndoTrashEntry {
   const normalized = directory.replace(/\\/g, '/').replace(/\/+$/, '');
   const suffix = normalized.endsWith(`/${storageCleanupRelativeDirectory}`) ? `/${storageCleanupRelativeDirectory}` : '/.trash';
   const root = normalized.endsWith(suffix) ? normalized.slice(0, -suffix.length) : '';
-  const { originalRelativePath, stagedName } = row;
+  const { originalRelativePath, stagedName, nativeFile } = row;
   if (!root || typeof originalRelativePath !== 'string' || !originalRelativePath || originalRelativePath.split('/').some((part) => !part || part === '..' || part === '.' || part.toLowerCase() === '.trash')
     || isPathInsideDir(joinPath(root, originalRelativePath), storageCleanupDirectory(root))
-    || typeof stagedName !== 'string' || !shortUndoTrashName.test(stagedName) && !stagedName.endsWith(`-${originalRelativePath.split('/').at(-1)}`)
-    || /[\\:\0]/.test(originalRelativePath) || !isUndoTrashName(stagedName)
-    || row.id !== `${prefix(directory)}${stagedName}`) throw new Error('节点暂存记录无效');
-  const stagedAt = Number(stagedName.split('-')[0]);
+    || typeof stagedName !== 'string' || /[\\:\0]/.test(originalRelativePath)
+    || row.id !== (nativePrefix ?? prefix(directory)) + stagedName) throw new Error('节点暂存记录无效');
+  let stagedAt: number;
+  if (nativePrefix) {
+    const match = nativeNodeTrashName.exec(stagedName);
+    if (!match || !nativeFile || typeof nativeFile.projectId !== 'string' || !ownerId.test(nativeFile.projectId)
+      || !readNativeRootMediaProof({ bytes: nativeFile.bytes, sha256: nativeFile.sha256 })) throw new Error('附件暂存记录无效');
+    stagedAt = Number(match[1]);
+  } else {
+    if (nativeFile !== undefined || !isUndoTrashName(stagedName)
+      || !shortUndoTrashName.test(stagedName) && !stagedName.endsWith(`-${originalRelativePath.split('/').at(-1)}`)) throw new Error('节点暂存记录无效');
+    stagedAt = Number(stagedName.split('-')[0]);
+  }
   if (!Number.isSafeInteger(stagedAt)) throw new Error('节点暂存记录无效');
-  return { id: row.id, root, originalPath: joinPath(root, originalRelativePath), stagedPath: joinPath(directory, stagedName), stagedAt };
+  return { id: row.id, root, originalPath: joinPath(root, originalRelativePath), stagedPath: joinPath(directory, stagedName), stagedAt,
+    ...(nativeFile && { nativeFile }) };
 }
 
 export async function readUndoTrashEntries(directory: string): Promise<UndoTrashEntry[]> {
-  const db = await openDB(), start = prefix(directory);
+  const [db, nativePrefix] = await Promise.all([openDB(), nodeFilePrefix(directory)]);
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_METADATA, 'readonly');
-    const request = tx.objectStore(STORE_METADATA).getAll(IDBKeyRange.bound(start, `${start}\uffff`));
+    const read = (start: string) => tx.objectStore(STORE_METADATA).getAll(IDBKeyRange.bound(start, `${start}\uffff`));
+    const request = read(prefix(directory));
+    const native = nativePrefix && read(nativePrefix);
     tx.oncomplete = () => {
-      try { resolve((request.result as JournalRow[]).map((row) => toEntry(directory, row))); }
-      catch (error) { reject(error); }
+      try {
+        const entries = (request.result as JournalRow[]).map((row) => toEntry(directory, row));
+        if (native) for (const row of native.result as JournalRow[]) entries.push(toEntry(directory, row, nativePrefix));
+        resolve(entries);
+      } catch (error) { reject(error); }
     };
     tx.onabort = () => reject(tx.error ?? new Error('节点暂存记录读取失败'));
   });
@@ -168,9 +200,11 @@ async function writeJournal(update: (store: IDBObjectStore) => void): Promise<vo
 }
 
 export async function stageUndoTrashMove(directory: string, originalRelativePath: string, stagedName: string,
-  move: (entry: UndoTrashEntry) => Promise<boolean>): Promise<boolean> {
-  const row = { id: `${prefix(directory)}${stagedName}`, originalRelativePath, stagedName };
-  const entry = toEntry(directory, row);
+  move: (entry: UndoTrashEntry) => Promise<boolean>, nativeFile?: NativeNodeFile): Promise<boolean> {
+  const nativePrefix = nativeFile && await nodeFilePrefix(directory);
+  const row = { id: (nativePrefix ?? prefix(directory)) + stagedName, originalRelativePath, stagedName,
+    ...(nativeFile && { nativeFile: { projectId: nativeFile.projectId, bytes: nativeFile.bytes, sha256: nativeFile.sha256 } }) };
+  const entry = toEntry(directory, row, nativePrefix);
   activeMoves.add(entry.id);
   try {
     // 先提交原路径身份。移动失败时也保留意图，因为 IPC 失败时文件可能已经移动。
@@ -200,7 +234,8 @@ export function isUndoTrashPathProtected(path: string, directory: string, entrie
   references: ReadonlySet<string>): boolean {
   const top = relativeUndoTrashPath(path, directory)?.split('/')[0];
   // These belong to the receipt-aware lane, never generic cleanup or its expiry policy.
-  if (top && (nativeImageTrashName.test(top.toLowerCase()) || nativeVideoTrashName.test(top.toLowerCase()))) return true;
+  if (top && (nativeImageTrashName.test(top.toLowerCase()) || nativeVideoTrashName.test(top.toLowerCase())
+    || nativeNodeTrashName.test(top.toLowerCase()))) return true;
   const entry = top && entries.find((item) => trashPathKey(item.stagedPath) === trashPathKey(joinPath(directory, top)));
   if (!entry) return !top || isUndoTrashName(top);
   const original = originalUndoTrashPath(entry, path);

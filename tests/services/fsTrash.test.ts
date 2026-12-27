@@ -57,7 +57,10 @@ import {
   restoreUndoTrashForHistory,
   waitForPendingNodeFileDeletions,
 } from '../../src/services/fs/trash';
-import { isUndoTrashPathProtected, prepareNativeMediaTrashIntent, readNativeMediaTrashIntent, readUndoTrashEntries } from '../../src/services/fs/undoTrashJournal';
+import {
+  forgetUndoTrashEntry, isUndoTrashMoveActive, isUndoTrashPathProtected, prepareNativeMediaTrashIntent, readNativeMediaTrashIntent,
+  readUndoTrashEntries, stageUndoTrashMove,
+} from '../../src/services/fs/undoTrashJournal';
 
 it('生成图片回收意图使用独立相对身份，普通清理和普通撤销不能消费它', async () => {
   const intent = { projectId: 'p2-12345678-9012-4567-8901-234567890123', rootRef: 'r2-22345678-9012-4567-8901-234567890123',
@@ -612,5 +615,153 @@ describe('新结构节点逐文件回收', () => {
     await expect(deleteNodeFiles([{ filePath }], new Set(), projectId, [], context())).resolves.toBeUndefined();
     await deleteNodeFiles([{ filePath: `${root}/.ai-canvas-native-project.json` }], new Set(), projectId, [], context());
     expect(fsMocks.rename).not.toHaveBeenCalled();
+  });
+
+  describe('Unix 普通节点附件', () => {
+    const owner = 'p2-12345678-1234-4123-8123-123456789abc';
+    const folder = '/projects/独立作品';
+    const directory = folder + '/.trash';
+    const relative = '镜头 1/笔记.png';
+    const path = folder + '/' + relative;
+    const proof = {
+      stagedName: 'native-node-1760000000000-' + 'a'.repeat(64) + '-' + 'b'.repeat(64),
+      bytes: 2811, sha256: 'c'.repeat(64),
+    };
+    const command = 'recycle_native_node_file';
+    const args = { projectId: owner, originalRelativePath: relative };
+    const remove = (scope = context()) => deleteNodeFiles([{ filePath: path }], new Set(), projectId, [], scope);
+    const list = () => readUndoTrashEntries(directory);
+    beforeEach(() => {
+      coreMocks.getNativeProjectOwner.mockReturnValue(owner);
+      projectDirMock.get.mockResolvedValue(folder);
+      fsMocks.exists.mockImplementation(async (file: string) => {
+        if (file.includes('/.trash')) throw new Error('隐藏目录不可访问');
+        return true;
+      });
+      coreMocks.invoke.mockReset().mockResolvedValueOnce({ status: 'prepared', proof });
+    });
+    afterEach(() => {
+      expect(fsMocks.exists.mock.calls.some(([file]) => String(file).includes('/.trash'))).toBe(false);
+      expect(fsMocks.rename).not.toHaveBeenCalled();
+      expect(fsMocks.mkdir).not.toHaveBeenCalled();
+    });
+
+    it('先以相对位置和内容凭据入账，原名占用时保留记录并允许再次撤销', async () => {
+      let during: Awaited<ReturnType<typeof list>> = [];
+      let active = false;
+      coreMocks.invoke.mockImplementationOnce(async () => {
+        during = await list();
+        active = during.length === 1 && isUndoTrashMoveActive(during[0]);
+        return { status: 'staged' };
+      }).mockResolvedValueOnce({ status: 'occupied' }).mockResolvedValueOnce({ status: 'restored' });
+      await remove();
+      expect(coreMocks.invoke).toHaveBeenNthCalledWith(1, command, { ...args, request: { action: 'prepare' } });
+      expect(coreMocks.invoke).toHaveBeenNthCalledWith(2, command, { ...args, request: { action: 'stage', proof } });
+      expect(active).toBe(true);
+      expect(during[0].id).not.toContain('projects');
+      expect(during[0].originalPath).toBe(path);
+      expect(during[0].stagedPath).toBe(directory + '/' + proof.stagedName);
+      expect(during[0].stagedAt).toBe(1760000000000);
+      expect(isUndoTrashPathProtected(during[0].stagedPath, directory, [], new Set())).toBe(true);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('occupied');
+      expect(await list()).toEqual(during);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('restored');
+      expect(coreMocks.invoke).toHaveBeenLastCalledWith(command, { ...args, request: { action: 'restore', proof } });
+      expect(await list()).toEqual([]);
+      expect(coreMocks.notifyProjectDiskChanged).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['切走', '新增引用', '复制中'])('原生核验后重新检查当前引用，%s时放弃暂存并撤销意图', async (reason) => {
+      const scope = context();
+      if (reason === '切走') nativeTrash.isCurrent.mockResolvedValue(false);
+      if (reason === '新增引用') scope.getLiveKeepPaths.mockReturnValue(new Set([path]));
+      if (reason === '复制中') nativeTrash.isCopySource.mockReturnValue(true);
+      await remove(scope);
+      expect(coreMocks.invoke).toHaveBeenCalledTimes(1);
+      expect(nativeTrash.isCurrent).toHaveBeenCalledOnce();
+      expect(coreMocks.notifyProjectDiskChanged).not.toHaveBeenCalled();
+      expect(await list()).toEqual([]);
+    });
+
+    it('原件被另一画布引用时不申请原生暂存凭据', async () => {
+      nativeTrash.guard.mockResolvedValue({ references: new Set([path]), isCurrent: nativeTrash.isCurrent });
+      await remove();
+      expect(coreMocks.invoke).not.toHaveBeenCalled();
+    });
+
+    it('准备响应混入其他回收通道的文件名时不尝试移动', async () => {
+      coreMocks.invoke.mockReset().mockResolvedValue({ status: 'prepared',
+        proof: { ...proof, stagedName: 'native-image-12345678-1234-4123-8123-123456789abc.png' } });
+      await remove();
+      expect(coreMocks.invoke).toHaveBeenCalledOnce();
+      expect(await list()).toEqual([]);
+      expect(coreMocks.notifyProjectDiskChanged).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalledOnce();
+    });
+
+    it('日志对应的作品或根已变化时不向原生发起恢复', async () => {
+      coreMocks.invoke.mockResolvedValueOnce({ status: 'staged' }).mockResolvedValueOnce({ status: 'restored' });
+      await remove();
+      coreMocks.getNativeProjectOwner.mockReturnValueOnce('p2-98765432-1234-4123-8123-123456789abc');
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('failed');
+      projectDirMock.get.mockResolvedValueOnce(folder).mockResolvedValueOnce('/projects/另一作品');
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('failed');
+      expect(coreMocks.invoke).toHaveBeenCalledTimes(2);
+      expect(await list()).toHaveLength(1);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('restored');
+      expect(await list()).toEqual([]);
+    });
+
+    it('未知回复保留日志，暂存不存在且原件内容一致才清除未完成意图', async () => {
+      coreMocks.invoke.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ status: 'unexpected' })
+        .mockResolvedValueOnce({ status: 'untracked' })
+        .mockResolvedValueOnce({ status: 'prepared', proof: { ...proof, stagedName: proof.stagedName.replace('1760', '1761') } });
+      await remove();
+      expect(await list()).toHaveLength(1);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('failed');
+      expect(await list()).toHaveLength(1);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('untracked');
+      expect(coreMocks.invoke).toHaveBeenLastCalledWith(command, { ...args, request: { action: 'prepare' } });
+      expect(await list()).toEqual([]);
+      expect(coreMocks.notifyProjectDiskChanged).not.toHaveBeenCalled();
+    });
+
+    it('暂存缺失时不可把同名同长度的替代文件当成原件', async () => {
+      coreMocks.invoke.mockResolvedValueOnce({ status: 'staged' }).mockResolvedValueOnce({ status: 'untracked' })
+        .mockResolvedValueOnce({ status: 'prepared', proof: { ...proof, sha256: 'd'.repeat(64) } })
+        .mockResolvedValueOnce({ status: 'untracked' }).mockResolvedValueOnce({ status: 'prepared', proof });
+      await remove();
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('failed');
+      expect(await list()).toHaveLength(1);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('untracked');
+      expect(await list()).toEqual([]);
+      expect(coreMocks.notifyProjectDiskChanged).toHaveBeenCalledOnce();
+    });
+
+    it('暂存和原位置均缺失时保留恢复线索，不能撤销成空附件', async () => {
+      coreMocks.invoke.mockResolvedValueOnce({ status: 'staged' }).mockResolvedValueOnce({ status: 'untracked' })
+        .mockResolvedValueOnce({ status: 'restored' });
+      await remove();
+      fsMocks.exists.mockResolvedValueOnce(false);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('failed');
+      expect(await list()).toHaveLength(1);
+      expect(await restoreUndoTrashForHistory(path, projectId)).toBe('restored');
+      expect(await list()).toEqual([]);
+    });
+
+    it('IPC 返回中断后按保存的引用恢复，不触碰未被引用的旧日志', async () => {
+      const legacy = '1750000000000-12345678-1234-4123-8123-123456789abc-旧图.png';
+      await stageUndoTrashMove(directory, '旧图.png', legacy, async () => true);
+      coreMocks.invoke.mockRejectedValueOnce(new Error('回复中断')).mockResolvedValueOnce({ status: 'restored' });
+      await remove();
+      expect(await list()).toHaveLength(2);
+      const collect = async () => ({ references: new Set([path]), groupNames: [] });
+      await recoverUndoTrashReferences(folder, collect);
+      expect(coreMocks.invoke).toHaveBeenLastCalledWith(command, { ...args, request: { action: 'restore', proof } });
+      const entries = await list();
+      expect(entries).toEqual([expect.objectContaining({ originalPath: folder + '/旧图.png' })]);
+      expect(coreMocks.notifyProjectDiskChanged).toHaveBeenCalledOnce();
+      await forgetUndoTrashEntry(entries[0]);
+    });
   });
 });

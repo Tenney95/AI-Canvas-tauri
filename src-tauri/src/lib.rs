@@ -962,6 +962,7 @@ pub fn run() {
             native_project_media::verify_native_project_storage_root,
             native_project_media::ipc::resolve_native_project_media_root,
             native_project_media::relocate_native_named_image,
+            native_project_media::recycle_native_node_file,
             native_project_media::sync_native_asset_search_roots,
             native_project_media::resolve_asset_search_native_project_root,
             native_project_media::bind_video_editor_native_root,

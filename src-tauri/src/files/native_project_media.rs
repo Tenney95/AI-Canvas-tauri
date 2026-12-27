@@ -1106,6 +1106,125 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
     { let _ = (action, source, target, bytes, sha256); Err(ERROR.into()) }
 }
 
+// 普通节点附件没有生成任务的回执。只接收项目相对路径，原生计算凭据，
+// 让暂存名同时绑定作品、原位置和内容。不能用它恢复其他记录或移动目录。
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeTrashProof {
+    staged_name: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum NodeTrashRequest {
+    Prepare {},
+    Stage { proof: NodeTrashProof },
+    Restore { proof: NodeTrashProof },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum NodeTrashResult {
+    Prepared { proof: NodeTrashProof },
+    Staged,
+    Restored,
+    Untracked,
+    Occupied,
+}
+
+fn safe_node_attachment(path: &str) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "bmp", "tif", "tiff", "heic", "heif",
+        "mp4", "mov", "mkv", "webm", "m4v", "avi", "mp3", "wav", "m4a", "ogg", "opus", "aac",
+        "flac", "pcm", "txt", "md", "srt", "vtt",
+    ];
+    if path.len() > 512 || path.split('/').count() > 2 {
+        return false;
+    }
+    if !path.split('/').all(|part| {
+        safe_named_media_component(part)
+            && !reserved_device_name(part)
+            && !matches!(
+                part.to_ascii_lowercase().as_str(),
+                "director"
+                    | "agent-results"
+                    | "agent-teams"
+                    | "asset-image-references"
+                    | "project.aicproj"
+            )
+    }) {
+        return false;
+    }
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+#[tauri::command]
+pub async fn recycle_native_node_file<R: Runtime>(
+    webview: Webview<R>,
+    project_id: String,
+    original_relative_path: String,
+    request: NodeTrashRequest,
+) -> Result<NodeTrashResult, String> {
+    ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+    if webview.label() != "main"
+        || !valid_id(&project_id, "p2")
+        || !safe_node_attachment(&original_relative_path)
+    {
+        return Err(ERROR.into());
+    }
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    {
+        crate::io_queue::NATIVE_WRITE
+            .run(ERROR, move || {
+                let root = media_root(&webview, &project_id, false, false, None)?;
+                let parent = Path::new(&root);
+                let original = parent.join(&original_relative_path);
+                let verify = || {
+                    if media_root(&webview, &project_id, false, false, None)? != root
+                        || authorize_path(
+                            webview.app_handle(),
+                            original.to_str().ok_or(ERROR)?,
+                            PathAccess::Write,
+                        )
+                        .map_err(|_| ERROR)?
+                            != original
+                    {
+                        return Err(ERROR.into());
+                    }
+                    Ok(())
+                };
+                unix_io::recycle_node_file(
+                    parent,
+                    &project_id,
+                    &original_relative_path,
+                    request,
+                    verify,
+                )
+            })
+            .await
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )))]
+    {
+        let _ = request;
+        Err(ERROR.into())
+    }
+}
+
 /// Old builds could leave a short write under the final digest. Preserve only a verified
 /// strict byte prefix as a recoverable side file. Every ambiguous destination stays put.
 #[cfg(windows)]
@@ -1504,6 +1623,137 @@ mod unix_io {
         target.sync().map_err(|_| ERROR)?;
         if source.path != target.path { source.sync().map_err(|_| ERROR)?; }
         verify_entry(&target, destination, true)
+    }
+
+    const NODE_FILE_LIMIT: u64 = 512 << 20;
+
+    fn node_trash_name(
+        id: &str,
+        project: &str,
+        relative: &str,
+        bytes: u64,
+        digest: &str,
+    ) -> String {
+        let binding = Sha256::digest(format!(
+            "node-v1\0{id}\0{project}\0{relative}\0{bytes}\0{digest}"
+        ));
+        format!("native-node-{id}-{binding:x}")
+    }
+
+    fn verify_node_proof(
+        proof: &NodeTrashProof,
+        project: &str,
+        relative: &str,
+    ) -> Result<(), String> {
+        let hex = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        let (id, _) = proof
+            .staged_name
+            .strip_prefix("native-node-")
+            .and_then(|s| s.rsplit_once('-'))
+            .ok_or(ERROR)?;
+        let (stamp, nonce) = id.split_once('-').ok_or(ERROR)?;
+        if !(1..=16).contains(&stamp.len())
+            || !stamp.bytes().all(|b| b.is_ascii_digit())
+            || !hex(nonce)
+            || !hex(&proof.sha256)
+            || !(1..=NODE_FILE_LIMIT).contains(&proof.bytes)
+            || proof.staged_name
+                != node_trash_name(id, project, relative, proof.bytes, &proof.sha256)
+        {
+            return Err(ERROR.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn recycle_node_file(
+        root: &Path,
+        project: &str,
+        relative: &str,
+        request: NodeTrashRequest,
+        verify_owner: impl Fn() -> Result<(), String>,
+    ) -> Result<NodeTrashResult, String> {
+        if !valid_id(project, "p2") || !safe_node_attachment(relative) {
+            return Err(ERROR.into());
+        }
+        verify_owner()?;
+        let original = root.join(relative);
+        match request {
+            NodeTrashRequest::Prepare {} => {
+                let source = AnchoredDirectory::open(original.parent().ok_or(ERROR)?)?;
+                let file = source
+                    .open_file(original.file_name().ok_or(ERROR)?)
+                    .map_err(|_| ERROR)?;
+                let bytes = regular_metadata(&file, NODE_FILE_LIMIT)?.len();
+                if bytes == 0 {
+                    return Err(ERROR.into());
+                }
+                let mut digest = Sha256::new();
+                let read =
+                    std::io::copy(&mut file.take(bytes + 1), &mut digest).map_err(|_| ERROR)?;
+                if read != bytes {
+                    return Err(ERROR.into());
+                }
+                source.verify()?;
+                verify_owner()?;
+                let sha256 = format!("{:x}", digest.finalize());
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| ERROR)?
+                    .as_millis();
+                let nonce = crate::comfyui::media_source::new_id().map_err(|_| ERROR)?;
+                let staged_name = node_trash_name(
+                    &format!("{stamp}-{nonce}"),
+                    project,
+                    relative,
+                    bytes,
+                    &sha256,
+                );
+                Ok(NodeTrashResult::Prepared {
+                    proof: NodeTrashProof {
+                        staged_name,
+                        bytes,
+                        sha256,
+                    },
+                })
+            }
+            NodeTrashRequest::Stage { proof } => {
+                verify_node_proof(&proof, project, relative)?;
+                prepare_named_trash(root, &verify_owner)?;
+                let staged = root.join(".trash").join(&proof.staged_name);
+                move_named_file(
+                    &original,
+                    &staged,
+                    false,
+                    proof.bytes,
+                    &proof.sha256,
+                    verify_owner,
+                )?;
+                Ok(NodeTrashResult::Staged)
+            }
+            NodeTrashRequest::Restore { proof } => {
+                verify_node_proof(&proof, project, relative)?;
+                let staged = format!(".trash/{}", proof.staged_name);
+                if !inspect_named_trash(root, &staged, proof.bytes, &verify_owner)? {
+                    return Ok(NodeTrashResult::Untracked);
+                }
+                if original.try_exists().map_err(|_| ERROR)? {
+                    return Ok(NodeTrashResult::Occupied);
+                }
+                move_named_file(
+                    &root.join(staged),
+                    &original,
+                    false,
+                    proof.bytes,
+                    &proof.sha256,
+                    verify_owner,
+                )?;
+                Ok(NodeTrashResult::Restored)
+            }
+        }
     }
 
     fn read_binding_file(file: &mut File) -> Result<Binding, String> {
