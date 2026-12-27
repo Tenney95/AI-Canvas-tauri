@@ -28,7 +28,14 @@ function sourceMap(root: HTMLElement) {
     const children = [position];
     forEachMentionChild(root, node, (child, index, newlineBefore) => {
       if (newlineBefore) {
-        atomic(1, { node, offset: index }, { node: child, offset: 0 });
+        if (isMentionLineBlock(child)) {
+          atomic(1, { node, offset: index }, { node: child, offset: 0 });
+        } else {
+          // 段落后的行内节点可能是不可编辑的胶囊，换行终点必须落在其外部。
+          const previous = node.childNodes[index - 1];
+          atomic(1, { node: previous, offset: previous.childNodes.length }, { node, offset: index });
+          children[index] = position;
+        }
       }
       walk(child);
       children.push(position);

@@ -130,6 +130,21 @@ describe('引用编辑器的原文选区', () => {
     expect(readMentionTextSelection(html(root))).toEqual({ start: 1, end: 2 });
   });
 
+  it('段落后紧跟引用时，选中段落换行不应选中整枚引用', () => {
+    const root = new TestNode(1, 'DIV', '', { 'data-node-mention-document': '' });
+    root.appendChild(doc.createElement('div')).appendChild(text('甲'));
+    const ref = root.appendChild(chip('picture', '图'));
+    expect(serializeDOM(html(root))).toBe('甲\n@{picture:图}');
+    selectMentionText(html(root), 1, 2);
+    expect(readMentionTextSelection(html(root))).toEqual({ start: 1, end: 2 });
+    selectMentionText(html(root), 2, 2);
+    expect(readMentionTextSelection(html(root))).toEqual({ start: 2, end: 2 });
+    expect(currentRange?.startContainer).not.toBe(ref);
+    prepareMentionDocumentEdit(html(root));
+    expect(readMentionTextSelection(html(root))).toEqual({ start: 2, end: 2 });
+    expect(root.childNodes.at(-1)).toBe(ref);
+  });
+
   it('跨行剪切前把选中的段落边界变成可删除的正文字符，保留后续引用', () => {
     const root = new TestNode(1, 'DIV', '', { 'data-node-mention-document': '' });
     const head = root.appendChild(text('甲乙'));
