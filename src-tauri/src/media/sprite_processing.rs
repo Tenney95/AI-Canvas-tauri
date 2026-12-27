@@ -750,18 +750,22 @@ mod tests {
     use std::{
         fs,
         path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
 
     struct CacheFixture(PathBuf);
     impl CacheFixture {
         fn new() -> Self {
+            // 并行测试可能读到同一时间戳，用进程内序号隔离目录。
+            static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+            let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
             let root = std::env::temp_dir().join(format!(
-                "ai-canvas-sprite-cache-test-{}-{nonce}",
+                "ai-canvas-sprite-cache-test-{}-{nonce}-{sequence}",
                 std::process::id()
             ));
             fs::create_dir(&root).unwrap();
