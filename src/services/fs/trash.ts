@@ -34,12 +34,35 @@ async function stagedMediaExists(root: string, intent: NativeMediaTrashIntent): 
   return found;
 }
 
+// 引用核验开始后，自动保存推进版本会使同一次回收失效。按画布会话计数，
+// 让后来的编辑仍可使核验失效，也不妨碍切换后的新画布保存。
+type TrashContext = AppState['projectExecutionContext'];
+const activeMediaTrash = new WeakMap<NonNullable<TrashContext>, number>();
+
+export function hasPendingGeneratedMediaTrash(context: TrashContext): boolean {
+  return !!context && activeMediaTrash.has(context);
+}
+
+async function trackGeneratedMediaTrash(get: () => AppState, work: () => Promise<boolean>): Promise<boolean> {
+  const context = get().projectExecutionContext;
+  if (context?.kind !== 'canvas') return work();
+  activeMediaTrash.set(context, (activeMediaTrash.get(context) ?? 0) + 1);
+  try {
+    return await work();
+  } finally {
+    const remaining = (activeMediaTrash.get(context) ?? 1) - 1;
+    if (remaining) activeMediaTrash.set(context, remaining);
+    else activeMediaTrash.delete(context);
+  }
+}
+
 /** Named generated media use a digest-bound journal and never fall back to copying. */
 export type GeneratedMediaRetentionReason = 'ownership' | 'reference' | 'indexed' | 'verification';
 export function stageDeletedNativeGeneratedMedia(get: () => AppState, node: { id: string; data: BaseNodeData },
   isCurrent: () => boolean, onRetained?: (reason: GeneratedMediaRetentionReason) => void): Promise<boolean> {
   let invokedMove = false;
-  return tryStageDeletedNativeGeneratedMedia(get, node, isCurrent, () => { invokedMove = true; }, onRetained).catch((error) => {
+  return trackGeneratedMediaTrash(get, () =>
+    tryStageDeletedNativeGeneratedMedia(get, node, isCurrent, () => { invokedMove = true; }, onRetained)).catch((error) => {
     if (invokedMove) throw error;
     onRetained?.('verification');
     return false;
@@ -170,7 +193,12 @@ export async function nativeGeneratedMediaTrashState(projectId: string, rootRef:
   return row;
 }
 
-export async function restoreNativeGeneratedMediaFromTrash(get: () => AppState, artifact: string,
+export function restoreNativeGeneratedMediaFromTrash(get: () => AppState, artifact: string,
+  isCurrent: () => boolean, expectedRelativePath?: string): Promise<boolean> {
+  return trackGeneratedMediaTrash(get, () => tryRestoreNativeGeneratedMediaFromTrash(get, artifact, isCurrent, expectedRelativePath));
+}
+
+async function tryRestoreNativeGeneratedMediaFromTrash(get: () => AppState, artifact: string,
   isCurrent: () => boolean, expectedRelativePath?: string): Promise<boolean> {
   if (!isTauriEnv()) return false;
   const context = get().projectExecutionContext;

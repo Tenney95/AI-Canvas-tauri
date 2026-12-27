@@ -62,8 +62,9 @@ import {
   flushPendingAutoSave,
   useAutoSave as mountAutoSave,
 } from '../../src/hooks/useAutoSave';
-import { useAppStore } from '../../src/store/useAppStore';
-import { PROJECT_DISK_CHANGED_EVENT } from '../../src/services/fileService';
+import { useAppStore, withLiveNamedImageMoveFence } from '../../src/store/useAppStore';
+import { PROJECT_DISK_CHANGED_EVENT, stageDeletedNativeGeneratedMedia } from '../../src/services/fileService';
+import * as fsCore from '../../src/services/fs/core';
 
 let cleanup: (() => void) | undefined;
 const mediaNode = (): Node<BaseNodeData> => ({
@@ -126,6 +127,69 @@ describe('useAutoSave node data tracking', () => {
 });
 
 describe('useAutoSave with the group file Store', () => {
+  const context = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture', projectId: 'owner',
+    projectEpoch: 0, canvasId: 'p1', canvasRevision: 0, canvasEpoch: 0, episodeId: null } as const;
+
+  it('文件移动中不竞争写库，结束后保存合并的编辑和磁盘通知', async () => {
+    useAppStore.setState({ projectExecutionContext: context });
+    const save = vi.mocked(useAppStore.getState().saveCurrentProjectSilent);
+    mount();
+    useAppStore.getState().updateNodeDataTransient('a', { output: '待保存' });
+    await expect(withLiveNamedImageMoveFence(useAppStore.getState, 'owner', async () => {
+      window.dispatchEvent(new Event(PROJECT_DISK_CHANGED_EVENT));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(save).not.toHaveBeenCalled();
+      await expect(flushPendingAutoSave('p1')).resolves.toBe(false);
+      return true;
+    })).resolves.toBe(true);
+    useAppStore.getState().updateNodeDataTransient('a', { output: '最终稿' });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(save).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().nodes[0].data.output).toBe('最终稿');
+  });
+
+  it('重叠的原图回收核验均结束才允许保存，核验失败也会恢复计时', async () => {
+    useAppStore.setState({ projectExecutionContext: context });
+    const save = vi.mocked(useAppStore.getState().saveCurrentProjectSilent);
+    mount();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.spyOn(fsCore, 'isTauriEnv').mockReturnValue(true);
+    vi.spyOn(fsCore, 'getNativeProjectOwner').mockReturnValue('owner');
+    let finish = () => {};
+    vi.spyOn(fsCore, 'getProjectDataDir').mockImplementationOnce(() =>
+      new Promise<string | null>((resolve) => { finish = () => resolve(null); }))
+      .mockRejectedValueOnce(new Error('目录离线'));
+    const node = mediaNode();
+    node.data = { ...node.data, status: 'success', artifactId: 'native-media-' + crypto.randomUUID(),
+      relativePath: 'generated.png', nativeRootImage: { sha256: 'a'.repeat(64), bytes: 1024 } };
+    useAppStore.setState({ nodes: [] });
+    const first = stageDeletedNativeGeneratedMedia(useAppStore.getState, node, () => true);
+    await expect(stageDeletedNativeGeneratedMedia(useAppStore.getState, node, () => true)).resolves.toBe(false);
+    expect(fsCore.getProjectDataDir).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(save).not.toHaveBeenCalled();
+    await expect(flushPendingAutoSave('p1')).resolves.toBe(false);
+    finish();
+    await expect(first).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it('等待已有保存时开始移动文件，提前刷新不能误报完成', async () => {
+    useAppStore.setState({ projectExecutionContext: context });
+    mount();
+    let finish!: (saved: boolean) => void;
+    driver.waitForSaves.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    const flushing = flushPendingAutoSave('p1');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(withLiveNamedImageMoveFence(useAppStore.getState, 'owner', async () => {
+      finish(true);
+      return flushing;
+    })).resolves.toBe(false);
+    await expect(flushPendingAutoSave('p1')).resolves.toBe(true);
+    expect(useAppStore.getState().saveCurrentProjectSilent).not.toHaveBeenCalled();
+  });
+
   it('分集结构更新期间暂缓自动保存，解除遮罩后仍提交迟到编辑', async () => {
     const save = vi.mocked(useAppStore.getState().saveCurrentProjectSilent);
     mount();

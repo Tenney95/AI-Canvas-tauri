@@ -11,8 +11,8 @@
  * 持久错误立即暂停，其余连续自动失败最多三次；暂停后由手动保存成功解除。
  */
 import { useEffect, useRef } from 'react';
-import { useAppStore, type AppState } from '../store/useAppStore';
-import { PROJECT_DISK_CHANGED_EVENT, type ProjectDiskChangedDetail } from '../services/fileService';
+import { hasLiveNamedImageMove, useAppStore, type AppState } from '../store/useAppStore';
+import { hasPendingGeneratedMediaTrash, PROJECT_DISK_CHANGED_EVENT, type ProjectDiskChangedDetail } from '../services/fileService';
 import { subscribeManualProjectSaveSuccess, waitForPendingProjectSaves } from '../store/store.projects';
 import { t } from '../i18n';
 
@@ -196,8 +196,9 @@ export function useAutoSave() {
       return operation;
     }
 
-    const isNavigating = (state: ReturnType<typeof useAppStore.getState>) => state.switchingProjectName != null
-      || state.isCreatingProject || state.isReturningToStartPage;
+    const shouldDeferSave = (state: AppState) => state.switchingProjectName != null
+      || state.isCreatingProject || state.isReturningToStartPage
+      || hasPendingGeneratedMediaTrash(state.projectExecutionContext) || hasLiveNamedImageMove(useAppStore.getState);
 
     // 真正的结构指纹计算 + 保存判断，只在合并窗口到时执行一次，
     // 拖拽期间每帧只做一次极廉价的引用比较（见下方 subscribe 回调），
@@ -220,8 +221,8 @@ export function useAutoSave() {
       }
 
       if (pausedProjectRef.current === state.currentProjectId) return;
-      if (isNavigating(state)) {
-        // 导航刷新完成后再记录保存基线，分集结构事务期间的迟到编辑仍会落盘。
+      if (shouldDeferSave(state)) {
+        // 导航、回收核验和文件移动期间保留原基线，下一轮仍提交编辑和磁盘通知。
         timerRef.current = setTimeout(checkAndSave, 2000);
         return;
       }
@@ -257,7 +258,7 @@ export function useAutoSave() {
     async function flushCurrentProject(projectId: string): Promise<boolean> {
       const state = useAppStore.getState();
       if (!active || autoSaveRuntime.owner !== owner || state.currentProjectId !== projectId
-        || projectIdRef.current !== projectId || state.projectLoadStatus !== 'ready' || isNavigating(state)
+        || projectIdRef.current !== projectId || state.projectLoadStatus !== 'ready' || shouldDeferSave(state)
         || retryAtRef.current !== null || pausedProjectRef.current === projectId) return false;
       const fingerprint = structureFingerprint(state);
       const dataRefs = captureNodeDataReferences(state.nodes);
@@ -269,7 +270,7 @@ export function useAutoSave() {
       const afterSave = useAppStore.getState();
       // 点击前已存在的新输入可以接在旧在途保存后提交；等待中新来的编辑仍交回合并窗口。
       if (active && autoSaveRuntime.owner === owner && afterSave.currentProjectId === projectId
-        && !isNavigating(afterSave) && pausedProjectRef.current !== projectId && retryAtRef.current === null && forceSaveRef.current
+        && !shouldDeferSave(afterSave) && pausedProjectRef.current !== projectId && retryAtRef.current === null && forceSaveRef.current
         && diskVersionRef.current === diskVersion && structureFingerprint(afterSave) === fingerprint
         && !hasNodeDataReferenceChanges(afterSave.nodes, dataRefs)) {
         if (timerRef.current) clearTimeout(timerRef.current);
@@ -281,7 +282,7 @@ export function useAutoSave() {
       const latest = useAppStore.getState();
       // 等待中新来的改动留给原定时器，旧点击不能一边追存一边打开重预览。
       return active && autoSaveRuntime.owner === owner && latest.currentProjectId === projectId
-        && latest.projectLoadStatus === 'ready' && !isNavigating(latest) && !latest.autoSaveFailure && retryAtRef.current === null && pausedProjectRef.current !== projectId
+        && latest.projectLoadStatus === 'ready' && !shouldDeferSave(latest) && !latest.autoSaveFailure && retryAtRef.current === null && pausedProjectRef.current !== projectId
         && !forceSaveRef.current && diskVersionRef.current === diskVersion
         && structureFingerprint(latest) === fingerprint && !hasNodeDataReferenceChanges(latest.nodes, dataRefs);
     }

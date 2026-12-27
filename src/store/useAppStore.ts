@@ -99,6 +99,10 @@ export type AppState = NodeSlice
 
 const imageMoveFenceByStore = new WeakMap<() => AppState, string>();
 
+export function hasLiveNamedImageMove(get: () => AppState): boolean {
+  return imageMoveFenceByStore.has(get);
+}
+
 export async function withLiveNamedImageMoveFence<T>(get: () => AppState, projectId: string,
   work: (publish: (update: () => void) => void) => Promise<T>): Promise<T | undefined> {
   const context = get().projectExecutionContext;
