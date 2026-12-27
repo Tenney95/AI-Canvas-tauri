@@ -452,7 +452,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     if (!isStartPage) closeLibrary();
   };
 
-  const openProject = async (projectId: string, openWorkbench = false) => {
+  const openProject = async (projectId: string, openWorkbench = false, freshProbe?: ProjectRootProbeStatus) => {
     if (projectBusy || listUnavailable) return;
     // 当前剧集直接沿用已打开的画布，即使本机偏好不可读也不用重新加载。
     if (projectId === activeProjectId && openedCanvasId) {
@@ -465,7 +465,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     const folderOwnerId = cardNative?.projectId;
     const folderEntry = folderOwnerId ? getRegisteredFolderEntry(folderOwnerId) : undefined;
     if (isDesktopRuntime && cardProject && folderOwnerId && folderEntry) {
-      const currentProbe = probeByProjectId[folderOwnerId];
+      const currentProbe = freshProbe?.projectId === folderOwnerId ? freshProbe : probeByProjectId[folderOwnerId];
       if (currentProbe?.status === 'corrupt') {
         setCorruptTarget({ project: cardProject, projectId: folderOwnerId, rootPath: folderEntry.rootPath });
         return;
@@ -1305,7 +1305,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                       if (fresh?.status === 'online') {
                         setOfflineTarget(null);
                         setRecoveryBusy(false);
-                        await openProject(target.project.id);
+                        await openProject(target.project.id, false, fresh);
                         return;
                       }
                       useAppStore.getState().showToast(t('目录仍不可用，请确认磁盘已连接或重新定位文件夹'), 'info');
@@ -1386,7 +1386,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                         if (fresh) setProbeByProjectId((prev) => ({ ...prev, [target.projectId]: fresh }));
                         setCorruptTarget(null);
                         setRecoveryBusy(false);
-                        await openProject(target.project.id);
+                        await openProject(target.project.id, false, fresh);
                       }
                     } finally {
                       setRecoveryBusy(false);

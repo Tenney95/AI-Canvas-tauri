@@ -454,6 +454,23 @@ describe('project startup page', () => {
       } finally { vi.unstubAllGlobals(); }
     });
 
+    it.each(['corrupt', 'offline'] as const)('%s 恢复在线后立即按新探测结果打开', async (status) => {
+      try {
+        await probe(status);
+        driver.state.recoverFolderProjectBackup = vi.fn(async () => true);
+        await click(button(render(), '打开项目 示例项目'));
+        expect(driver.state.switchProject).not.toHaveBeenCalled();
+        driver.probe.mockClear().mockResolvedValue([{ projectId: registration.projectId, status: 'online' }]);
+        await click(button(render(), status === 'corrupt' ? '从备份恢复并打开' : '重新检测'));
+        expect(driver.state.recoverFolderProjectBackup).toHaveBeenCalledTimes(status === 'corrupt' ? 1 : 0);
+        expect(driver.probe).toHaveBeenCalledOnce();
+        expect(driver.state.switchProject).toHaveBeenCalledExactlyOnceWith('p1', {
+          captureSnapshot: false, throwOnFolderOpenError: true,
+        });
+        expect(findAll(render(), (element) => element.props.role === 'alertdialog')).toHaveLength(0);
+      } finally { vi.unstubAllGlobals(); }
+    });
+
     it.each(['offline', 'timeout', 'mismatch'] as const)('%s 卡片只提供移除和重新定位，确认后仍传原登记', async (status) => {
       try {
         await probe(status);
