@@ -1,7 +1,7 @@
 ﻿/**
  * Titlebar 自定义窗口标题栏 — Tauri 环境下替代系统标题栏，提供最小化/最大化/关闭控制按钮
  */
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import AnimatedButton from './shared/AnimatedButton';
@@ -38,22 +38,29 @@ function TitlebarInner({
 }) {
   const t = useT();
   const [isWindowExpanded, setIsWindowExpanded] = useState(false);
-  const appWindow = getCurrentWindow();
+  const appWindow = useMemo(() => getCurrentWindow(), [getCurrentWindow]);
   const sidebarFloating = useAppStore((state) => state.config.sidebarFloating) === true
     && !isWindowExpanded;
   const projectWorkspaceView = useAppStore((state) => state.projectWorkspaceView);
   const offsetForSidebar = sidebarFloating && projectWorkspaceView !== 'script';
 
   useEffect(() => {
-    const check = () => {
-      const statePromise = isMacOS
-        ? appWindow.isFullscreen()
-        : appWindow.isMaximized();
-      statePromise.then(setIsWindowExpanded);
+    let disposed = false;
+    const check = async () => {
+      if (disposed) return;
+      try {
+        const expanded = await (isMacOS ? appWindow.isFullscreen() : appWindow.isMaximized());
+        if (!disposed) setIsWindowExpanded(expanded);
+      } catch {
+        // 窗口销毁时查询可能失效，保留最后一次确认的状态。
+      }
     };
-    check();
-    const unlistenPromise = appWindow.onResized(check);
-    return () => { unlistenPromise.then((fn) => fn()); };
+    void check();
+    const subscription = appWindow.onResized(check).catch(() => undefined);
+    return () => {
+      disposed = true;
+      void subscription.then((off) => off?.()).catch(() => {});
+    };
   }, [appWindow]);
 
   const toggleWindowExpanded = async () => {
