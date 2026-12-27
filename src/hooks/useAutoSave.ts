@@ -12,7 +12,7 @@
  */
 import { useEffect, useRef } from 'react';
 import { hasLiveNamedImageMove, useAppStore, type AppState } from '../store/useAppStore';
-import { hasPendingGeneratedMediaTrash, PROJECT_DISK_CHANGED_EVENT, type ProjectDiskChangedDetail } from '../services/fileService';
+import { hasPendingNodeTrash, PROJECT_DISK_CHANGED_EVENT, type ProjectDiskChangedDetail } from '../services/fileService';
 import { subscribeManualProjectSaveSuccess, waitForPendingProjectSaves } from '../store/store.projects';
 import { t } from '../i18n';
 
@@ -198,7 +198,7 @@ export function useAutoSave() {
 
     const shouldDeferSave = (state: AppState) => state.switchingProjectName != null
       || state.isCreatingProject || state.isReturningToStartPage
-      || hasPendingGeneratedMediaTrash(state.projectExecutionContext) || hasLiveNamedImageMove(useAppStore.getState);
+      || hasPendingNodeTrash(state.projectExecutionContext) || hasLiveNamedImageMove(useAppStore.getState);
 
     // 真正的结构指纹计算 + 保存判断，只在合并窗口到时执行一次，
     // 拖拽期间每帧只做一次极廉价的引用比较（见下方 subscribe 回调），

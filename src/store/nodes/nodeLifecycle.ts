@@ -421,13 +421,14 @@ export function collectKeepPaths(
 
 /** 文件暂存晚于画布事件；回收前复核原项目、删除对象和新出现的共享引用。 */
 export function createNodeFileDeletionContext(
-  get: () => Pick<AppState, 'currentProjectId' | 'nodes' | 'messages' | 'chatImageDrafts'>,
+  get: () => Pick<AppState, 'currentProjectId' | 'nodes' | 'messages' | 'chatImageDrafts' | 'projectExecutionContext'>,
   nodes: Node<BaseNodeData>[], idsToDelete: ReadonlySet<string>, projectId: string | null,
   isCurrent?: () => boolean,
 ): fileService.NodeFileDeletionContext {
   const deleted = new Map(nodes.filter((node) => idsToDelete.has(node.id)).map((node) => [node.id, node.data]));
   return {
     deletedNodeIds: [...idsToDelete],
+    executionContext: get().projectExecutionContext,
     getLiveKeepPaths: (chatImagePath) => {
       const latest = get();
       if (isCurrent?.() === false || latest.currentProjectId !== projectId

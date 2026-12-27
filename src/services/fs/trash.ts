@@ -39,12 +39,11 @@ async function stagedMediaExists(root: string, intent: NativeMediaTrashIntent): 
 type TrashContext = AppState['projectExecutionContext'];
 const activeMediaTrash = new WeakMap<NonNullable<TrashContext>, number>();
 
-export function hasPendingGeneratedMediaTrash(context: TrashContext): boolean {
+export function hasPendingNodeTrash(context: TrashContext): boolean {
   return !!context && activeMediaTrash.has(context);
 }
 
-async function trackGeneratedMediaTrash(get: () => AppState, work: () => Promise<boolean>): Promise<boolean> {
-  const context = get().projectExecutionContext;
+async function trackNodeTrash<T>(context: TrashContext, work: () => Promise<T>): Promise<T> {
   if (context?.kind !== 'canvas') return work();
   activeMediaTrash.set(context, (activeMediaTrash.get(context) ?? 0) + 1);
   try {
@@ -61,7 +60,7 @@ export type GeneratedMediaRetentionReason = 'ownership' | 'reference' | 'indexed
 export function stageDeletedNativeGeneratedMedia(get: () => AppState, node: { id: string; data: BaseNodeData },
   isCurrent: () => boolean, onRetained?: (reason: GeneratedMediaRetentionReason) => void): Promise<boolean> {
   let invokedMove = false;
-  return trackGeneratedMediaTrash(get, () =>
+  return trackNodeTrash(get().projectExecutionContext, () =>
     tryStageDeletedNativeGeneratedMedia(get, node, isCurrent, () => { invokedMove = true; }, onRetained)).catch((error) => {
     if (invokedMove) throw error;
     onRetained?.('verification');
@@ -195,7 +194,7 @@ export async function nativeGeneratedMediaTrashState(projectId: string, rootRef:
 
 export function restoreNativeGeneratedMediaFromTrash(get: () => AppState, artifact: string,
   isCurrent: () => boolean, expectedRelativePath?: string): Promise<boolean> {
-  return trackGeneratedMediaTrash(get, () => tryRestoreNativeGeneratedMediaFromTrash(get, artifact, isCurrent, expectedRelativePath));
+  return trackNodeTrash(get().projectExecutionContext, () => tryRestoreNativeGeneratedMediaFromTrash(get, artifact, isCurrent, expectedRelativePath));
 }
 
 async function tryRestoreNativeGeneratedMediaFromTrash(get: () => AppState, artifact: string,
@@ -754,22 +753,25 @@ export async function resolveGroupUndoTrashPaths(
 
 export interface NodeFileDeletionContext {
   deletedNodeIds: readonly string[];
+  /** 只用于合并发起删除的画布会话的自动保存，不替代移动前的实时引用核验。 */
+  executionContext?: TrashContext;
   /** 项目切换或节点变化时返回 null；异步回收前重新检查当前画布与消息。 */
   getLiveKeepPaths: (chatImagePath?: (name: string) => string) => ReadonlySet<string> | null;
 }
 
 /** 旧结构整组暂存；新结构逐文件核对共享引用，再复用同一撤销暂存流程。 */
-export function deleteNodeFiles(
+export async function deleteNodeFiles(
   nodeData: readonly NodeFileReferences[], keepPaths?: ReadonlySet<string>,
   projectId?: string | null, groupNames: readonly string[] = [],
   context?: NodeFileDeletionContext,
 ): Promise<void> {
-  const operation = (async () => {
-    const native = projectId && getNativeProjectOwner(projectId);
-    // 新结构的调用方必须给出明确删除范围，不能凭共享目录推断文件归属。
-    if (native && !context) return;
-    // 新结构不整组搬迁。没有节点自有文件或场景时，无需读取整个作品的引用。
-    if (native && !nodeData.some((data) => collectNodeOwnedReferences(data).size > 0)) return;
+  const native = projectId && getNativeProjectOwner(projectId);
+  // 新结构不整组搬迁。没有明确删除范围、自有文件或场景时，不扫描作品或推迟保存。
+  if (native && (!context || !nodeData.some((data) => collectNodeOwnedReferences(data).size > 0))) return;
+  const session = context?.executionContext;
+  const target = native && session?.kind === 'canvas' && session.canvasId === projectId
+    && session.projectId === native ? session : null;
+  const operation = trackNodeTrash(target, async () => {
     const guard = native && projectId && context
       ? await (await import('./nativeNodeTrash')).createNativeNodeTrashGuard(projectId, context.deletedNodeIds).catch(() => null) : undefined;
     if (native && !guard) {
@@ -805,11 +807,15 @@ export function deleteNodeFiles(
         } : undefined);
       }
     }
-  })();
+  });
   // 删除是即发即忘的（节点退场动画不等文件系统），撤销必须能等它落定，
   // 否则还原会跑在暂存前面：节点回来了，文件随后才被搬进 .trash，成了死节点
   pendingNodeFileDeletions.add(operation);
-  return operation.finally(() => pendingNodeFileDeletions.delete(operation));
+  try {
+    await operation;
+  } finally {
+    pendingNodeFileDeletions.delete(operation);
+  }
 }
 
 /** 等待所有进行中的节点文件删除完成（撤销前调用，避免与暂存竞争） */

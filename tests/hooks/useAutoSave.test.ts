@@ -63,8 +63,10 @@ import {
   useAutoSave as mountAutoSave,
 } from '../../src/hooks/useAutoSave';
 import { useAppStore, withLiveNamedImageMoveFence } from '../../src/store/useAppStore';
-import { PROJECT_DISK_CHANGED_EVENT, stageDeletedNativeGeneratedMedia } from '../../src/services/fileService';
+import { createNodeFileDeletionContext } from '../../src/store/store.nodes';
+import { deleteNodeFiles, PROJECT_DISK_CHANGED_EVENT, stageDeletedNativeGeneratedMedia } from '../../src/services/fileService';
 import * as fsCore from '../../src/services/fs/core';
+import * as nativeTrash from '../../src/services/fs/nativeNodeTrash';
 
 let cleanup: (() => void) | undefined;
 const mediaNode = (): Node<BaseNodeData> => ({
@@ -129,6 +131,78 @@ describe('useAutoSave node data tracking', () => {
 describe('useAutoSave with the group file Store', () => {
   const context = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture', projectId: 'owner',
     projectEpoch: 0, canvasId: 'p1', canvasRevision: 0, canvasEpoch: 0, episodeId: null } as const;
+
+  function startAttachmentCheck(removed: Node<BaseNodeData>, fail = false) {
+    let finish!: () => void;
+    const wait = new Promise<void>((resolve) => { finish = resolve; });
+    vi.spyOn(nativeTrash, 'createNativeNodeTrashGuard').mockImplementationOnce(async () => {
+      await wait;
+      if (fail) throw new Error('引用读取失败');
+      return { references: new Set([removed.data.filePath!]), chatImagePaths: new Map(), isCurrent: async () => true };
+    });
+    const scope = createNodeFileDeletionContext(useAppStore.getState, [removed], new Set([removed.id]), 'p1');
+    const operation = deleteNodeFiles([removed.data], new Set(), 'p1', [], scope);
+    return async () => { finish(); await operation; };
+  }
+
+  it('普通附件回收核验全部结束后，才合并保存新编辑和磁盘变化', async () => {
+    useAppStore.setState({ projectExecutionContext: context });
+    const save = vi.mocked(useAppStore.getState().saveCurrentProjectSilent);
+    mount();
+    vi.spyOn(fsCore, 'getNativeProjectOwner').mockReturnValue('owner');
+    vi.spyOn(fsCore, 'getProjectDataDir').mockResolvedValue('D:/data/p1');
+    const first = startAttachmentCheck(mediaNode());
+    const second = startAttachmentCheck({ ...mediaNode(), id: 'b' }, true);
+    useAppStore.setState({ nodes: [{ ...mediaNode(), id: 'kept' }] });
+    window.dispatchEvent(new Event(PROJECT_DISK_CHANGED_EVENT));
+    try {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(nativeTrash.createNativeNodeTrashGuard).toHaveBeenCalledTimes(2);
+      expect(save).not.toHaveBeenCalled();
+      await expect(flushPendingAutoSave('p1')).resolves.toBe(false);
+      await second();
+      useAppStore.getState().updateNodeDataTransient('kept', { output: '最终稿' });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([first(), second()]);
+    }
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(save).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().nodes[0].data.output).toBe('最终稿');
+  });
+
+  it('普通附件回收核验不阻塞重开后的同一画布保存', async () => {
+    useAppStore.setState({ projectExecutionContext: context });
+    const save = vi.mocked(useAppStore.getState().saveCurrentProjectSilent);
+    mount();
+    vi.spyOn(fsCore, 'getNativeProjectOwner').mockReturnValue('owner');
+    vi.spyOn(fsCore, 'getProjectDataDir').mockResolvedValue('D:/data/p1');
+    const finish = startAttachmentCheck(mediaNode());
+    try {
+      await expect(flushPendingAutoSave('p1')).resolves.toBe(false);
+      useAppStore.setState({ projectExecutionContext: { ...context, runtimeEpoch: 'reopened' }, nodes: [] });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(save).toHaveBeenCalledOnce();
+    } finally {
+      await finish();
+    }
+  });
+
+  it('无自有文件的删除无需等普通附件回收核验', async () => {
+    useAppStore.setState({ projectExecutionContext: context });
+    const save = vi.mocked(useAppStore.getState().saveCurrentProjectSilent);
+    mount();
+    vi.spyOn(fsCore, 'getNativeProjectOwner').mockReturnValue('owner');
+    const guard = vi.spyOn(nativeTrash, 'createNativeNodeTrashGuard');
+    const scope = createNodeFileDeletionContext(useAppStore.getState, [], new Set(['note']), 'p1');
+    const deletion = deleteNodeFiles([{}], new Set(), 'p1', [], scope);
+    useAppStore.setState({ nodes: [] });
+    await expect(flushPendingAutoSave('p1')).resolves.toBe(true);
+    await deletion;
+    expect(guard).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledOnce();
+  });
 
   it('文件移动中不竞争写库，结束后保存合并的编辑和磁盘通知', async () => {
     useAppStore.setState({ projectExecutionContext: context });
