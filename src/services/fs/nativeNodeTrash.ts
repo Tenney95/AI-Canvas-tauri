@@ -117,15 +117,19 @@ function generatedImageReferenceProjection(rows: readonly unknown[], canvasId: s
     if (!item || typeof item !== 'object') return item;
     const row = item as Record<string, unknown>;
     const binding = row.binding as Record<string, unknown> | undefined;
-    if (row.kind === 'native-builtin-image-v1' && row.projectId === `builtin-image-task:${operationId}` && row.mode === 'ccc'
+    const standardInline = row.mode === 'standard' && row.state === 'inline' && task.submissionKind === 'sync'
+      && task.recovery?.kind === 'builtin-image' && !task.remoteTaskId && !task.syncDownload && !task.origin
+      && !!task.namedRootImageLabel && binding?.namedRootImageLabel === task.namedRootImageLabel
+      && binding.targetNodeType === task.targetNodeType;
+    if (row.kind === 'native-builtin-image-v1' && row.projectId === `builtin-image-task:${operationId}`
+      && (row.mode === 'ccc' || standardInline)
       && binding?.operationId === operationId && binding.ownerProjectId === intent.projectId && binding.canvasId === canvasId
       && binding.nodeId === nodeId && binding.category === 'image' && binding.resultRootRef === intent.rootRef
       && binding.canvasEpoch === task.canvasEpoch && binding.projectEpoch === task.projectEpoch && binding.episodeId === task.episodeId
       && binding.providerConfigId === task.providerConfigId && binding.providerBase === task.providerBase
       && configValuesEqual(binding.recovery, task.recovery)) {
-      // CCC stores an additional copy of the OUTPUT LOCATOR in its own receipt.
-      // Keep that receipt untouched and only discount the already-proved sole
-      // locator in this temporary reference projection, never inputs/other rows.
+      // 标准同步图与 CCC 都会在附属回执保存同一产物。只忽略本任务唯一且已核验的输出位置，
+      // 不改原回执，输入和其他记录中的引用仍参与回收检查。
       const matchingLocator = (value: unknown) => Array.isArray(value) && value.length === 1
         && configValuesEqual(value[0], result[0]);
       const withoutLocator = (value: Record<string, unknown>) => {
