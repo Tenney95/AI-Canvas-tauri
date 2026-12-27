@@ -6,7 +6,10 @@ import { flushSync } from 'react-dom';
 import { Handle, Position } from '@xyflow/react';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { getCanvasNodeById } from '../../utils/canvasRenderProjection';
-import { videoNodeDimensionsForAspectRatio } from '../../utils/nodeBounds';
+import {
+  computeVideoNodeDimensions, fitVideoNodeToShortSide, videoNodeDimensionsForAspectRatio,
+  VIDEO_NODE_MIN_HEIGHT, VIDEO_NODE_MIN_WIDTH,
+} from '../../utils/nodeBounds';
 import type { BaseNodeData } from '../../types';
 import NodeLabel from './shared/NodeLabel';
 import NodeError from './shared/NodeError';
@@ -65,11 +68,6 @@ import { appendRefmodsToVideoNode } from '../../services/comfyWorkflow/comfyRefm
 import { useComfyRefmodBindingRequest } from '../../hooks/useComfyRefmodBindingRequest';
 const ComfyRefmodBindingDialog = lazy(() => import('./shared/ComfyRefmodBindingDialog'));
 
-const DEFAULT_VIDEO_NODE_WIDTH = 280;
-const DEFAULT_VIDEO_NODE_HEIGHT = 158;
-const VIDEO_NODE_MAX_DIMENSION = 320;
-const VIDEO_NODE_MIN_WIDTH = 180;
-const VIDEO_NODE_MIN_HEIGHT = 110;
 const VIDEO_FRAME_MAX_DIMENSION = 1280;
 const VIDEO_FRAME_CAPTURE_TIMEOUT_MS = 15_000;
 
@@ -82,40 +80,6 @@ function fitVideoFrameDimensions(
     width: Math.max(1, Math.round(video.videoWidth * scale)),
     height: Math.max(1, Math.round(video.videoHeight * scale)),
   };
-}
-
-function computeVideoNodeDimensions(videoWidth: number, videoHeight: number): { nodeWidth: number; nodeHeight: number } {
-  if (videoWidth <= 0 || videoHeight <= 0) {
-    return { nodeWidth: DEFAULT_VIDEO_NODE_WIDTH, nodeHeight: DEFAULT_VIDEO_NODE_HEIGHT };
-  }
-
-  const scale = Math.max(
-    VIDEO_NODE_MAX_DIMENSION / Math.max(videoWidth, videoHeight),
-    VIDEO_NODE_MIN_WIDTH / videoWidth,
-    VIDEO_NODE_MIN_HEIGHT / videoHeight,
-  );
-  return {
-    nodeWidth: Math.round(videoWidth * scale),
-    nodeHeight: Math.round(videoHeight * scale),
-  };
-}
-
-function fitVideoNodeToShortSide(
-  videoWidth: number,
-  videoHeight: number,
-  nodeWidth?: number,
-  nodeHeight?: number,
-): { nodeWidth: number; nodeHeight: number } {
-  const fallback = computeVideoNodeDimensions(videoWidth, videoHeight);
-  if (videoWidth <= 0 || videoHeight <= 0) return fallback;
-  if (videoWidth <= videoHeight) {
-    const width = Math.max(VIDEO_NODE_MIN_WIDTH,
-      nodeWidth && Number.isFinite(nodeWidth) && nodeWidth > 0 ? nodeWidth : fallback.nodeWidth);
-    return { nodeWidth: width, nodeHeight: Math.round(width * videoHeight / videoWidth) };
-  }
-  const height = Math.max(VIDEO_NODE_MIN_HEIGHT, Math.ceil(VIDEO_NODE_MIN_WIDTH * videoHeight / videoWidth),
-    nodeHeight && Number.isFinite(nodeHeight) && nodeHeight > 0 ? nodeHeight : fallback.nodeHeight);
-  return { nodeWidth: Math.round(height * videoWidth / videoHeight), nodeHeight: height };
 }
 
 async function encodeFrameCanvas(canvas: HTMLCanvasElement | OffscreenCanvas) {

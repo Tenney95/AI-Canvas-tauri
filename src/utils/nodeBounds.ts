@@ -85,6 +85,46 @@ export function videoNodeDimensionsForAspectRatio(
   return { nodeWidth, nodeHeight };
 }
 
+const DEFAULT_VIDEO_NODE_WIDTH = 280;
+const DEFAULT_VIDEO_NODE_HEIGHT = 158;
+const VIDEO_NODE_MAX_DIMENSION = 320;
+export const VIDEO_NODE_MIN_WIDTH = 180;
+export const VIDEO_NODE_MIN_HEIGHT = 110;
+
+export function computeVideoNodeDimensions(videoWidth: number, videoHeight: number): { nodeWidth: number; nodeHeight: number } {
+  if (videoWidth <= 0 || videoHeight <= 0) {
+    return { nodeWidth: DEFAULT_VIDEO_NODE_WIDTH, nodeHeight: DEFAULT_VIDEO_NODE_HEIGHT };
+  }
+
+  const scale = Math.max(
+    VIDEO_NODE_MAX_DIMENSION / Math.max(videoWidth, videoHeight),
+    VIDEO_NODE_MIN_WIDTH / videoWidth,
+    VIDEO_NODE_MIN_HEIGHT / videoHeight,
+  );
+  return {
+    nodeWidth: Math.round(videoWidth * scale),
+    nodeHeight: Math.round(videoHeight * scale),
+  };
+}
+
+export function fitVideoNodeToShortSide(
+  videoWidth: number,
+  videoHeight: number,
+  nodeWidth?: number,
+  nodeHeight?: number,
+): { nodeWidth: number; nodeHeight: number } {
+  const fallback = computeVideoNodeDimensions(videoWidth, videoHeight);
+  if (videoWidth <= 0 || videoHeight <= 0) return fallback;
+  if (videoWidth <= videoHeight) {
+    const width = Math.max(VIDEO_NODE_MIN_WIDTH,
+      nodeWidth && Number.isFinite(nodeWidth) && nodeWidth > 0 ? nodeWidth : fallback.nodeWidth);
+    return { nodeWidth: width, nodeHeight: Math.round(width * videoHeight / videoWidth) };
+  }
+  const height = Math.max(VIDEO_NODE_MIN_HEIGHT, Math.ceil(VIDEO_NODE_MIN_WIDTH * videoHeight / videoWidth),
+    nodeHeight && Number.isFinite(nodeHeight) && nodeHeight > 0 ? nodeHeight : fallback.nodeHeight);
+  return { nodeWidth: Math.round(height * videoWidth / videoHeight), nodeHeight: height };
+}
+
 /** 每个祖先只累加一次；遇到当前节点、重复祖先或缺失父级时停止，不修复原父链。 */
 export function getParentOffset(
   node: RFNode<BaseNodeData>,

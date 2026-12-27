@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../../src/types';
 import { trackCanvasMediaImport } from '../../../src/services/canvasDerivationGuard';
 import { executeCommand } from '../../../src/services/chat/commandRegistry';
@@ -373,6 +373,82 @@ export function registerCanvasDeletionTests({ fileMocks, nodeExitMocks, node, gr
       }
     },
   );
+
+  describe('视频初次适配不打断相邻节点的撤销重做', () => {
+    const source = 'asset://project/素材.mp4';
+    const metadata = { videoWidth: 320, videoHeight: 180, nodeWidth: 284, nodeHeight: 160 };
+    function deletedAudio(extra: Partial<BaseNodeData> = {}) {
+      const video = {
+        ...node('video', {
+          type: 'ai-video', role: 'source', videoUrl: source,
+          filePath: 'project/素材.mp4', nodeWidth: 280, nodeHeight: 160, ...extra,
+        }),
+        type: 'ai-video',
+      };
+      const audio = { ...node('audio', { type: 'ai-audio', filePath: 'project/声音.wav' }), type: 'ai-audio' };
+      const history = [{ nodes: [video, audio], groups: [], edges: [] }];
+      useAppStore.setState({ currentProjectId: 'project-1', nodes: [video], history, historyIndex: 0 });
+      return useAppStore.getState();
+    }
+
+    it.each(['撤销前', '还原附件期间', '撤销后', '重做后'] as const)('%s收到首帧尺寸，撤销重做删除音频时保留视频尺寸', async (timing) => {
+      const state = deletedAudio();
+      const fit = () => state.updateNodeDataTransient('video', metadata);
+      if (timing === '撤销前') fit();
+      if (timing === '还原附件期间') fileMocks.restoreUndoTrashForHistory.mockImplementationOnce(async () => {
+        fit();
+        return 'restored';
+      });
+      expect(await state.undo()).toBe(true);
+      if (timing === '撤销后') fit();
+      expect(await state.redo()).toBe(true);
+      if (timing === '重做后') fit();
+      expect(useAppStore.getState().nodes).toMatchObject([{ id: 'video', data: metadata }]);
+      expect(await state.undo()).toBe(true);
+      expect(useAppStore.getState().nodes).toMatchObject([{ id: 'video', data: metadata }, { id: 'audio' }]);
+    });
+
+    it('竖屏按现有短边适配，允许从已撤销的删除重做', async () => {
+      const state = deletedAudio({ nodeWidth: 225 });
+      expect(await state.undo()).toBe(true);
+      const portrait = { videoWidth: 180, videoHeight: 320, nodeWidth: 225, nodeHeight: 400 };
+      state.updateNodeDataTransient('video', portrait);
+      expect(await state.redo()).toBe(true);
+      expect(useAppStore.getState().nodes).toMatchObject([{ id: 'video', data: portrait }]);
+    });
+
+    it('撤销相邻节点的位置变化时保留刚适配的视频尺寸', async () => {
+      const state = deletedAudio();
+      expect(await state.undo()).toBe(true);
+      state.updateNodePositionTransient('audio', { x: 16, y: 22 });
+      state.updateNodeDataTransient('video', metadata);
+      expect(await state.undo()).toBe(true);
+      expect(useAppStore.getState().nodes).toMatchObject([
+        { id: 'video', data: metadata }, { id: 'audio', position: { x: 0, y: 0 } },
+      ]);
+      expect(await state.redo()).toBe(true);
+      expect(useAppStore.getState().nodes).toMatchObject([
+        { id: 'video', data: metadata }, { id: 'audio', position: { x: 16, y: 22 } },
+      ]);
+    });
+
+    it.each(['手动缩放', '更换视频', '更换文件', '更换产物', '已知尺寸', '改名', '移动节点'] as const)('真实变化仍使旧重做失效：%s', async (change) => {
+      const state = deletedAudio(change === '已知尺寸' ? { videoWidth: 320, videoHeight: 180 } : {});
+      expect(await state.undo()).toBe(true);
+      state.updateNodeDataTransient('video', {
+        ...metadata,
+        ...(change === '手动缩放' && { nodeWidth: 320, nodeHeight: 180 }),
+        ...(change === '更换视频' && { videoUrl: 'asset://project/另一段.mp4' }),
+        ...(change === '更换文件' && { filePath: 'project/另一段.mp4' }),
+        ...(change === '更换产物' && { artifactId: 'replacement' }),
+        ...(change === '改名' && { displayLabel: '新的标题' }),
+      });
+      if (change === '移动节点') state.updateNodePositionTransient('video', { x: 50, y: 30 });
+      expect(await state.redo()).toBe(false);
+      expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['video', 'audio']);
+      expect(fileMocks.deleteNodeFiles).not.toHaveBeenCalled();
+    });
+  });
 
   it.each(['undo', 'redo'] as const)('keeps queued %s out of a switched and reopened canvas', async (action) => {
     const child = node('incoming', { status: 'loading' });

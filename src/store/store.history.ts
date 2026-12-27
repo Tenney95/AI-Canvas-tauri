@@ -9,6 +9,7 @@ import type { AppState } from './useAppStore';
 import type { BaseNodeData, NodeGroup } from '../types';
 import * as fileService from '../services/fileService';
 import { waitForPendingNodeExits } from '../utils/nodeAnimations';
+import { fitVideoNodeToShortSide } from '../utils/nodeBounds';
 import { hasPendingCanvasMediaImport, pendingNodeMediaImports } from '../services/canvasDerivationGuard';
 import { getHistoryGroupSize } from '../utils/historyOperationLabels';
 import { getGroupLayoutComparisonPosition, getGroupLayoutOffsetX, getGroupLayoutOffsetY,
@@ -255,8 +256,36 @@ function getStructuralSnapshot(entry: HistoryEntry, includeLayout = true): unkno
   return projection;
 }
 
-function isSameStructure(left: HistoryEntry, right: HistoryEntry): boolean {
-  return isDeepEqual(getStructuralSnapshot(left), getStructuralSnapshot(right));
+function isInitialVideoFit(before: BaseNodeData, after: BaseNodeData): boolean {
+  if ((before.type !== 'ai-video' && before.type !== 'source-video') || before.type !== after.type
+    || !before.videoUrl || before.videoUrl !== after.videoUrl || before.filePath !== after.filePath
+    || before.artifactId !== after.artifactId || before.videoWidth || before.videoHeight) return false;
+  const { videoWidth, videoHeight } = after;
+  if (!videoWidth || !videoHeight || videoWidth <= 0 || videoHeight <= 0
+    || !Number.isFinite(videoWidth) || !Number.isFinite(videoHeight)) return false;
+  const fitted = fitVideoNodeToShortSide(videoWidth, videoHeight, before.nodeWidth, before.nodeHeight);
+  return fitted.nodeWidth === after.nodeWidth && fitted.nodeHeight === after.nodeHeight;
+}
+
+/** 第一个参数是检查点或等待前的状态。只容许同一视频初次加载时按原短边自动适配。 */
+function isSameStructure(before: HistoryEntry, current: HistoryEntry): boolean {
+  const target = getStructuralSnapshot(current);
+  if (isDeepEqual(getStructuralSnapshot(before), target)) return true;
+  if (before.nodes === current.nodes || before.nodes.length !== current.nodes.length) return false;
+
+  let fitted: HistoryEntry['nodes'] | undefined;
+  for (let i = 0; i < before.nodes.length; i++) {
+    const node = before.nodes[i];
+    const next = current.nodes[i];
+    if (node === next) continue;
+    if (node.id !== next.id || node.type !== next.type) return false;
+    const { nodeWidth, nodeHeight } = next.data;
+    if (node.data.nodeWidth === nodeWidth && node.data.nodeHeight === nodeHeight) continue;
+    if (!isInitialVideoFit(node.data, next.data)) return false;
+    fitted ??= before.nodes.slice();
+    fitted[i] = { ...node, data: { ...node.data, nodeWidth, nodeHeight } };
+  }
+  return !!fitted && isDeepEqual(getStructuralSnapshot({ ...before, nodes: fitted }), target);
 }
 
 function isSameStructureIgnoringLayout(left: HistoryEntry, right: HistoryEntry): boolean {
@@ -349,7 +378,9 @@ function restoreStructuralNode(
     }
   }
   if (restoreLayout) {
+    const keepVideoSize = isInitialVideoFit(target.data, current.data);
     for (const key of target.data.type === 'ai-image' ? IMAGE_LAYOUT_NODE_DATA_KEYS : LAYOUT_NODE_DATA_KEYS) {
+      if (keepVideoSize && (key === 'nodeWidth' || key === 'nodeHeight')) continue;
       // 旧快照未保存生成比例，不能把当前已确认的参数清空。
       if (key === 'aspectRatio' && !Object.hasOwn(target.data, key)) continue;
       if (Object.prototype.hasOwnProperty.call(target.data, key)) {
@@ -683,7 +714,7 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
     const latest = get();
     const latestSnapshot = createSnapshot(latest.nodes, latest.edges, latest.groups);
     if (!isCurrent() || options?.isCurrent?.() === false || latest.history !== history
-      || latest.historyIndex !== historyIndex || !isSameStructure(latestSnapshot, current)) return false;
+      || latest.historyIndex !== historyIndex || !isSameStructure(current, latestSnapshot)) return false;
 
     const restored = restoreStructuralSnapshot(entry, latestSnapshot);
     set({
@@ -739,7 +770,7 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
     const latest = get();
     const latestSnapshot = createSnapshot(latest.nodes, latest.edges, latest.groups);
     if (!isCurrent() || latest.history !== history
-      || latest.historyIndex !== historyIndex || !isSameStructure(latestSnapshot, current)) return false;
+      || latest.historyIndex !== historyIndex || !isSameStructure(current, latestSnapshot)) return false;
 
     // 先同步提交重做。文件移动后再因布局或历史变化放弃提交，会让仍在画布上的节点丢失原件。
     const restored = restoreStructuralSnapshot(entry, latestSnapshot);
