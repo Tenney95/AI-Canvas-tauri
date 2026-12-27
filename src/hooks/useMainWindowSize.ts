@@ -9,6 +9,7 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { isSettingsClosing, registerSettingsProducer } from '../services/configPersistenceQueue';
+import { isTauriEnv } from '../services/fs/core';
 import {
   applyMainWindowWorkArea,
   MAIN_WINDOW_MIN_WIDTH,
@@ -85,7 +86,7 @@ export function useMainWindowSize(lockedRatio: number | null): void {
   const restored = useRef(false);
 
   useEffect(() => {
-    if (!configHydrated) return;
+    if (!configHydrated || !isTauriEnv()) return;
     let disposed = false;
     const unlisteners: (() => void)[] = [];
     let workAreaTimer: ReturnType<typeof setInterval> | undefined;

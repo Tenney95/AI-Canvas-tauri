@@ -7,9 +7,55 @@ import {
   normalizeMainWindowSize,
   parseAspectRatio,
   createWindowSizeSaveScheduler,
+  useMainWindowSize,
 } from '../../src/hooks/useMainWindowSize';
 
-afterEach(() => vi.useRealTimers());
+const nativeWindow = vi.hoisted(() => ({
+  getCurrentWindow: vi.fn(),
+  unlisten: vi.fn(),
+  cleanup: undefined as (() => void) | void,
+}));
+vi.mock('react', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react')>(),
+  useRef: (current: unknown) => ({ current }),
+  useEffect: (run: () => void | (() => void)) => { nativeWindow.cleanup = run(); },
+}));
+vi.mock('../../src/store/useAppStore', () => ({
+  useAppStore: Object.assign(() => true, { getState: () => ({ config: {} }) }),
+}));
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: nativeWindow.getCurrentWindow, currentMonitor: vi.fn(), LogicalSize: vi.fn(),
+}));
+
+afterEach(() => {
+  nativeWindow.cleanup?.();
+  nativeWindow.cleanup = undefined;
+  vi.useRealTimers();
+});
+
+describe('main window runtime', () => {
+  it('does not access the desktop window in a browser', async () => {
+    vi.stubGlobal('window', {});
+    useMainWindowSize(null);
+    await vi.dynamicImportSettled();
+    expect(nativeWindow.cleanup).toBeUndefined();
+    expect(nativeWindow.getCurrentWindow).not.toHaveBeenCalled();
+  });
+
+  it('subscribes to resize on desktop and releases the listener on unmount', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke: vi.fn() } });
+    vi.stubGlobal('navigator', { userAgent: 'Windows' });
+    const onResized = vi.fn().mockResolvedValue(nativeWindow.unlisten);
+    nativeWindow.getCurrentWindow.mockReturnValue({
+      isMaximized: async () => false, isFullscreen: async () => false, onResized,
+    });
+    useMainWindowSize(null);
+    await vi.waitFor(() => expect(onResized).toHaveBeenCalledOnce());
+    nativeWindow.cleanup?.();
+    nativeWindow.cleanup = undefined;
+    expect(nativeWindow.unlisten).toHaveBeenCalledOnce();
+  });
+});
 
 describe('window size save flushing', () => {
   it('flushes a pending resize before its debounce delay', async () => {
