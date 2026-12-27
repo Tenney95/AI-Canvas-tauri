@@ -333,7 +333,7 @@ export function CanvasEntryGuide({ onClose, onOpenTips }: {
             onOpenTips();
           }}>{t('更多操作技巧')}</button>
           {index > 0 && <button type="button" className="ui-btn ui-btn--sm" onClick={() => changeStep(index - 1)}>{t('上一步')}</button>}
-          <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => finish()}>{last ? t('稍后设置') : t('跳过')}</button>
+          <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => finish()}>{last ? t('稍后设置') : t('跳过引导')}</button>
           <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" onClick={() => last ? finish(true) : changeStep(index + 1)}>
             {last ? t('开始设置') : index === 2 ? t('查看保存位置') : t('下一步')}
           </button>

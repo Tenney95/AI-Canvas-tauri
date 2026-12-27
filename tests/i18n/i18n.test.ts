@@ -25,6 +25,17 @@ describe('i18n runtime', () => {
     expect(t('发现新版本 v{version}', { version: '1.2.3' })).toBe('New version v1.2.3 available');
   });
 
+  it('distinguishes the skip action in the entry guide from a skipped agent step', () => {
+    setLocale('en-US');
+    expect(t('跳过引导')).toBe('Skip guide');
+    expect(t('跳过')).toBe('Skipped');
+    setLocale('ja-JP');
+    expect(t('跳过引导')).toBe('ガイドをスキップ');
+    setLocale('ko-KR');
+    expect(t('跳过引导')).toBe('안내 건너뛰기');
+    expect(t('跳过')).toBe('건너뜀');
+  });
+
   it('translates into Japanese and Korean', () => {
     setLocale('ja-JP');
     expect(t('设置')).toBe('設定');

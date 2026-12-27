@@ -201,6 +201,7 @@ const help: Record<string, string> = {
   "之后可从侧边栏头像菜单的「帮助」查看完整说明，也可以重新查看画布入口引导。": "Later, open Help from the sidebar avatar menu for the full guide or replay the canvas entry guide.",
   "画布入口引导": "Canvas entry guide",
   "关闭入口引导": "Close entry guide",
+  "跳过引导": "Skip guide",
   "更多操作技巧": "More tips",
   "上一步": "Previous",
   "稍后设置": "Set up later",
