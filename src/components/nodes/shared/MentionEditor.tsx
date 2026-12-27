@@ -74,7 +74,7 @@ import {
   restoreCursor, saveCursor, useMentionInputActions, useMentionInputHistory, useMentionInputState,
   type MentionChipTarget, type RefmodEditSession,
 } from './useMentionEditorInput';
-import { readMentionTextSelection, selectMentionText } from './mentionEditorTextSelection';
+import { prepareMentionDocumentEdit, readMentionTextSelection, selectMentionText } from './mentionEditorTextSelection';
 import { useComfyDomImageSources } from '../../../hooks/useComfyDomImageSources';
 import { useMentionAssetPicker } from './useMentionAssetPicker';
 import { resolvePromptEnterAction } from '../../../utils/promptSubmitShortcut';
@@ -1207,10 +1207,12 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
 
   const insertDocumentNodes = (root: HTMLDivElement, nodes: Node[]) => {
     const selection = root.ownerDocument.getSelection();
-    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const current = selection?.rangeCount ? selection.getRangeAt(0) : null;
     const lastNode = nodes.at(-1);
-    if (!selection || !range || !lastNode || !root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+    if (!selection || !current || !lastNode || !root.contains(current.startContainer) || !root.contains(current.endContainer)) return;
     historyRef.current.updateSelection(captureMentionEditorSelection(root));
+    prepareMentionDocumentEdit(root);
+    const range = selection.getRangeAt(0);
     const fragment = root.ownerDocument.createDocumentFragment();
     fragment.append(...nodes);
     range.deleteContents();
@@ -1251,7 +1253,7 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     event.stopPropagation();
     if (event.type === 'cut' && !disabled) {
       historyRef.current.updateSelection(captureMentionEditorSelection(root));
-      selectMentionText(root, selection.start, selection.end);
+      prepareMentionDocumentEdit(root, selection);
       root.ownerDocument.getSelection()?.deleteFromDocument();
       emitDOM();
     }

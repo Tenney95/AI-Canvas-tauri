@@ -1,7 +1,7 @@
 /**
  * mentionEditorTextSelection — 读取并设置引用编辑器的纯文本选区。
  */
-import { forEachMentionChild, isChipEl, serializeDOM, ZWSP } from './mentionEditorDom';
+import { forEachMentionChild, isChipEl, isMentionLineBlock, serializeDOM, ZWSP } from './mentionEditorDom';
 
 interface DomPoint { node: Node; offset: number }
 interface SourceSpan { start: number; end: number; before: DomPoint; after: DomPoint; text?: Text }
@@ -114,4 +114,23 @@ export function selectMentionText(root: HTMLElement, start: number, end: number)
   const selection = root.ownerDocument.getSelection();
   selection?.removeAllRanges();
   selection?.addRange(range);
+}
+
+/** Range.deleteContents 无法删除段落间的隐式换行。仅在实际编辑前展开原生段落，保留原有胶囊和文本节点。 */
+export function prepareMentionDocumentEdit(root: HTMLElement, offsets?: { start: number; end: number }): void {
+  const hasBlocks = Array.from(root.childNodes).some(isMentionLineBlock);
+  if (!hasBlocks && !offsets) return;
+  const selection = offsets ?? readMentionTextSelection(root);
+  if (!selection) return;
+  if (hasBlocks) {
+    const nodes: Node[] = [];
+    const collect = (parent: Node) => forEachMentionChild(root, parent, (child, _index, newlineBefore) => {
+      if (newlineBefore) nodes.push(root.ownerDocument.createTextNode('\n'));
+      if (isMentionLineBlock(child)) collect(child);
+      else nodes.push(child);
+    });
+    collect(root);
+    root.replaceChildren(...nodes);
+  }
+  selectMentionText(root, selection.start, selection.end);
 }
