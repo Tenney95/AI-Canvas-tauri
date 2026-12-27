@@ -1,8 +1,10 @@
 # AI Canvas 官网
 
-线上地址：<https://tenney95.github.io/AI-Canvas-tauri/>
+AI Canvas 是一款本地优先的多模态创作工具。[官网](https://tenney95.github.io/AI-Canvas-tauri/)展示如何在同一个项目里整理剧本和角色参考图、制作分镜、预演镜头并剪辑成片。访客可以[试用画布](https://tenney95.github.io/AI-Canvas-tauri/#shotWrap)、[查阅手册](https://tenney95.github.io/AI-Canvas-tauri/manual.html)或[下载桌面版](https://github.com/Tenney95/AI-Canvas-tauri/releases/latest)。
 
-首页、关于页和手册是静态文件，使用仓库内的资源。浏览器试用另行加载 Web 构建，只有试用功能需要生成 `site/app/`。
+## 站点结构
+
+首页、关于页和手册使用仓库内的静态资源。只有浏览器试用需要构建 `site/app/`。
 
 ```text
 site/
@@ -11,8 +13,11 @@ site/
 ├── manual.html     # 中文操作说明书（独立 HTML，内嵌样式、脚本与截图）
 ├── manual.js       # 手册交互脚本源文件，由同步脚本写入 manual.html
 ├── styles.css      # 首页样式
-├── vendor/         # 站点本地依赖
-├── script.js       # 滚动进场、平台识别、导航交互
+├── vendor/         # 站点本地依赖，含 Three.js
+├── script.js       # 导航、平台识别、版本与下载入口
+├── motion.js       # 滚动动效，按需加载 scene.js 与 tunnel.js
+├── scene.js        # 首页三维场景，含 mascot.js、astronaut.js 与 reel.js
+├── tunnel.js       # 隧道场景和影片同步
 ├── .nojekyll       # 跳过 GitHub Pages 的 Jekyll 处理
 ├── assets/
 │   ├── icon.svg        # 复制自 public/icons.svg
@@ -25,14 +30,16 @@ site/
 │   ├── make-placeholders.mjs # 生成占位素材
 │   ├── *.png                 # 演示画布使用的图片
 │   └── *.svg                 # 早期占位素材
-└── app/            # Web 构建产物，由 workflow 生成，已 gitignore
+└── app/            # 试用版 Web 构建产物，不入库
 ```
+
+[首页](./index.html) 通过 import map 加载本地 Three.js。[动效脚本](./motion.js) 响应系统的减少动态效果偏好，三维场景加载或渲染失败时使用简化动效。
 
 ## 操作说明书
 
-[manual.html](./manual.html) 可直接离线打开，也可在本地服务的 `/manual.html` 访问；通过应用开发服务预览时路径为 `/site/manual.html`。它不依赖 `site/app/` 构建，支持章节搜索、锚点导航、复制示例、图片放大、明暗主题与打印。
+[manual.html](./manual.html) 可直接离线打开，支持章节搜索、锚点导航、复制示例、图片放大、明暗主题与打印。用下方静态服务预览时访问 `/manual.html`，用应用开发服务时访问 `/site/manual.html`。
 
-[从任务找入口](./manual.html#reading)，例如[全剧资产提取](./manual.html#script-asset-extraction)、[批量生成恢复](./manual.html#image-batch)、[电影动画](./manual.html#cinema-workflow)和[项目包升级](./manual.html#project-upgrade)。手册以 [v0.12.2](./manual.html#updates-0-12-2) 为基础，核对日期为 2026-12-26。[后续源码变化](./manual.html#source-additions)与正式版分开说明。安装包以 [GitHub Releases](https://github.com/Tenney95/AI-Canvas-tauri/releases) 为准。
+从[任务导航](./manual.html#reading)进入[全剧资产提取](./manual.html#script-asset-extraction)、[批量生成恢复](./manual.html#image-batch)、[电影动画](./manual.html#cinema-workflow)和[项目包升级](./manual.html#project-upgrade)。手册的适用版本与核对日期见[版本范围](./manual.html#about)，[正式版之后的源码变更](./manual.html#source-additions)单独列出。
 
 - 修改正文时保留已有章节 ID，新增小节显式指定 ID。调整标题后也要检查原先自动生成的 `章节-part-序号` 链接，避免旧书签定位到别处。
 - 保留 11 张内嵌截图。纯文案调整应逐张比对 Data URL。示例只用占位凭据。单独分发 HTML 时，页面内搜索、图片和示例可离线使用，返回官网和访问外部资料另需对应页面或网络。
@@ -40,13 +47,13 @@ site/
 
 ## 浏览器试用是怎么工作的
 
-点击「在浏览器里试用」后，[demo.js](./demo/demo.js) 读取 [canvas.json](./demo/canvas.json)，准备好演示项目后再创建应用 iframe。
+首页顶部的「在线试用」跳到截图区。点击截图上的「在浏览器里试用」加载应用，可编辑节点、连线和画布笔记。访问本机文件、保存凭据和使用 3D 导演台需要桌面版。生成内容需在桌面版配置模型或工作流。「返回截图」会卸载演示窗口，已保存的编辑留在当前浏览器。
 
-1. 脚本打开浏览器本地的 `ai-canvas-native-projects-v2` 数据库，当前结构版本为 4。演示使用固定的项目与画布 ID，只补建缺少的记录。
+1. [demo.js](./demo/demo.js) 读取 [canvas.json](./demo/canvas.json)，打开浏览器本地的 IndexedDB 数据库 `ai-canvas-native-projects-v2`（结构版本 4）。演示使用固定的项目与画布 ID，只补建缺少的记录。
 2. 已存在演示画布时保留用户编辑。脚本只为仍引用原始 SVG 占位图的对应节点更新图片地址。
 3. 写入成功后，iframe 使用 `?demoProject=aicanvas-web-demo` 打开演示项目。读取演示数据或写库失败时，改为加载默认应用入口。
 
-浏览器数据与本机桌面项目互相独立。变更应用的 Web 项目库结构时，要同时核对演示建库、写入与旧数据兼容。
+浏览器数据与本机桌面项目互相独立。变更 [Web 项目库结构](../src/services/indexedDb/nativeProject/projectRepository.ts)时，同步核对演示建库、写入与旧数据兼容。
 
 ### 更换演示图片
 
@@ -54,29 +61,33 @@ site/
 
 ## 本地预览
 
-演示需要先构建一次应用（产物不入库）：
+以下命令都从仓库根目录执行。只预览首页、关于页和手册可跳过构建。要试用画布，先安装项目依赖，再构建 Web 应用。构建会清空并重建 `site/app/`。
 
 ```bash
 npx vite build --base=./ --outDir site/app --emptyOutDir
 ```
 
-再起任意静态服务器：
+启动静态服务器后访问 <http://localhost:4321>。
 
 ```bash
 python3 -m http.server 4321 --directory site
 ```
 
-然后访问 <http://localhost:4321>。只预览首页与手册时，可直接启动静态服务器。要体验演示画布，请先确认 `site/app/` 已生成。
-
 ## 部署
-
-`.github/workflows/pages.yml` 会在 `site/**` 或 `src/**` 变更推送到 `master` 时构建 Web 应用并部署到 GitHub Pages，也可以在 Actions 页面手动触发。
 
 首次部署前需要在仓库 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。
 
+[Pages 工作流](../.github/workflows/pages.yml)在推送到 `master` 的改动涉及 `site/**`、`src/**`、根目录的 `index.html`、`package-lock.json`、`vite.config.ts` 或工作流自身时触发，也可从 Actions 手动启动。工作流使用 Node.js 22 和 `npm ci` 安装依赖，构建 `site/app/` 后部署整个 `site/` 目录。
+
+## 下载与版本
+
+[导航脚本](./script.js)按平台设置下载入口。Windows x64 和 macOS Apple Silicon 指向[最新正式版](https://github.com/Tenney95/AI-Canvas-tauri/releases/latest)。旧款 Windows 处理器可选 Legacy。Intel Mac 和 Linux 用户可查阅[历史发布](https://github.com/Tenney95/AI-Canvas-tauri/releases)，移动端跳到页面下载区。
+
+首屏和下载区的 `[data-version]` 由 GitHub Releases API 返回的稳定版标签填充。离线或遇到限流时保留 HTML 中的入口，无需手填版本号。
+
 ## 维护约定
 
-- 页面文案以 `README.md` 与 `.release-notes.md` 的既有描述为准，不要写入未实现的能力。
-- 首页 hero、下载区、四种语言 README 和说明书分别核对版本；说明书同时维护核对日期和后续功能范围。`sync-version` 不会自动同步这些全部位置。
+- 官网与四种语言的项目 README 重点介绍从剧本到成片的常用流程。单版变化写入[发布说明](../.release-notes.md)，功能边界对照[模块文档](../doc/文档导航.md)和源码核实。
+- 发版时对照 [package.json](../package.json) 核对四种语言的版本徽章。[同步脚本](../scripts/sync-version.js)在 README 中只更新[中文](../README.md)徽章，[英文](../README.en.md)、[日文](../README.ja.md)和[韩文](../README.ko.md)需另行同步。
 - 应用截图更新后，重新从 `public/screenshot.png` 复制到 `site/assets/`。
-- 保持零外部依赖：不要引入 CDN 字体、脚本或分析代码。
+- 字体、脚本和媒体使用站内资源，不引入 CDN 或分析代码。
