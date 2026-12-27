@@ -292,6 +292,35 @@ describe('新画布异步任务提交边界', () => {
     }
   });
 
+  it('重开原生画布时结束已中断的普通文本等待，保留原文和仍有运行资格的节点', async () => {
+    const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
+      projectEpoch: 1, canvasId: 'project-1', canvasEpoch: 1, canvasRevision: 0, episodeId: null, runtimeEpoch: 'text-run' };
+    const text = (id: string, patch: Partial<BaseNodeData> = {}) => ({
+      id, type: 'ai-text', position: { x: 0, y: 0 }, data: { type: 'ai-text' as const,
+        label: '正文', status: 'loading' as const, output: '上一稿', provider: 'general', ...patch },
+    });
+    useAppStore.setState({ projectExecutionContext: context, nodes: [
+      text('interrupted'), text('source', { type: 'source-text', role: 'source' }),
+      text('markdown', { type: 'ai-markdown', role: 'source' }), text('importing', { role: 'source', provider: undefined }),
+      text('active'), text('workflow', { workflowId: 'wf' }),
+      text('cloud', { provider: 'runninghub' }), text('resolved', { status: 'success' }),
+    ] });
+    const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
+    const auto = await import('../../src/services/ai/nativeMedia/nativeMediaAutoDelivery');
+    vi.spyOn(repository, 'listNativeMediaTasks').mockResolvedValue([]);
+    vi.spyOn(auto, 'resumeNativeMediaLocalResults').mockResolvedValue(undefined);
+    const release = registerMediaNodeOperation('active', true, false);
+    try {
+      await resumePendingTasks('project-1');
+      const nodes = useAppStore.getState().nodes;
+      for (const node of nodes.slice(0, 3)) {
+        expect(node.data).toMatchObject({ status: 'error', output: '上一稿', error: expect.stringContaining('避免重复生成') });
+      }
+      expect(nodes.slice(3).map((node) => node.data.status)).toEqual(['loading', 'loading', 'loading', 'loading', 'success']);
+      expect(getPendingTasksForProject('project-1')).toEqual([]);
+    } finally { release(); }
+  });
+
   it('打开原画布时为非工作流的原任务恢复查询入口，并禁止续查发起未开始的阶段', async () => {
     const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
       projectEpoch: 1, canvasId: 'project-1', canvasEpoch: 1, canvasRevision: 0, episodeId: null, runtimeEpoch: 'original-run' };

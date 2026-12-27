@@ -894,6 +894,18 @@ async function restoreNativeMediaNodeRecoveries(context: CanvasContext, nodeId?:
       || !useAppStore.getState().nodes.some((node) => node.id === record.nodeId && node.data.role !== 'source')) continue;
     await refreshNativeMediaNodeRecovery(context, record.nodeId, record.operationId, canRestore).catch(() => undefined);
   }
+  // 普通文本请求没有可续查的媒体回执。重开画布时终止遗留等待，保留原稿，不重投。
+  if (nodeId || !canvasCurrent()) return;
+  const state = useAppStore.getState();
+  for (const { id, data } of state.nodes) {
+    if (data.status !== 'loading' || getGenerationNodeType(data.type) !== 'ai-text'
+      || (data.role === 'source' && !data.model && !data.provider)
+      || data.workflowId || data.provider === 'runninghub' || data.provider === 'comfyui'
+      || data.mediaTaskState || data.mediaTaskStage || records.some((item) => item.nodeId === id)
+      || isNativeMediaDeliveryBusy(context.canvasId, id) || getNativeMediaNodeRecovery(id)) continue;
+    if (!canvasCurrent()) return;
+    state.updateNodeDataTransient(id, { status: 'error', error: t('提交状态未知，请到对应平台核对，避免重复生成。') });
+  }
 }
 
 function nativeMediaNodeActionTarget(nodeId: string, operationId: string, access: 'exclusive' | 'read' = 'exclusive') {
