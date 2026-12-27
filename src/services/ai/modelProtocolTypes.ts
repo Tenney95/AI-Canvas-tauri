@@ -19,6 +19,8 @@ export interface SubmitModelProtocolOptions {
   baseUrl: string;
   protocol: ModelExecutionProtocol;
   variables: ModelProtocolVariables;
+  /** 仅文本连接启用，保留协议模板和原始消息。 */
+  mergeSystemMessages?: boolean;
   /** 本次万象视频已准备的文件，只在提交期间持有。 */
   relayonUpload?: PreparedRelayonVideoUpload;
   /** 仅由厂商运行时提供的单次提交身份，不是可编辑协议变量。 */

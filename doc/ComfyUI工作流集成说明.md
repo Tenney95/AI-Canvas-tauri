@@ -3,7 +3,7 @@
 官方安装包、扩展目录和 Git 获取的超时加速见 [共用专项](./plans/2026-10-18-github-download-fallback.md)。Git 只重试 fetch，仓库 origin 保留官方地址；新扩展初始化停用目录后获取默认 HEAD，checkout 只执行一次，不自动安装依赖或运行 install.py。
 
 > 本文档描述 AI Canvas 如何导入、管理和执行 ComfyUI 工作流，包括 IO 节点识别、内容与参数注入规则、结果取回和编辑回写链路。
-> 最后更新：2026-11-02。范围、验证与回滚见[可靠性修复](./plans/2026-09-08-comfyui-reliability.md)、[助手多服务器支持](./plans/2026-09-08-comfyui-assistant-servers.md)、[打开与编辑体验](./plans/2026-09-08-comfyui-editor-experience.md)和[独立管理窗口](./plans/2026-10-11-comfyui-management.md)。
+> 使用步骤见[说明书第 13 章](../site/manual.html#comfy)。范围、验证与回滚见[可靠性修复](./plans/2026-09-08-comfyui-reliability.md)、[助手多服务器支持](./plans/2026-09-08-comfyui-assistant-servers.md)、[打开与编辑体验](./plans/2026-09-08-comfyui-editor-experience.md)和[独立管理窗口](./plans/2026-10-11-comfyui-management.md)。
 
 ## 1. 概览
 
@@ -12,17 +12,18 @@ ComfyUI 在 AI Canvas 里是一种 **provider**：工作流导入后会出现在
 1. 把画布上的提示词、图片、视频、音频**注入**到工作流对应的节点；
 2. 把节点面板上选的分辨率、比例、帧率、时长**注入**到工作流的参数节点；
 3. 提交到 ComfyUI 的 `/prompt`，用 WebSocket 展示节点进度，用 `/history` 轮询确认结果；
-4. 把产物地址取回来，下载保存进项目目录。
+4. 将文本写回节点和历史，或将媒体文件保存到项目目录后回填节点。
 
-执行路径按分类分三条：
+生成节点按工作流分类选择执行函数。
 
 | 分类 | 入口 | 执行函数 |
 |------|------|---------|
+| `ai-text` | [generateText.ts](../src/services/ai/generateText.ts) | `executeComfyUITextGenerate` |
 | `ai-image` | [generateImage.ts](../src/services/ai/generateImage.ts) | `executeComfyUIGenerate` |
 | `ai-video` | [generateVideo.ts](../src/services/ai/generateVideo.ts) | `executeComfyUIVideoGenerate` |
 | `ai-audio` | [generateAudio.ts](../src/services/ai/generateAudio.ts) | `executeComfyUIAudioGenerate` |
 
-`ai-text` 分类只能导入和归类，**没有执行路径** —— 文本生成不会走 ComfyUI。
+本地 `ai-text` 工作流可在「生成文本」节点及其提示词窗口选用，不需要普通厂商的 API Key。它不作为助手的对话模型。导入、输入分配与排错见[说明书中的文本工作流](../site/manual.html#comfy-text)。
 
 ## 2. 配置与连接
 
@@ -241,6 +242,7 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 - 图片、视频、音频：直接在提示词里 @ 素材即可。同类按引用先后依次填写上传型 IO；有默认节点时优先填默认节点，其余按 IO 列表顺序；无默认设置也会自动匹配。
 - 显式赋值的媒体槽优先保留。同一素材也出现在普通引用时不重复分配；其余普通引用继续填未显式赋值的槽。
 - 无上传型输入或引用数量超过剩余槽数时，在上传和提交前报错，不静默丢弃素材。仅接受主机路径或已连线的输入不占用引用次序。
+- 本地文本工作流在 [generateText.ts](../src/services/ai/generateText.ts) 解析正文里的工作流输入、素材引用与连线。切换画布、输入或工作流后，旧的准备结果不能继续提交。
 - 三种输出工作流（图片、视频、音频）均传递三类参考。ComfyUI 直接 @ 的引用优先于连线及参考面板；图片工作流的项目风格母图追加在直接引用后，并写明实际编号。RunningHub 和 workflow-api 沿用各自协议。
 
 在 ComfyUI 里改完结构存回来时，指向已不存在节点的默认设置会被 `pruneDefaultNodes` 丢掉。MCP 可通过 `workflow_create` / `workflow_update` 的 `defaultNodes` 设置默认输入，详见 [MCP控制模块](./MCP控制模块.md)。
@@ -355,9 +357,11 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 
 ## 9. 结果取回
 
-音频实时生成与断点续查只接受音频或既有兼容的视频容器，不再将封面、波形等图片当作音频交付；只有图片结果时保留原任务并提示缺少可识别输出，不重投生成，也不新增音轨提取。
+**文本结果**由 [comfyWorkflowService.ts](../src/services/comfyWorkflow/comfyWorkflowService.ts) 在提交前检查。工作流需要且只能有一个官方 `SaveText` 输出节点。查询原任务时，[comfyOutputs.ts](../src/services/comfyWorkflow/comfyOutputs.ts) 按本次提交记录的节点 ID 读取 `outputs[节点 ID].text`，用换行符连接数组中的字符串。缺少节点身份、仅有 `files`、结果为空白或超过 2 MiB 的 UTF-8 限制时，保留原任务，不从其他展示节点猜测正文。文本回填和历史保存均成功后才清理回执。
 
-`/history/{promptId}` 的 `outputs` 结构各节点并不统一，[comfyOutputs.ts](../src/services/comfyWorkflow/comfyOutputs.ts) 两层兜底：
+**媒体结果**按工作流分类取件。音频实时生成与断点续查只接受音频或既有兼容的视频容器，不再将封面、波形等图片当作音频交付；只有图片结果时保留原任务并提示缺少可识别输出，不重投生成，也不新增音轨提取。
+
+媒体节点在 `/history/{promptId}` 中的 `outputs` 结构不统一。[comfyOutputs.ts](../src/services/comfyWorkflow/comfyOutputs.ts) 按以下顺序识别文件。
 
 1. **按已知键名**：图片 `images`/`image`，视频 `videos`/`video`/`gifs`，音频 `audio`/`audios`；
 2. **按扩展名**：键名认不出时扫描其余键，按 `.mp4`/`.png`/`.mp3` 这类扩展名认领。
@@ -490,7 +494,7 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 
 2026-11-05 的七项可靠性修复源码及回归源码已补充，本次未运行测试，待用户在重新构建的 Tauri 桌面端验收。完整范围、异常场景、已知边界与回滚见[本轮专项](./plans/2026-09-08-comfyui-reliability.md#2026-11-05-提交取消编辑保存与版本兼容)。
 
-- **文本输出边界** —— 本地 `ai-text` 工作流复用 ComfyUI 提交、参数、上传和恢复链路，不使用普通厂商 Key。当前要求恰好一个官方 `SaveText`，按本次提交保存的节点 ID 读取其完整 `text[]`，不把输入展示节点或任意 `outputs.text` 当作生成结果。仅返回 `files` 的文本插件暂不支持取件；超过应用 2 MiB UTF-8 预算、输出不兼容或查询失败时保留原任务。
+- **文本输出边界**见[结果取回](#9-结果取回)。输入预览和只返回 `files` 的文本插件都不能代替官方 `SaveText`。查询失败时先恢复原服务器，再续查原任务。
 - **尚无用户自定义参数映射面板** —— 尺寸按字段规则及节点声明注入，组合工作流仍需检查实际生效的字段。
 - **有秒数节点时帧率不生效**，见 [§8.4](#84-视频参数)。
 - **字段名不在表里的工作流不会被注入** —— 比如用 `video_length`、`seconds` 之类自定义命名的节点。
@@ -530,7 +534,7 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 | Breeze TTS 2 声音克隆 | 台词 12；参考音频 8 | Whisper 转写原文与参考音频共同进入克隆节点，PreviewAudio 返回声音 |
 | Breeze TTS 2 声音设计 | 台词 4 | 可通过工作流输入节点 5 单独填写音色描述；PreviewAudio / SaveAudioAdvanced 返回声音 |
 
-添加参考图或音频时使用对应工作流输入；声音设计若显式填写节点 5，也需显式给节点 4 赋台词，遵循现有“已指定同类输入则不走默认值”的规则。图中原有示例文件名保留，实际生成前应提供自己的媒体。模型和自定义节点仍由所选 ComfyUI 服务提供，内置资源不会安装或启动它们。
+操作见[H3 视频模板](../site/manual.html#comfy-h3-pdd)和[Breeze TTS 2](../site/manual.html#comfy-breeze)。声音设计若显式填写节点 5，也需显式给节点 4 赋台词。普通图片、视频、音频引用则可继续分配到剩余上传槽，见[默认节点](#6-默认节点-defaultnodes)。图中原有示例文件名保留，实际生成前应提供自己的媒体。模型和自定义节点仍由所选 ComfyUI 服务提供，内置模板不会安装这些依赖。
 
 H3 采用 Ref2VA INT8 主模型与 Ref2VA PDD 8-step 配对、Euler、Sigma Shift 12/3、24fps。依赖 MiniMax H3/PDD、ResolutionSelector 和 ComfyMathExpression 等图内节点；分辨率和时长沿用画布视频参数注入。带参考音频的源图曾把分辨率输出接到 length，内置副本已改为宽高连接 ResolutionSelector、秒数经与另一份图相同的 17n+5 公式转换帧数。两项均只提供一个图片输入，不等同于多图短剧工作流。
 

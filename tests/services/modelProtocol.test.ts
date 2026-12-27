@@ -50,6 +50,30 @@ it('结构化批项拒绝使用数值下标errorPath保留上游原文与失败�
 });
 
 describe('declarative model execution protocol', () => {
+  it('合并系统提示词保留图文块，只处理消息变量和模板的标准消息列表', () => {
+    const image = { type: 'image_url', image_url: { url: 'https://example.test/a.png' } };
+    const user = { role: 'user', content: '正文' };
+    const messages = [user, { role: 'system', content: '规则' }, { role: 'system', content: [image] }];
+    const variables = { messages };
+    const protocol: ModelExecutionProtocol = {
+      version: 2, mode: 'sync',
+      submit: { method: 'POST', path: '/chat', body: {
+        conversation: '{{messages}}', input: messages, metadata: { messages },
+      } },
+      response: { type: 'json', result: { textPath: 'answer' } },
+    };
+    const original = structuredClone({ protocol, variables });
+    const merged = [{ role: 'system', content: [
+      { type: 'text', text: '规则' }, { type: 'text', text: '\n\n' }, image,
+    ] }, user];
+    const options = { baseUrl: 'https://example.test', protocol, variables, mergeSystemMessages: true };
+    const preview = previewModelProtocolRequest(options);
+    expect(preview.body).toEqual({ conversation: merged, input: merged, metadata: { messages } });
+    const request = buildModelProtocolRequest({ ...options, apiKey: 'fixture' });
+    expect(JSON.parse(String(request.init.body))).toEqual(preview.body);
+    expect({ protocol, variables }).toEqual(original);
+  });
+
   it('checks video ratio mappings across reachable operations and input modes', () => {
     const protocol: ModelExecutionProtocol = { version: 2, mode: 'sync',
       submit: { method: 'POST', path: '/videos', body: { prompt: '{{prompt}}', aspect_ratio: '16:9' } },

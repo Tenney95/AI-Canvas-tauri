@@ -14,6 +14,18 @@ const MAX_FILES: usize = 2048;
 const MAGIC: &[u8; 8] = b"ACWEB01\n";
 const BAD_PACKAGE: &str = "无效的离线网页资源包";
 
+// Sandboxed documents cannot inherit the canvas stylesheet. Bundle only
+// static application code and CSS, with no IPC or access to the page source.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn scrollbar_plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    let css = include_str!("../../src/styles/ui-kit-scrollbar.css");
+    let install = include_str!("web_preview_scrollbars.js");
+    let style = serde_json::to_string(css).expect("serialize built-in scrollbar CSS");
+    tauri::plugin::Builder::new("web-preview-scrollbars")
+        .js_init_script_on_all_frames(format!("({install})({style});"))
+        .build()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Item {

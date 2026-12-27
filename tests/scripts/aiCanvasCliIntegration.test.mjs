@@ -25,11 +25,16 @@ let env;
 let requests;
 let reply;
 
-function mockBridge(socket) {
+function mockBridge(socket, expectTimeoutReset = false) {
   clients.add(socket);
   socket.on('close', () => clients.delete(socket));
   socket.on('error', () => socket.destroy());
   const incoming = createInterface({ input: socket });
+  // On Windows readline forwards the socket error even when the socket itself handles it.
+  if (expectTimeoutReset) incoming.on('error', (error) => {
+    if (error.code !== 'ECONNRESET') throw error;
+    incoming.close();
+  });
   incoming.on('line', async (line) => {
     const { version, id, method, params, token: auth } = JSON.parse(line);
     const frame = { version: 1, id };
@@ -202,6 +207,8 @@ describe('CLI and stdio bundles over local TCP', () => {
   });
 
   it('reports a sent request as unknown and only cancels it when the host misses the deadline', async () => {
+    server.off('connection', mockBridge);
+    server.on('connection', (socket) => mockBridge(socket, true));
     let release;
     const delayed = new Promise((resolve) => { release = resolve; });
     reply = ({ method }) => method === 'requests/cancel' ? { cancelled: true } : delayed;

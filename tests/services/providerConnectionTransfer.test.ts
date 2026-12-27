@@ -32,6 +32,23 @@ it('round trips Responses connection and native model settings without credentia
   }] });
 });
 
+it('keeps the connection system-message merge setting only for an explicit boolean opt-in', () => {
+  const connection = { name: 'Ollama', catalogId: 'custom-openai', apiKey: 'private-fixture',
+    baseUrl: 'http://localhost:11434/v1' };
+  const enabled = serializeConnection({ ...connection, mergeSystemMessages: true });
+  expect(enabled).not.toContain(connection.apiKey);
+  expect(parseConnectionShare(enabled)?.config).toMatchObject({ mergeSystemMessages: true, apiKey: '' });
+
+  const legacy = serializeConnection(connection);
+  expect(serializeConnection({ ...connection, mergeSystemMessages: false })).toBe(legacy);
+  expect(parseConnectionShare(legacy)!.config.mergeSystemMessages).toBeUndefined();
+  const imported = JSON.parse(legacy);
+  for (const value of [false, 'true', 1, null]) {
+    imported.connection.mergeSystemMessages = value;
+    expect(parseConnectionShare(JSON.stringify(imported))!.config.mergeSystemMessages).toBeUndefined();
+  }
+});
+
 describe('CCC group connection transfer', () => {
   it('round trips the group and model configuration while excluding credentials', () => {
     const text = serializeConnection({ name: 'CCC API · CCC生图稳定', catalogId: 'cccapi',

@@ -367,7 +367,7 @@ export default function ChatPanel({
     } finally {
       if (currentLoad.current === request) currentLoad.current = null;
     }
-  }, [catalogReady, refreshScope]);
+  }, [catalogReady, refreshScope, setCatalogLoad]);
   const refreshAntigravity = useCallback(async (force: boolean) => {
     if ((!force && antigravityCatalogReady) || currentAntigravityLoad.current?.scope === antigravityRefreshScope) return;
     const request = { scope: antigravityRefreshScope, pending: true };

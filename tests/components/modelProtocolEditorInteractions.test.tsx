@@ -374,6 +374,32 @@ describe('model protocol editor interactions', () => {
     expect(JSON.parse(protocolField().props.value as string).submit.path).toBeTruthy();
   });
 
+  it('uses the current connection draft for text previews and trials without rewriting the variables', async () => {
+    const messages = [
+      { role: 'system', content: 'first' }, { role: 'user', content: 'question' }, { role: 'system', content: 'second' },
+    ];
+    props.model = { id: 'local', name: 'Local', category: 'text', provider: 'custom',
+      executionProfile: { preset: 'custom', protocol: getDefaultCustomProtocol('text') } };
+    props.initialPreviewVariables = { model: 'local', messages, stream: false };
+    driver.execute.mockResolvedValue({ text: 'ok' });
+    const preview = () => JSON.parse(find((element) => element.type === 'pre'
+      && String(element.props.children).includes('"messages"')).props.children as string).messages;
+    render();
+    expect(preview()).toEqual(messages);
+    props.mergeSystemMessages = true;
+    render();
+    expect(preview()).toEqual([{ role: 'system', content: 'first\n\nsecond' }, messages[1]]);
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({
+      mergeSystemMessages: true, variables: expect.objectContaining({ messages }),
+    }));
+    props.mergeSystemMessages = false;
+    render();
+    expect(preview()).toEqual(messages);
+    await click(button('试跑'));
+    expect(driver.execute.mock.calls[1][0]).not.toHaveProperty('mergeSystemMessages');
+  });
+
   it('keeps preview-only edits out of real trial variables', async () => {
     render();
     const previewLabel = find((element) => element.type === 'label' && element.props.children === '示例变量 JSON');

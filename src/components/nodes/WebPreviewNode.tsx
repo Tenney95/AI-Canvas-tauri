@@ -12,6 +12,7 @@ import {
 import NodeLabel from './shared/NodeLabel';
 import ResizeHandle from './shared/ResizeHandle';
 import { useNodeRename } from './shared/useNodeRename';
+import { bindWebPreviewScrollbars } from './webPreviewScrollbars';
 import './webPreview.css';
 
 type FrameProps = { id: string; projectId: string; value?: WebPreview };
@@ -105,7 +106,7 @@ function WebFrame({ id, projectId, value }: FrameProps) {
       </fieldset>
     </div>
     {session ? <div className={interactive ? 'web-frame nodrag nopan nowheel' : 'web-frame'}>
-      <iframe title={title} src={session.src} sandbox="allow-scripts" referrerPolicy="no-referrer"
+      <iframe ref={bindWebPreviewScrollbars} title={title} src={session.src} sandbox="allow-scripts" referrerPolicy="no-referrer"
         allow="camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'"
         inert={!interactive} tabIndex={interactive ? 0 : -1} />
     </div> : <div className="web-stage">

@@ -907,6 +907,7 @@ pub fn run() {
     });
     #[cfg(target_os = "macos")]
     let builder = builder
+        .plugin(web_preview::scrollbar_plugin())
         .menu(canvas_input::build_macos_menu)
         .on_menu_event(canvas_input::handle_macos_menu_event)
         .on_web_content_process_terminate(native_rendering::recover_web_content);
@@ -1305,6 +1306,8 @@ pub fn run() {
 
             #[cfg(windows)]
             {
+                // Keep WebView2's existing core initialization order, then attach the preview script.
+                _app.handle().plugin(web_preview::scrollbar_plugin())?;
                 native_rendering::create_main_window(_app, main_window_config)?;
                 if let Some(wake) = windows_plugin_wake {
                     wake.start(_app.handle());

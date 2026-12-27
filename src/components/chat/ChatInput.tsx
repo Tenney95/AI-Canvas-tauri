@@ -797,7 +797,10 @@ export default function ChatInput({
   const projectCodex = !externalChat && parseCodexTextRef(selectedTextModel);
   const projectCodexLabel = projectCodex && (codexProvider?.executionFingerprint === projectCodex.executionFingerprint
     ? codexProvider.models.find((model) => model.id === projectCodex.modelId)?.name : undefined);
-  const codexGroup = !assistantModelDisabled && executionSelection?.kind !== 'team' && (codex || onCodexChange) ? {
+  const allowExternalGroups = !assistantModelDisabled && executionSelection?.kind !== 'team';
+  const showCodexGroup = allowExternalGroups && !!(codex || onCodexChange);
+  const showAntigravityGroup = allowExternalGroups && !!(antigravity || antigravityProvider || onRefreshAntigravity);
+  const codexGroups = showCodexGroup ? [{
     id: CODEX_EXTERNAL_PROVIDER_ID,
     label: 'Codex',
     badgeText: 'CX',
@@ -813,9 +816,8 @@ export default function ChatInput({
       : [{ value: codexMenuValue(''), label: catalogHint ?? t('选择 Codex 模型'), disabled: true }],
     onMenuOpen: !codex && !codexLocked && (!codexConnected || catalogEmpty) ? () => onRefreshCodex?.(false) : undefined,
     onSelect: selectCodexModel,
-  } : undefined;
-  const antigravityGroup = !assistantModelDisabled && executionSelection?.kind !== 'team'
-    && (antigravity || antigravityProvider || onRefreshAntigravity) ? {
+  }] : [];
+  const antigravityGroups = showAntigravityGroup ? [{
     id: ANTIGRAVITY_EXTERNAL_PROVIDER_ID,
     label: 'Antigravity',
     badgeText: 'AG',
@@ -831,11 +833,9 @@ export default function ChatInput({
     onMenuOpen: !antigravity && !antigravityLocked && (!antigravityConnected || antigravityCatalogEmpty)
       ? () => onRefreshAntigravity?.(false) : undefined,
     onSelect: selectAntigravityModel,
-  } : undefined;
-  const extraModelGroups = [
-    ...(codexGroup ? [codexGroup] : []),
-    ...(antigravityGroup ? [antigravityGroup] : []),
-  ];
+  }] : [];
+  const extraModelGroups = showCodexGroup || showAntigravityGroup
+    ? [...codexGroups, ...antigravityGroups] : undefined;
   const externalBlocked = codexBlocked || antigravityBlocked;
   const codexLabel = (label: string, isDefault?: boolean) => isDefault
     ? <>{label}<span className="text-canvas-text-muted [.ui-select__trigger-text_&]:hidden"> · {t('默认')}</span></>
@@ -1090,7 +1090,7 @@ export default function ChatInput({
               }
               handleTextModelSelect(model);
             }}
-            extraGroups={extraModelGroups.length > 0 ? extraModelGroups : undefined}
+            extraGroups={extraModelGroups}
             configuredGroupsOverride={assistantModelGroups}
             generalModelsOverride={assistantModelGroups ? [] : mediaModels}
             groupAvailability={modelGroupAvailability}

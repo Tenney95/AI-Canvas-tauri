@@ -26,6 +26,7 @@ import {
   convertFolderProjectToSeries,
   createFolderEpisode,
   deleteFolderEpisode,
+  isRemovedFolderProject,
   listFolderProjectIdentities,
   listFolderRetiredIds,
   readFolderCanvasPreviews,
@@ -726,7 +727,8 @@ async function scanNativeProjectIdentities(
   invalidUpgrades?: Map<string, string>,
 ): Promise<NativeIdentityCatalog> {
   const unavailableIds = new Set<string>();
-  const folderEntries: NativeProjectIdentities[] = shouldUseFolderStore(options)
+  const useFolderStore = shouldUseFolderStore(options);
+  const folderEntries: NativeProjectIdentities[] = useFolderStore
     ? await listFolderProjectIdentities()
     : [];
   const folderIds = new Set(folderEntries.map((entry) => entry.project.id));
@@ -763,6 +765,8 @@ async function scanNativeProjectIdentities(
         if (typeof id === 'string') unavailableIds.add(id);
       };
       for (const project of projects) {
+        // 脱机移除仅记在本机。与原位升级的隐藏记录一样，保留旧身份但不重新列出。
+        if (useFolderStore && isNativeProjectId(project?.id) && isRemovedFolderProject(project.id)) hidden.add(project.id);
         if (!project || !isNativeProjectId(project.id) || entries.has(project.id) || !['standalone', 'series'].includes(project.kind)
           || typeof project.name !== 'string' || !project.name.trim()
           || ![project.createdAt, project.updatedAt, project.epoch].every((value) => Number.isSafeInteger(value) && value >= 0)
@@ -1221,9 +1225,8 @@ export async function listNativeProjects(options: NativeProjectOptions = {}): Pr
         || project.lastOpenedCanvasId !== undefined && !isNativeCanvasId(project.lastOpenedCanvasId))) return fail('invalid-project-list');
       return projects.filter((project) => !hidden.has(project.id));
     });
-    return folderProjects.length
-      ? [...folderProjects, ...idbProjects.filter((project) => !folderIds.has(project.id))]
-      : idbProjects;
+    if (!shouldUseFolderStore(options)) return idbProjects;
+    return [...folderProjects, ...idbProjects.filter(({ id }) => !folderIds.has(id) && !isRemovedFolderProject(id))];
   } finally { database.close(); }
 }
 

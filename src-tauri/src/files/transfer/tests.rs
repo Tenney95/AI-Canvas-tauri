@@ -708,6 +708,72 @@ fn reserves_five_percent_for_large_files() {
     assert_eq!(required_free_space(size), size + size / 20);
 }
 
+#[cfg(all(unix, feature = "tauri-channel-tests"))]
+#[test]
+fn checked_copy_in_external_project_needs_no_hidden_file_grant() {
+    use tauri_plugin_fs::FsExt;
+
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_fs::init())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let dir = test_directory("external-project").canonicalize().unwrap();
+    let scope = app.fs_scope();
+    scope.allow_directory(&dir, true).unwrap();
+    let dest = dir.join("生成视频.mp4");
+    let raw = dest.to_str().unwrap();
+    assert_eq!(authorize_path(app.handle(), raw, PathAccess::Write).unwrap(), dest);
+    let bytes = b"local media";
+    let expected = ExpectedCopyContent {
+        bytes: bytes.len() as u64,
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+    };
+    stream_to_file_checked(
+        "checked", &mut Cursor::new(bytes), &dest, Some(expected.bytes), None, None,
+        Some(&expected), || Ok(false), |_| {}, |part| {
+            // 原来在这里按外部文件路径打开 .part，会被 Unix 目录授权拒绝。
+            assert!(!scope.is_allowed(part));
+            assert!(crate::path_policy::authorize_existing_plain_file(
+                app.handle(), part.to_str().unwrap(),
+            ).is_err());
+            assert_eq!(authorize_path(app.handle(), raw, PathAccess::Write)?, dest);
+            Ok(())
+        },
+    ).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), bytes);
+    assert!(!part_path(&dest, "checked").exists());
+    assert!(!scope.is_allowed(dir.join(".other.part")));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn checked_copy_rejects_changed_content_before_commit() {
+    let dir = test_directory("checked-copy");
+    let dest = dir.join("result.mp4");
+    let bytes = vec![7_u8; BUFFER_SIZE + 17];
+    let expected = ExpectedCopyContent {
+        bytes: bytes.len() as u64,
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+    };
+    let mut changed = bytes.clone();
+    *changed.last_mut().unwrap() = 8;
+    let result = stream_to_file_checked(
+        "mismatch", &mut Cursor::new(changed), &dest, Some(expected.bytes), None, None,
+        Some(&expected), || Ok(false), |_| {}, |_| panic!("摘要不一致时不得进入提交阶段"),
+    );
+    assert!(result.unwrap_err().contains("内容或目标目录已变化"));
+    assert!(!dest.exists());
+    assert!(!part_path(&dest, "mismatch").exists());
+
+    stream_to_file_checked(
+        "matched", &mut Cursor::new(&bytes), &dest, Some(expected.bytes), None, None,
+        Some(&expected), || Ok(false), |_| {}, |_| Ok(()),
+    ).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), bytes);
+    assert!(!part_path(&dest, "matched").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn streams_then_atomically_promotes_complete_file() {
     let directory = test_directory("complete");

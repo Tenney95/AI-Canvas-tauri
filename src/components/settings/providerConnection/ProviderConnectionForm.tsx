@@ -10,14 +10,30 @@ import type { ApiProviderConfig, ChatApiProtocol, ProviderModelSelection } from 
 import { CHAT_API_PROTOCOL_LABELS } from '../../../services/ai/chatApiProtocol';
 import { CCCAPI_BASE_URL, RUNNINGHUB_API_SITES, TOAPIS_API_SITES } from '../../../constants/api';
 import { normalizeBaseUrl } from '../../../services/ai/providerBaseUrl';
-import { runningHubSiteId } from '../../../services/runninghubSiteCredentials';
 import { CCC_PROVIDER_GROUPS, cccConnectionName, getCccGroupPresetModels, isCccBananaGroup, isCccBananaModelId } from '../../../services/ai/cccProviderGroups';
 import { RELAYON_PROVIDER_GROUPS, relayonConnectionName, getRelayonGroupPresetModels, relayonGroupBaseUrl, resolveRelayonGroup } from '../../../services/ai/relayonProviderGroups';
 import { capCatalogModels, createConnectionId, fetchProviderModelCatalog, getProviderDefinition, type ProviderDefinition } from '../../../services/ai/providerCatalogService';
 import AnimatedButton from '../../shared/AnimatedButton';
 import MuseAccountControls from '../MuseAccountControls';
-import { PROVIDER_LINKS, openExternal, type CatalogStatus } from './providerConnectionShared';
+import { resolveProviderConnectionSite, type CatalogStatus } from './providerConnectionShared';
 import { materializeLegacyImageProtocolDefault, mergeModels } from './providerConnectionModels';
+
+function renderSystemMessageSwitch(
+  t: ReturnType<typeof useT>, enabled: boolean, onChange: (enabled: boolean) => void,
+  group?: string, disabled = false,
+) {
+  const title = t('合并系统提示词');
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <div className="ui-label">{title}</div>
+        <p className="ui-hint">{t('将多条系统提示词按顺序合并到消息开头，适用于部分 Ollama 模型。')}</p>
+      </div>
+      <button type="button" role="switch" aria-label={group ? `${title} ${group}` : title} aria-checked={enabled}
+        className="ui-switch shrink-0" disabled={disabled} onClick={() => onChange(!enabled)} />
+    </div>
+  );
+}
 
 interface CccGroupDraft {
   id: string;
@@ -46,7 +62,6 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
 }) {
   const t = useT();
   const isRelay = provider === 'relayonapi';
-  const externalUrl = getProviderDefinition(provider)?.externalUrl;
   const groupDefinitions = isRelay ? RELAYON_PROVIDER_GROUPS : CCC_PROVIDER_GROUPS;
   const groupOf = (config: ApiProviderConfig) => isRelay ? resolveRelayonGroup(config.relayonGroup) : config.cccGroup;
   const groupPresetModels = (group?: string) => isRelay ? getRelayonGroupPresetModels(presetModels, group) : getCccGroupPresetModels(presetModels, group);
@@ -117,7 +132,9 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
   const relayRowChanged = (row: CccGroupDraft) => {
     const saved = providerConfigs[row.id];
     return row.existing
-      ? row.config.apiKey !== saved?.apiKey || row.config.relayonGroup !== saved?.relayonGroup || row.catalogEdited || relaySelectionChanged(row)
+      ? row.config.apiKey !== saved?.apiKey || row.config.relayonGroup !== saved?.relayonGroup
+        || (row.config.mergeSystemMessages === true) !== (saved?.mergeSystemMessages === true)
+        || row.catalogEdited || relaySelectionChanged(row)
       : Boolean(row.config.apiKey.trim() || row.selectedIds.size);
   };
   const hasUnsavedRelayChanges = isRelay && rows.some(relayRowChanged);
@@ -268,6 +285,12 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
               </label>
               <button type="button" className="ui-btn ui-btn--sm ui-btn--secondary" aria-label={`${t('拉取模型')} ${group}`} disabled={busy || !row.config.apiKey.trim() || row.status === 'loading'} onClick={() => fetchModels(row.id)}>{row.status === 'loading' ? t('正在拉取') : t('拉取模型')}</button>
               {row.message && <p role={row.status === 'error' ? 'alert' : 'status'} className={`ui-hint ${row.status === 'error' ? 'ui-alert ui-alert--danger' : ''}`}>{row.message}</p>}
+              {row.models.some((model) => model.category === 'text') && renderSystemMessageSwitch(
+                t, row.config.mergeSystemMessages === true,
+                (mergeSystemMessages) => setRows((current) => current.map((item) => item.id === row.id
+                  ? { ...item, config: { ...item.config, mergeSystemMessages } } : item)),
+                group, busy,
+              )}
               <details>
                 <summary className="cursor-pointer text-canvas-text">{t('启用模型')} · {currentSelectedCount}/{currentModels.length}</summary>
                 <div className="mt-2 space-y-2">
@@ -321,7 +344,6 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
         })}
       </div>
       {hasUnsavedRelayChanges && <p className="ui-hint mt-3">{t('请先保存全部分组，再编辑单组模型参数。')}</p>}
-      {externalUrl && <button type="button" className="provider-external-link mt-3" onClick={() => void openExternal(externalUrl)}>{t('前往厂商控制台')}</button>}
       {saveError && <p role="alert" className="ui-alert ui-alert--danger mt-3">{saveError}</p>}
     </div>
     <footer className="provider-dialog-footer">
@@ -342,6 +364,9 @@ interface ProviderConnectionFormProps {
   setConnectionName: Dispatch<SetStateAction<string>>;
   chatApiProtocol: ChatApiProtocol;
   setChatApiProtocol: (protocol: ChatApiProtocol) => void;
+  mergeSystemMessages: boolean;
+  setMergeSystemMessages: (enabled: boolean) => void;
+  hasTextModels?: boolean;
   apiKey: string;
   setApiKey: Dispatch<SetStateAction<string>>;
   baseUrl: string;
@@ -369,6 +394,9 @@ export default function ProviderConnectionForm({
   setConnectionName,
   chatApiProtocol,
   setChatApiProtocol,
+  mergeSystemMessages,
+  setMergeSystemMessages,
+  hasTextModels,
   apiKey,
   setApiKey,
   baseUrl,
@@ -389,12 +417,7 @@ export default function ProviderConnectionForm({
 }: ProviderConnectionFormProps) {
   const t = useT();
   const isWorkflowApi = definition.kind === 'workflow-api';
-  const runningHubBaseUrl = (baseUrl || definition.defaultBaseUrl || '').replace(/\/+$/, '');
-  const runningHubSite = RUNNINGHUB_API_SITES.find((site) => site.id === runningHubSiteId(runningHubBaseUrl));
-  const toapisSite = TOAPIS_API_SITES.find((site) => site.baseUrl === (baseUrl || definition.defaultBaseUrl || '').replace(/\/+$/, ''));
-  const externalUrl = (definition.id === 'toapis' && toapisSite?.consoleUrl)
-    || (definition.id === 'runninghub-model' && runningHubSite?.consoleUrl)
-    || definition.externalUrl || PROVIDER_LINKS[definition.id];
+  const { runningHubBaseUrl, runningHubSite, toapisSite } = resolveProviderConnectionSite(definition, baseUrl);
 
   return (
     <section className="provider-config-section">
@@ -458,6 +481,11 @@ export default function ProviderConnectionForm({
           </small>
         </label>
       )}
+
+      {definition.authType === 'api-key' && !isWorkflowApi
+        && (definition.id === 'custom-openai' || definition.id === 'magpie'
+          || (hasTextModels ?? definition.models?.some((model) => model.category === 'text')))
+        && renderSystemMessageSwitch(t, mergeSystemMessages, setMergeSystemMessages)}
 
       {definition.authType === 'browser-session' ? (
         <MuseAccountControls onLoggedInChange={onMuseLoggedInChange} onCredentialReadyChange={onMuseCredentialReadyChange} />
@@ -551,17 +579,6 @@ export default function ProviderConnectionForm({
             })}
           </span>
         </div>
-      )}
-
-      {externalUrl && (
-        <button
-          type="button"
-          className="provider-external-link"
-          onClick={() => void openExternal(externalUrl)}
-        >
-          <Icon icon="mdi:open-in-new" width="13" />
-          {definition.id === 'grsai' ? t('前往 API Key 页面') : t('前往厂商控制台')}
-        </button>
       )}
 
       {definition.authType === 'api-key' && definition.kind !== 'model3d' && (

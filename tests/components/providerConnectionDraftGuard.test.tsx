@@ -674,6 +674,34 @@ describe('自定义连接参考图默认传输', () => {
 });
 
 describe('自定义连接未完成草稿保护', () => {
+  it('合并系统提示词默认关闭，草稿同步试跑，保存后重开可关闭', async () => {
+    const toggle = () => {
+      const control = elements(ProviderConnectionForm(form())).find((item) => item.props['aria-label'] === '合并系统提示词')!;
+      (control.props.onClick as () => void)();
+      render();
+    };
+    expect(form().mergeSystemMessages).toBe(false);
+    toggle();
+    expect(section().mergeSystemMessages).toBe(true);
+    click('取消'); await settle();
+    expect(driver.confirm).toHaveBeenCalledOnce();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(props.initialConfig?.mergeSystemMessages).toBeUndefined();
+    click('保存更改'); await settle();
+    const saved = vi.mocked(props.onSave).mock.calls[0][1];
+    expect(saved.mergeSystemMessages).toBe(true);
+    click('取消'); await settle();
+    expect(driver.confirm).toHaveBeenCalledOnce();
+    props = { ...props, initialConfig: saved, providerConfigs: { 'custom-user': saved } };
+    driver.scope = { values: [], index: 0 };
+    render();
+    expect(form().mergeSystemMessages).toBe(true);
+    toggle();
+    expect(section().mergeSystemMessages).toBe(false);
+    click('保存更改'); await settle();
+    expect(vi.mocked(props.onSave).mock.calls[1][1].mergeSystemMessages).toBe(false);
+  });
+
   it('套用内置上传格式后保存普通配置，沿用 Key 不额外保存密钥', async () => {
     const config = structuredClone(IMAGE_HOSTING_TEMPLATES.find((item) => item.id === 'toapis')!.config);
     hosting().onChange(config);

@@ -50,6 +50,7 @@ interface ProviderModelSectionProps {
   setProtocolValid: Dispatch<SetStateAction<boolean>>;
   onProtocolDraftInvalidChange: (invalid: boolean) => void;
   testSessionScope: string;
+  mergeSystemMessages?: boolean;
   preferMultipartDraft?: boolean;
   onOpenModelSettings: (modelId: string, kind: 'image' | 'video' | 'protocol') => Promise<boolean>;
   protocolModel: ProviderModelSelection | undefined;
@@ -197,6 +198,7 @@ export default function ProviderModelSection({
   setProtocolValid,
   onProtocolDraftInvalidChange,
   testSessionScope,
+  mergeSystemMessages,
   preferMultipartDraft,
   onOpenModelSettings,
   protocolModel,
@@ -607,6 +609,7 @@ export default function ProviderModelSection({
                   onValidityChange={setProtocolValid}
                   onDraftInvalidChange={onProtocolDraftInvalidChange}
                   testSessionScope={testSessionScope}
+                  mergeSystemMessages={mergeSystemMessages}
                   onClose={onCloseProtocolEditor}
                 />
               ) : null}

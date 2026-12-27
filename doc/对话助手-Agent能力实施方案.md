@@ -62,7 +62,7 @@
 
 ### 外部 Antigravity ACP 接入（已实现，待用户验证）
 
-「设置 → 外部 Agent」新增与 Codex 并列的 **Antigravity ACP** 卡片，通过本机未修改的 `agy acp`（Agent Client Protocol v1 stdio JSON-RPC 2.0）接入 Google 账号登录或 Gemini API Key，显式切换不自动回退。画布助手底部模型菜单与独立窗口同步支持展开「Antigravity」选择模型及思考强度，仅进行纯文字流式直聊、按执行身份/项目/会话/首消息隔离 ACP 会话，不调用画布工具，不修改普通文本模型偏好或注入外部 Token。多模型团队角色支持按角色选择 `antigravity-acp` 单轮执行。原生隔离、权限声明与故障边界见[桌面运行时与安全模块](./桌面运行时与安全模块.md#外部-antigravity-acp-执行器)。本次未运行测试，待本机安装 `agy` CLI 后由用户实机验证。
+「设置 → 外部 Agent」新增与 Codex 并列的 **Antigravity ACP** 卡片，通过本机未修改的 `agy acp`（Agent Client Protocol v1 stdio JSON-RPC 2.0）接入 Google 账号登录或 Gemini API Key，显式切换不自动回退。画布助手底部模型菜单与独立窗口同步支持展开「Antigravity」选择模型及思考强度，仅进行纯文字流式直聊、按执行身份/项目/会话/首消息隔离 ACP 会话，不调用画布工具，不修改普通文本模型偏好或注入外部 Token。多模型团队角色支持按角色选择 `antigravity-acp` 单轮执行。原生隔离、权限声明与故障边界见[桌面运行时与安全模块](./桌面运行时与安全模块.md#外部-antigravity-acp-执行器已实现待用户验证)。本次未运行测试，待本机安装 `agy` CLI 后由用户实机验证。
 
 2026-10-12 已实现 Skill 按当前上下文分页读取、关键词检索、游标失效和去重重置；公开推理字段与回答正文分开，采用有界脱敏的临时展示，不保存正文到推理元数据或回传模型。流式失败保留已收到回答，压缩显示独立活动与耗时，折叠步骤后仍可恢复任务。权限、成功写操作去重、原生来源授权和最近完整轮次的边界保持由宿主控制。
 
@@ -107,7 +107,13 @@ MCP 在分集或作品画布上可以创建、列出、切换和管理同一作�
 
 `projectSettingsService.ts` 先提供项目默认文本模型，再回退应用助手模型；实际可用性由模型解析层判断。视觉输入由 `chat/assistantVisualContext.ts` 在请求发送前解析用户显式引用的节点、项目素材与短剧资产：支持视觉的文本模型收到受限 data URL，纯文本模型通过 `chat/visualDescriptionService.ts` 获取项目域的客观描述。共用图像准备上限为 6 张、单张 8 MiB、合计 24 MiB；图片字节不进入消息、AgentTask 或项目记忆持久化。
 
-描述按所属剧集／项目与图片内容指纹缓存，仅保存描述、指纹和模型元数据；图片内容变化后重建，描述作为不可信素材说明，不能修改 Policy。项目视觉模型不可用时明确报错，不把说明性文字伪装成已看图。设计取舍保留在[项目视觉上下文 ADR](./adr/0007-project-visual-context.md)与[项目助手模型 ADR](./adr/0006-project-assistant-model-selection.md)。旧计划中的“自主按用途自动选择媒体模型”不再适用；对话中的图片、视频、音频生成仍要求用户本轮显式 `@model`，文本／视觉回退不能代替媒体授权。
+描述按所属剧集／项目与图片内容指纹缓存，仅保存描述、指纹和模型元数据；图片内容变化后重建，描述作为不可信素材说明，不能修改 Policy。项目视觉模型不可用时明确报错，不把说明性文字伪装成已看图。设计取舍保留在[项目视觉上下文 ADR](./adr/0007-project-visual-context.md)与[项目助手模型 ADR](./adr/0006-project-assistant-model-selection.md)。
+
+只有用户明确要求生成图片、视频、音乐或语音时，项目助手才应调用 [`media_generate`](../src/services/chat/tools/mediaTools.ts)。文本或视觉模型的回退不授予媒体生成权限。用户本轮已用 `@model` 指定模型时，`modelRef` 必须与指定 ID 一致，否则工具会拒绝执行。
+
+- 规划模式只读，不执行生成。
+- 协作模式逐次确认。用户未指定模型时，[助手省略 `modelRef`](../src/services/chat/agentPromptGuidance.ts)，由用户在审批卡中核对或选择兼容模型。
+- 自主模式下，未指定模型时可使用对应媒体类型的项目默认模型。项目开启自动选模型后，运行时会按提示词和候选信息选择同类型模型。调用无需逐次确认，可能直接产生费用。
 
 原视觉实施计划只列验证项，未记独立执行结论。历史实施证据仍见[项目上下文记录](./history/2026-09-07-跨模块实施记录归档.md#agent-project-context)；`tests/services/chat/visualDescriptionService.test.ts` 及视觉装配、项目模型回归是后续验收入口。本次未运行检查。桌面核对项目／应用文本模型回退、视觉直传与描述缓存、换图失效和切项目隔离；真实视觉模型调用与缓存恢复不可由静态整理替代。回退应保留项目配置兼容读取，不把图片正文或旧描述转存到对话。
 

@@ -64,6 +64,17 @@ afterEach(() => {
 });
 
 describe('protocol trial session recovery', () => {
+  it('forwards system message merging only for opted-in text submissions', async () => {
+    const target = identity();
+    transport.submit.mockResolvedValueOnce({ text: 'ok' });
+    await startProtocolTestSession({ identity: target, category: 'text', apiKey: 'test', protocol, variables: {},
+      mergeSystemMessages: true });
+    expect(transport.submit.mock.calls[0][0].mergeSystemMessages).toBe(true);
+    await startProtocolTestSession({ identity: target, category: 'video', apiKey: 'test', protocol, variables: {},
+      mergeSystemMessages: true });
+    expect(transport.submit.mock.calls[1][0]).not.toHaveProperty('mergeSystemMessages');
+  });
+
   it.each([
     ['polluted URL', 'this field is generated text', 'HTTP(S)'],
     ['wrong inline MIME', 'data:audio/wav;base64,UklGRg==', 'MIME'],

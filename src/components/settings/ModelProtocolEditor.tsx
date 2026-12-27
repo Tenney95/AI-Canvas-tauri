@@ -70,6 +70,7 @@ interface ModelProtocolEditorProps {
   onValidityChange: (valid: boolean) => void;
   onDraftInvalidChange?: (invalid: boolean) => void;
   testSessionScope?: string;
+  mergeSystemMessages?: boolean;
   onClose: () => void;
 }
 
@@ -236,6 +237,7 @@ export default function ModelProtocolEditor({
   onValidityChange,
   onDraftInvalidChange,
   testSessionScope,
+  mergeSystemMessages,
   onClose,
 }: ModelProtocolEditorProps) {
   const t = useT();
@@ -292,7 +294,7 @@ export default function ModelProtocolEditor({
     runProtocolTest, resumeProtocolTest, cancelProtocolTest, trialRunning, sessionMessage,
     testRunDisabledReason, discardTrial, resetTrialForTemplate,
   } = useProtocolTrial({
-    model, catalogId, initialPreviewVariables, workflowMode, testSessionScope, apiKey, baseUrl, preset,
+    model, catalogId, initialPreviewVariables, workflowMode, testSessionScope, mergeSystemMessages, apiKey, baseUrl, preset,
     protocol, protocolJson, error, invalidFormFieldsRef, pluginReference, pluginUnavailable, t,
   });
   useEffect(() => {

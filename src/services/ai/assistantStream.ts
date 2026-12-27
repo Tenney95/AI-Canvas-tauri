@@ -448,6 +448,7 @@ export async function streamAssistantReply(options: StreamingCallOptions): Promi
       onEvent({ type: 'done', finishReason: 'stop' });
       return result;
     }
+    const mergeSystemMessages = state.config.providers[modelConfig.providerConfigId]?.mergeSystemMessages === true;
     const builtRequest = modelConfig.usesChatApiProtocol
       ? buildChatApiRequest({
           protocol: modelConfig.chatApiProtocol,
@@ -455,6 +456,7 @@ export async function streamAssistantReply(options: StreamingCallOptions): Promi
           baseUrl: modelConfig.baseUrl,
           model: modelConfig.modelName,
           messages: requestMessages,
+          mergeSystemMessages,
           tools,
           stream: !nonStream,
           ...getMagpieChatBudgetOptions(modelConfig.chatApiProtocol, modelConfig.budget, modelConfig.catalogOutputDeclared === true),
@@ -464,6 +466,7 @@ export async function streamAssistantReply(options: StreamingCallOptions): Promi
           apiKey: modelConfig.apiKey,
           baseUrl: modelConfig.baseUrl,
           protocol: modelConfig.protocol,
+          mergeSystemMessages,
           signal: controller.signal,
           variables: {
             model: modelConfig.modelName,

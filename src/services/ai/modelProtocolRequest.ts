@@ -14,7 +14,8 @@ import {
   redactModelProtocolMultipartPreview,
   serializeModelProtocolBody,
 } from './modelProtocolBody';
-import { OMIT_TEMPLATE_VALUE, resolveAuthentication, validateRelativePath } from './modelProtocolShared';
+import { mergeSystemMessages } from './mergeSystemMessages';
+import { isRecord, OMIT_TEMPLATE_VALUE, resolveAuthentication, validateRelativePath } from './modelProtocolShared';
 import { renderTemplate, renderTemplateString } from './modelProtocolTemplate';
 import type {
   BuildModelProtocolRequestOptions,
@@ -177,7 +178,22 @@ export function buildModelProtocolRequest(
   const protocol = parseModelExecutionProtocol(options.protocol);
   assertModelProtocolApiKey(protocol.auth, options.apiKey);
   const context: Record<string, unknown> = { ...options.variables };
-  const renderedBody = renderRequestBody(protocol.submit, context);
+  // 先处理 {{messages}}，再处理模板自己编排的消息。路径、请求头仍读取原始变量。
+  const messages = options.variables.messages;
+  const bodyContext = options.mergeSystemMessages === true && Array.isArray(messages)
+    ? { ...context, messages: mergeSystemMessages(messages) }
+    : context;
+  let renderedBody = renderRequestBody(protocol.submit, bodyContext);
+  if (options.mergeSystemMessages === true && isRecord(renderedBody)) {
+    const body = { ...renderedBody };
+    for (const key of ['messages', 'input']) {
+      const list = body[key];
+      if (Array.isArray(list) && list !== bodyContext.messages) {
+        body[key] = mergeSystemMessages(list);
+      }
+    }
+    renderedBody = body;
+  }
   const url = buildSameOriginUrl(options.baseUrl, protocol.submit, context);
   return {
     url: applyQueryAuthentication(url, protocol.auth, options.apiKey),

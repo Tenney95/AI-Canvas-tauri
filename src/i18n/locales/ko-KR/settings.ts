@@ -1102,6 +1102,8 @@ const settings = {
   '所有已填写分组一起保存，调用时自动匹配 Key。': '입력한 모든 그룹을 함께 저장하고 호출 시 키를 자동으로 찾습니다.',
   '保存全部分组': '모든 그룹 저장',
   '对话协议': '대화 프로토콜',
+  '合并系统提示词': '시스템 프롬프트 병합',
+  '将多条系统提示词按顺序合并到消息开头，适用于部分 Ollama 模型。': '시스템 프롬프트를 순서대로 하나로 합쳐 메시지 맨 앞에 배치합니다. 일부 Ollama 모델에 적합합니다.',
   '使用 Responses API、input_image 和 Responses 流式事件': 'Responses API, input_image, Responses 스트림 이벤트를 사용합니다',
   '使用 Messages API、x-api-key 和 Anthropic 流式事件': 'Messages API, x-api-key, Anthropic 스트림 이벤트를 사용합니다',
   '使用原生 generateContent、x-goog-api-key 和 Gemini 内容结构': '네이티브 generateContent, x-goog-api-key, Gemini 콘텐츠 구조를 사용합니다',

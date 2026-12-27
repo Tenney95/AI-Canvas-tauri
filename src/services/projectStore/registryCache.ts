@@ -140,6 +140,7 @@ export function rememberFolderRegistryEntry(entry: RegistryEntry, hasCachedCover
 }
 
 export function forgetFolderRegistryEntry(projectId: string): void {
+  // 移除或改址前发出的列表和探测请求不能恢复旧登记。
   locationVersion++;
   pendingRefresh = null;
   materializing.delete(projectId);

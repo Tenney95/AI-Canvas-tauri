@@ -246,6 +246,7 @@ export async function startProtocolTestSession(options: StartProtocolTestSession
       baseUrl: context.baseUrl,
       protocol: options.protocol,
       variables: options.variables,
+      ...(options.category === 'text' && options.mergeSystemMessages === true ? { mergeSystemMessages: true } : {}),
       validateResponse: options.validateResponse,
       ...(idempotencyKey ? { idempotencyKey } : {}),
       signal: session.controller.signal,
