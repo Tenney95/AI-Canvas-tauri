@@ -334,6 +334,16 @@ function sanitizeGeneralModel(
   };
 }
 
+// 媒体回执按模型 JSON 核对输入。草稿沿用重载时的字段顺序，保留原值和可选字段的缺省状态。
+function orderGeneralModelFields(model: GeneralModelConfig): GeneralModelConfig {
+  if (!model.providerConfigId) return model;
+  const keys = Object.keys(model);
+  const saved = Object.entries(sanitizeGeneralModel(model, model.providerConfigId))
+    .filter(([key]) => Object.hasOwn(model, key));
+  if (saved.every(([key], index) => key === keys[index])) return model;
+  return { ...Object.fromEntries(saved), ...model };
+}
+
 const TIANHE_GLM_53_MODEL_ID = 'GLM-5.3';
 
 function upgradeTianheGlmSelections(models?: ProviderModelSelection[]): ProviderModelSelection[] | undefined {
@@ -481,6 +491,11 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     }
     for (const id of Object.keys(secretChanges)) if (!providers[id]) delete secretChanges[id];
     const config = { ...next.config, providers };
+    const models = config.generalModels;
+    if (models && models !== state.config.generalModels) {
+      const ordered = models.map(orderGeneralModelFields);
+      if (ordered.some((model, index) => model !== models[index])) config.generalModels = ordered;
+    }
     const dirty = Object.keys(secretChanges).length > 0 || !configValuesEqual(configWithoutSecrets(config), state.configEditBaseline);
     if (!dirty) draftConflict = false;
     return { ...next, config, configSecretChanges: secretChanges, configDirty: dirty,

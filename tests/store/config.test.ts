@@ -7,6 +7,7 @@ import type { ConfigSaveOptions, LoadedConfig } from '../../src/services/storage
 import { ConfigConflictError, configWithoutSecrets } from '../../src/services/configPatch';
 import { cloneAppearanceTheme, getBuiltinAppearanceTheme } from '../../src/services/appearance/appearanceDefaults';
 import { buildPluginModelCatalog } from '../../src/services/plugins/pluginModelCatalog';
+import { nativeCanvasMediaInputMaterial } from '../../src/services/ai/nativeMedia/nativeMediaInput';
 
 const fileMocks = vi.hoisted(() => {
   const loadConfig = vi.fn();
@@ -185,6 +186,44 @@ describe('config hydration guard', () => {
       expect(useAppStore.getState().config.generalModels).toEqual([existing]);
     },
   );
+
+  it.each(['新增', '编辑', '配置更新', '连接保存'])('%s通用模型后，保存并重开不会让相同视频输入失效', async (action) => {
+    const provider = { name: '本机测试', catalogId: 'custom-openai', apiKey: '', baseUrl: 'https://fixture.example' };
+    const model = { name: '测试视频', category: 'video' as const, modelId: 'video-a', providerConfigId: 'fixture' };
+    fileMocks.loadConfig.mockResolvedValue({ providers: { fixture: provider }, generalModels: [] });
+    await useAppStore.getState().loadConfig();
+    const store = useAppStore.getState();
+    if (action === '新增') store.addGeneralModel(model);
+    if (action === '编辑') {
+      store.updateConfig({ generalModels: [{
+        id: 'video-1', name: model.name, modelId: model.modelId, category: model.category, providerConfigId: 'fixture',
+      }] });
+      store.updateGeneralModel('video-1', { description: '生成短片' });
+    }
+    if (action === '配置更新') store.updateConfig({ generalModels: [{ id: 'video-1', ...model }] });
+    if (action === '连接保存') store.saveProviderConfig('fixture', {
+      ...provider,
+      selectedModels: [{ id: model.modelId, name: model.name, provider: 'general', category: model.category }],
+    });
+    const id = useAppStore.getState().config.generalModels![0].id;
+    const material = (prompt = '河湾清晨') => nativeCanvasMediaInputMaterial({
+      id: 'clip', type: 'ai-video', position: { x: 0, y: 0 },
+      data: { type: 'ai-video', label: '视频', model: `general/${id}`, provider: 'general', prompt },
+    }, useAppStore.getState(), 'media-input-v3');
+    const submitted = material();
+    const models = useAppStore.getState().config.generalModels;
+    store.updateConfig({ uiScale: 1 });
+    expect(useAppStore.getState().config.generalModels).toBe(models);
+    await store.saveConfig({ silent: true });
+    const saved = fileMocks.saveConfig.mock.calls.at(-1)?.[0] as AppConfig;
+    fileMocks.loadConfig.mockResolvedValue(saved);
+    useAppStore.setState(useAppStore.getInitialState(), true);
+    await useAppStore.getState().loadConfig();
+    expect(material()).toBe(submitted);
+    expect(material('手动补写')).not.toBe(submitted);
+    useAppStore.getState().updateGeneralModel(id, { modelId: 'video-b' });
+    expect(material()).not.toBe(submitted);
+  });
 
   it('keeps each image model capability through provider synchronization and reload', async () => {
     fileMocks.loadConfig.mockResolvedValue({ providers: {} });
