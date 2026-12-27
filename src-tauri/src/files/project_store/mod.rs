@@ -688,6 +688,7 @@ pub async fn project_store_create<R: Runtime>(
                 "目标项目文件夹已存在，已取消新建以避免覆盖",
             ));
         }
+        registry::preflight_project_directory(&app_clone, &target_dir)?;
         fs::create_dir(&target_dir)
             .map_err(|error| ProjectStoreError::from_io(&error, "创建项目文件夹失败"))?;
         let canonical = validate_project_directory(&app_clone, &target_dir)?;

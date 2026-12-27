@@ -92,6 +92,36 @@ fn create_sample_folder_project(
 }
 
 #[test]
+fn project_location_rejects_a_missing_child_inside_the_installation_directory() {
+    let temp = TempDir::new("project-location");
+    let install = temp.path().join("app");
+    let parent = install.join("data");
+    fs::create_dir_all(&parent).unwrap();
+    let target = parent.join("新项目-12345678");
+
+    let error = super::registry::validate_project_location(&target, &[install], &[]).unwrap_err();
+    assert_eq!(error.code, ProjectStoreErrorCode::PermissionDenied);
+    assert!(!target.exists());
+}
+
+#[test]
+fn project_location_allows_a_sibling_but_open_still_requires_a_real_directory() {
+    let temp = TempDir::new("project-sibling");
+    let install = temp.path().join("app");
+    fs::create_dir(&install).unwrap();
+    let target = temp.path().join("app-project-12345678");
+    let forbidden = std::slice::from_ref(&install);
+
+    super::registry::validate_project_location(&target, forbidden, &[]).unwrap();
+    assert!(validate_project_directory_path(&target, forbidden, &[]).is_err());
+    fs::create_dir(&target).unwrap();
+    assert_eq!(
+        validate_project_directory_path(&target, forbidden, &[]).unwrap(),
+        target
+    );
+}
+
+#[test]
 fn path_gate_rejects_drive_roots_traversal_symlinks_and_private_overlaps() {
     let temp = TempDir::new("path-gate");
     let user_dir = temp.path().join("workspace").join("MovieA");

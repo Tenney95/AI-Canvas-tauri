@@ -413,18 +413,27 @@ pub(crate) fn validate_project_directory_path(
             "项目目录必须是普通文件夹，不能是符号链接或目录联接",
         ));
     }
+    validate_project_location(&resolved, forbidden_roots, exact_forbidden_roots)?;
+    Ok(resolved)
+}
+
+pub(super) fn validate_project_location(
+    resolved: &Path,
+    forbidden_roots: &[PathBuf],
+    exact_forbidden_roots: &[PathBuf],
+) -> StoreResult<()> {
     // 禁止将整个磁盘根 / 文件系统根直接作为项目目录打开。
     if resolved.parent().is_none() {
         return Err(ProjectStoreError::invalid_path(
             "不能将磁盘根目录作为项目目录",
         ));
     }
-    if is_system_reserved_directory(&resolved) {
+    if is_system_reserved_directory(resolved) {
         return Err(ProjectStoreError::invalid_path(
             "不能将操作系统保留目录作为项目目录",
         ));
     }
-    let normalized = normalized_for_compare(&resolved);
+    let normalized = normalized_for_compare(resolved);
     for forbidden in exact_forbidden_roots {
         if normalized == normalized_for_compare(forbidden) {
             return Err(ProjectStoreError::invalid_path(
@@ -440,7 +449,7 @@ pub(crate) fn validate_project_directory_path(
             ));
         }
     }
-    Ok(resolved)
+    Ok(())
 }
 
 fn is_system_reserved_directory(path: &Path) -> bool {
@@ -490,10 +499,7 @@ fn is_system_reserved_directory(path: &Path) -> bool {
     }
 }
 
-pub(crate) fn validate_project_directory<R: Runtime>(
-    app: &AppHandle<R>,
-    raw: &Path,
-) -> StoreResult<PathBuf> {
+fn project_directory_exclusions<R: Runtime>(app: &AppHandle<R>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut forbidden_overlap = Vec::new();
     let mut exact_forbidden = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -520,13 +526,35 @@ pub(crate) fn validate_project_directory<R: Runtime>(
     if let Ok(reg_dir) = private_directory(app) {
         forbidden_overlap.push(reg_dir);
     }
+    (forbidden_overlap, exact_forbidden)
+}
 
-    let resolved = validate_project_directory_path(raw, &forbidden_overlap, &exact_forbidden)?;
-    if overlaps_private_app_path(app, &resolved) {
+fn check_private_project_location<R: Runtime>(app: &AppHandle<R>, path: &Path) -> StoreResult<()> {
+    if overlaps_private_app_path(app, path) {
         return Err(ProjectStoreError::permission_denied(
             "所选目录与应用私有安全区域重叠，已拒绝访问",
         ));
     }
+    Ok(())
+}
+
+/// 只预检已核验父目录下的拟建位置。创建后仍须重新校验实际目录及整条路径。
+pub(super) fn preflight_project_directory<R: Runtime>(
+    app: &AppHandle<R>,
+    target: &Path,
+) -> StoreResult<()> {
+    let (forbidden_overlap, exact_forbidden) = project_directory_exclusions(app);
+    validate_project_location(target, &forbidden_overlap, &exact_forbidden)?;
+    check_private_project_location(app, target)
+}
+
+pub(crate) fn validate_project_directory<R: Runtime>(
+    app: &AppHandle<R>,
+    raw: &Path,
+) -> StoreResult<PathBuf> {
+    let (forbidden_overlap, exact_forbidden) = project_directory_exclusions(app);
+    let resolved = validate_project_directory_path(raw, &forbidden_overlap, &exact_forbidden)?;
+    check_private_project_location(app, &resolved)?;
     Ok(resolved)
 }
 
