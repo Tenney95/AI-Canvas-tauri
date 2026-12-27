@@ -553,6 +553,27 @@ describe('新结构节点逐文件回收', () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
 
+  it.each([
+    ['纯文字笔记', [{}]],
+    ['空批次', []],
+    ['只引用其他节点的手选帧', [{ videoReferences: [{ url: filePath }] }]],
+  ] as const)('没有待回收路径时不扫描作品或误报文件保留：%s', async (_label, nodes) => {
+    nativeTrash.guard.mockRejectedValue(new Error('unavailable'));
+    await deleteNodeFiles(nodes, new Set(), projectId, ['分组'], context());
+    expect(nativeTrash.guard).not.toHaveBeenCalled();
+    expect(projectDirMock.get).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(fsMocks.rename).not.toHaveBeenCalled();
+  });
+
+  it('混合删除包含扩图输入时仍须核对作品引用，核对失败要保留文件并提示', async () => {
+    nativeTrash.guard.mockRejectedValueOnce(new Error('unavailable'));
+    await deleteNodeFiles([{}, { outpaintInput: { filePath } }], new Set(), projectId, [], context());
+    expect(nativeTrash.guard).toHaveBeenCalledWith(projectId, ['video-node']);
+    expect(console.warn).toHaveBeenCalledWith('[fileService] 无法确认作品引用，节点文件保留');
+    expect(fsMocks.rename).not.toHaveBeenCalled();
+  });
+
   it('共用作品根中的独占文件进入主根 .trash，撤销恢复且不整体搬走同名分组', async () => {
     await deleteNodeFiles([{ filePath }], new Set(), projectId, ['分组'], context());
     expect(nativeTrash.guard).toHaveBeenCalledWith(projectId, ['video-node']);

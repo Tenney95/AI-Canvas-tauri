@@ -714,6 +714,8 @@ export function deleteNodeFiles(
     const native = projectId && getNativeProjectOwner(projectId);
     // 新结构的调用方必须给出明确删除范围，不能凭共享目录推断文件归属。
     if (native && !context) return;
+    // 新结构不整组搬迁。没有节点自有文件或场景时，无需读取整个作品的引用。
+    if (native && !nodeData.some((data) => collectNodeOwnedReferences(data).size > 0)) return;
     const guard = native && projectId && context
       ? await (await import('./nativeNodeTrash')).createNativeNodeTrashGuard(projectId, context.deletedNodeIds).catch(() => null) : undefined;
     if (native && !guard) {
