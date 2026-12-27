@@ -1,7 +1,7 @@
 /**
  * mentionEditorTextSelection — 读取并设置引用编辑器的纯文本选区。
  */
-import { isChipEl, serializeDOM, ZWSP } from './mentionEditorDom';
+import { forEachMentionChild, isChipEl, serializeDOM, ZWSP } from './mentionEditorDom';
 
 interface DomPoint { node: Node; offset: number }
 interface SourceSpan { start: number; end: number; before: DomPoint; after: DomPoint; text?: Text }
@@ -26,7 +26,13 @@ function sourceMap(root: HTMLElement) {
   const walkChildren = (node: Node) => {
     const start = position;
     const children = [position];
-    for (const child of Array.from(node.childNodes)) { walk(child); children.push(position); }
+    forEachMentionChild(root, node, (child, index, newlineBefore) => {
+      if (newlineBefore) {
+        atomic(1, { node, offset: index }, { node: child, offset: 0 });
+      }
+      walk(child);
+      children.push(position);
+    });
     bounds.set(node, { start, end: position, children });
   };
   const walk = (node: Node) => {

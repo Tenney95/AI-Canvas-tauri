@@ -81,6 +81,50 @@ beforeEach(() => { currentRange = null; vi.stubGlobal('Node', { TEXT_NODE: 3, EL
 afterEach(() => vi.unstubAllGlobals());
 
 describe('引用编辑器的原文选区', () => {
+  it('浏览器插入的块级换行、空行和引用在保存与选区中占用相同偏移', () => {
+    const root = doc.createElement('div');
+    root.appendChild(text('甲'));
+    root.appendChild(doc.createElement('div')).appendChild(chip('image-id', '图'));
+    root.appendChild(doc.createElement('div')).appendChild(doc.createElement('br'));
+    const tail = root.appendChild(doc.createElement('div')).appendChild(text('乙😀'));
+    const prefix = '甲\n@{image-id:图}\n\n';
+    expect(serializeDOM(html(root))).toBe(prefix + '乙😀');
+    selected(tail, 0, 3);
+    expect(readMentionTextSelection(html(root))).toEqual({ start: prefix.length, end: prefix.length + 3 });
+    for (const offset of [1, 2, prefix.length - 1, prefix.length, prefix.length + 3]) {
+      selectMentionText(html(root), offset, offset);
+      expect(readMentionTextSelection(html(root))).toEqual({ start: offset, end: offset });
+    }
+  });
+
+  it('保留正文首尾空段，不给行内标签或零宽光标落点额外换行', () => {
+    const root = new TestNode(1, 'DIV', '', { 'data-node-mention-document': '' });
+    root.appendChild(doc.createElement('p')).appendChild(doc.createElement('br'));
+    const line = root.appendChild(doc.createElement('p'));
+    line.appendChild(text('甲'));
+    line.appendChild(doc.createElement('span')).appendChild(text('乙'));
+    root.appendChild(text(ZWSP));
+    root.appendChild(doc.createElement('div')).appendChild(doc.createElement('br'));
+    expect(serializeDOM(html(root))).toBe('\n甲乙\n');
+    expect(readMentionTextSelection(html(root))).toBeNull();
+    selectMentionText(html(root), 0, 4);
+    expect(readMentionTextSelection(html(root))).toEqual({ start: 0, end: 4 });
+    delete root.attrs['data-node-mention-document'];
+    expect(serializeDOM(html(root))).toBe('\n甲乙');
+  });
+
+  it('首行由独立 BR 占位时，下一段前不重复换行', () => {
+    const root = doc.createElement('div');
+    root.appendChild(doc.createElement('br'));
+    root.appendChild(doc.createElement('div')).appendChild(doc.createElement('br'));
+    const tail = root.appendChild(doc.createElement('div')).appendChild(text('乙'));
+    expect(serializeDOM(html(root))).toBe('\n\n乙');
+    selected(tail, 0, 1);
+    expect(readMentionTextSelection(html(root))).toEqual({ start: 2, end: 3 });
+    selectMentionText(html(root), 1, 2);
+    expect(readMentionTextSelection(html(root))).toEqual({ start: 1, end: 2 });
+  });
+
   it('胶囊显示名与令牌长度不同时，后续文字仍按原文定位，保留换行并忽略落点', () => {
     const root = doc.createElement('div');
     root.appendChild(text(`前${ZWSP}`));

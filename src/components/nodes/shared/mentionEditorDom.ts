@@ -260,8 +260,35 @@ export function syncMediaReferenceLabels(root: HTMLElement, metaMap: Map<string,
 // 保留编辑器现有调用入口，所有媒体标签统一由同一套同步逻辑处理。
 export const syncImageReferenceLabels = syncMediaReferenceLabels;
 
+export function isMentionLineBlock(node: Node): boolean {
+  const tag = (node as HTMLElement).tagName;
+  return tag === 'DIV' || tag === 'P';
+}
+
+/** 原生多行输入可能生成段落。序列化和原文选区都按段落边界计一次换行，空段里的 BR 只是占位。 */
+export function forEachMentionChild(
+  root: HTMLElement,
+  parent: Node,
+  visit: (child: Node, index: number, newlineBefore: boolean) => void,
+) {
+  const children = Array.from(parent.childNodes);
+  if (parent !== root && isMentionLineBlock(parent) && children.length === 1 && isBrEl(children[0])) return;
+  let previous: Node | undefined;
+  children.forEach((child, index) => {
+    const slot = child.nodeType === Node.TEXT_NODE && !/[^\u200B]/.test(child.textContent || '');
+    // Chromium 的首个空行会写成与下一段同级的 BR，它本身已贡献换行。
+    const newlineBefore = !slot && !!previous && !isBrEl(previous) && (isMentionLineBlock(previous) || isMentionLineBlock(child));
+    visit(child, index, newlineBefore);
+    if (!slot) previous = child;
+  });
+}
+
 export function serializeDOM(root: HTMLElement): string {
   let result = '';
+  const walkChildren = (parent: Node) => forEachMentionChild(root, parent, (child, _index, newlineBefore) => {
+    if (newlineBefore) result += '\n';
+    walk(child);
+  });
   const walk = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       result += node.textContent || '';
@@ -289,17 +316,15 @@ export function serializeDOM(root: HTMLElement): string {
     } else if (element.hasAttribute('data-wf-id')) {
       result += `@wf{${element.getAttribute('data-wf-id') || ''}|${element.getAttribute('data-wf-title') || ''}|${element.getAttribute('data-wf-type') || 'prompt'}}(`;
       const valueElement = element.querySelector('.prompt-chip-wf-value');
-      if (valueElement) {
-        for (const child of Array.from(valueElement.childNodes)) walk(child);
-      }
+      if (valueElement) walkChildren(valueElement);
       result += ')';
     } else if (element.tagName === 'BR') {
       result += '\n';
     } else {
-      for (const child of Array.from(node.childNodes)) walk(child);
+      walkChildren(node);
     }
   };
-  for (const child of Array.from(root.childNodes)) walk(child);
+  walkChildren(root);
   const text = result.split(ZWSP).join('');
   return root.hasAttribute?.('data-node-mention-document') || root.hasAttribute?.('data-node-body-mention-preview')
     ? text : text.replace(/\n+$/, '');
