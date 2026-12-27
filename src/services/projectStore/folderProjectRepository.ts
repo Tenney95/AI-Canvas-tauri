@@ -58,6 +58,7 @@ import type {
   OpenedProjectResult,
   ProjectMetaSnapshot,
   ProjectWriteOp,
+  RegistryEntry,
   RegisterOpenMode,
 } from './types';
 import { withProjectTextModel } from '../projectModelSettings';
@@ -136,6 +137,8 @@ interface CachedOverviewSummary {
   project: ProjectRecord;
   episodes: EpisodeRecord[];
   canvasIds: string[];
+  /** 恢复旧备份后，登记信息可能仍指向恢复前的版本。只记下已和正文核对过的差异。 */
+  staleRegistry?: Pick<RegistryEntry, 'name' | 'kind' | 'updatedAt'>;
 }
 
 /** 本机轻量目录成员缓存（仅存 ID/名称/时间，不存节点正文），确保离线盘启动 0 外部 IO。 */
@@ -212,6 +215,7 @@ export function clearPersistedFolderCanvasCache(projectId?: string): void {
 function cacheOverviewMembers(overview: FolderProjectOverview): void {
   if (!overview.project) return;
   const project = overview.project;
+  const entry = getRegisteredFolderEntry(project.id);
   const canvasIds = overview.canvases.map((c) => c.id);
   const episodeIds = overview.episodes.map((e) => e.id);
   registerFolderProjectMembers(project.id, [...episodeIds, ...canvasIds]);
@@ -219,6 +223,8 @@ function cacheOverviewMembers(overview: FolderProjectOverview): void {
     project,
     episodes: overview.episodes,
     canvasIds,
+    ...(entry && (entry.updatedAt > project.updatedAt || entry.name !== project.name || entry.kind !== project.kind)
+      ? { staleRegistry: { name: entry.name, kind: entry.kind, updatedAt: entry.updatedAt } } : {}),
   });
 }
 
@@ -423,7 +429,9 @@ export async function listFolderProjectIdentities(): Promise<FolderProjectIdenti
   for (const entry of entries) {
     const cached = cachedOverviews[entry.projectId];
     if (cached && cached.project?.id === entry.projectId) {
-      const mergedProject: ProjectRecord = {
+      const stale = cached.staleRegistry;
+      const useOverview = stale && stale.updatedAt === entry.updatedAt && stale.name === entry.name && stale.kind === entry.kind;
+      const mergedProject: ProjectRecord = useOverview ? { ...cached.project } : {
         ...cached.project,
         name: entry.name,
         kind: entry.kind,

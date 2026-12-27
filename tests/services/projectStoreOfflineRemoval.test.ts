@@ -5,6 +5,8 @@ import {
   createNativeProject, listNativeProjectIdentities, listNativeProjects,
 } from '../../src/services/indexedDb/nativeProjectRepository';
 import * as registry from '../../src/services/projectStore/registryCache';
+import * as client from '../../src/services/projectStore/client';
+import { listFolderProjectIdentities } from '../../src/services/projectStore/folderProjectRepository';
 import { createProjectNavigationActions } from '../../src/store/projects/projectNavigationActions';
 import type { ProjectNavigationContext } from '../../src/store/store.projects';
 import type { AppState } from '../../src/store/useAppStore';
@@ -95,6 +97,41 @@ async function fixture(status = 'offline', rootPath = '/Volumes/项目/已移走
   return { invoke, state, locks, remove, restore: () => { registered = true; },
     refresh: actions.refreshProjectCatalog, loadProjectCatalog };
 }
+
+describe('目录缓存与备份恢复', () => {
+  it.each(['目录项目', '恢复前的名称'])('重复加载保留备份中的真实身份，登记名称为 %s', async (name) => {
+    const { invoke } = await fixture('online');
+    const project = { id: projectId, name, kind: 'standalone', updatedAt: 1 };
+    const read = vi.spyOn(client, 'projectStoreRead').mockResolvedValue({
+      project, episodes: [], canvases: [{ id: canvas }],
+    });
+    try {
+      const [first] = await listFolderProjectIdentities();
+      expect(first.project).toEqual(project);
+      expect(await listFolderProjectIdentities()).toEqual([first]);
+      expect(read).toHaveBeenCalledOnce();
+      expect(values.get(overviewKey)).not.toContain('/Volumes/');
+
+      const next = { ...registry.getRegisteredFolderEntry(projectId)!, updatedAt: 3, name: '随后更新' };
+      invoke.mockResolvedValueOnce([next]);
+      const [changed] = await listFolderProjectIdentities();
+      expect(changed.project).toEqual({ ...project, updatedAt: 3, name: '随后更新' });
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('旧版摘要仍采用后续登记信息，无须读取离线工程库', async () => {
+    const { invoke } = await fixture();
+    values.set(overviewKey, JSON.stringify({
+      [projectId]: { project: { id: projectId, name: '旧名称', kind: 'series', updatedAt: 1 }, episodes: [], canvasIds: [canvas] },
+    }));
+    const [cached] = await listFolderProjectIdentities();
+    expect(cached.project).toMatchObject({ name: '目录项目', kind: 'standalone', updatedAt: 2 });
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['project_store_list']);
+  });
+});
 
 describe('脱机目录只移除本机登记', () => {
   it.each([
