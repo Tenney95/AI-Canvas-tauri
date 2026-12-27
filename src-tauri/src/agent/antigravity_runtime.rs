@@ -259,6 +259,14 @@ pub struct ChatSession {
     pub session_id: Option<String>,
 }
 
+#[cfg(unix)]
+impl Drop for ChatSession {
+    fn drop(&mut self) {
+        // A duplicate descriptor can outlive the session that owns the lock.
+        let _ = fs2::FileExt::unlock(&self._lease);
+    }
+}
+
 fn chat_scope(identity: &str, project: &str, conversation: &str, first_message: &str) -> String {
     let mut hash = Sha256::new();
     for part in ["acp-chat-v1", identity, project, conversation, first_message] {
@@ -1922,9 +1930,13 @@ mod tests {
         assert!(ChatSession::open(&root, "fp1", "proj", "conv", "first").is_err());
         assert!(session.bind("../escape").is_err());
         session.bind("sess_abc123").unwrap();
+        #[cfg(unix)]
+        let duplicate = session._lease.try_clone().unwrap();
         drop(session);
 
         let resumed = ChatSession::open(&root, "fp1", "proj", "conv", "first").unwrap();
+        #[cfg(unix)]
+        drop(duplicate);
         assert_eq!(resumed.session_id.as_deref(), Some("sess_abc123"));
         assert!(resumed.bind("sess_other").is_err());
         drop(resumed);
