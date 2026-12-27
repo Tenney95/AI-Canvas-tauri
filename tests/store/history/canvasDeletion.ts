@@ -326,6 +326,54 @@ export function registerCanvasDeletionTests({ fileMocks, nodeExitMocks, node, gr
     expect(fileMocks.deleteNodeFiles.mock.calls[1][0].every((item) => item.filePath === undefined)).toBe(true);
   });
 
+  it.each(['相邻视频尺寸回填', '其他节点移动', '重新加入同一节点', '切换项目'] as const)(
+    '重做删除先落画布再启动附件暂存，等待期间不覆盖%s', async (change) => {
+      const audio = { ...node('audio', { type: 'ai-audio', filePath: 'project/声音.wav' }), type: 'ai-audio' };
+      const video = { ...node('video', { type: 'ai-video', nodeWidth: 280, nodeHeight: 160 }), type: 'ai-video' };
+      const nodes = [audio, video];
+      const history = [nodes, [video]].map((items) => ({ nodes: items, groups: [], edges: [] }));
+      useAppStore.setState({ currentProjectId: 'project-1', nodes, history, historyIndex: -1 });
+      let during: { ids: string[]; index: number } | undefined;
+      let eligible: boolean | undefined;
+      fileMocks.deleteNodeFiles.mockImplementationOnce(async (_files, _keep, _project, _folders, context) => {
+        const state = useAppStore.getState();
+        during = { ids: state.nodes.map((item) => item.id), index: state.historyIndex };
+        await Promise.resolve();
+        if (change === '相邻视频尺寸回填') {
+          state.updateNodeDataTransient(video.id, { videoWidth: 320, videoHeight: 180, nodeWidth: 284, nodeHeight: 160 });
+        } else if (change === '其他节点移动') {
+          state.updateNodePositionTransient(video.id, { x: 56, y: 32 });
+        } else if (change === '重新加入同一节点') {
+          useAppStore.setState({ nodes });
+        } else {
+          useAppStore.setState({ currentProjectId: 'project-2', nodes: [node('different')], history: [], historyIndex: -1 });
+        }
+        eligible = context!.getLiveKeepPaths() !== null;
+      });
+
+      const completed = await useAppStore.getState().redo();
+      expect(during).toEqual({ ids: ['video'], index: 0 });
+      expect(completed).toBe(true);
+      expect(fileMocks.deleteNodeFiles).toHaveBeenCalledOnce();
+      const latest = useAppStore.getState();
+      if (change === '切换项目') {
+        expect(eligible).toBe(false);
+        expect(latest.currentProjectId).toBe('project-2');
+        expect(latest.nodes.map((item) => item.id)).toEqual(['different']);
+        expect(latest.historyIndex).toBe(-1);
+      } else if (change === '重新加入同一节点') {
+        expect(eligible).toBe(false);
+        expect(latest.nodes).toEqual(nodes);
+      } else {
+        expect(eligible).toBe(true);
+        expect(latest.historyIndex).toBe(0);
+        expect(latest.nodes).toHaveLength(1);
+        if (change === '相邻视频尺寸回填') expect(latest.nodes[0].data.nodeWidth).toBe(284);
+        else expect(latest.nodes[0].position).toEqual({ x: 56, y: 32 });
+      }
+    },
+  );
+
   it.each(['undo', 'redo'] as const)('keeps queued %s out of a switched and reopened canvas', async (action) => {
     const child = node('incoming', { status: 'loading' });
     useAppStore.setState({ currentProjectId: 'project-1', nodes: [child] });

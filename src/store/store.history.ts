@@ -736,17 +736,12 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
     removedNodes.filter((node) => node.data.artifactId).forEach((node) => {
       fileService.collectNodeFileReferences(node.data).forEach((path) => keepReferences.add(path));
     });
-    await fileService.deleteNodeFiles(
-      removedNodes.filter((node) => !node.data.artifactId).map((node) => node.data), keepReferences, projectId,
-      fileService.deletedGroupFolderNames(groups, new Set(removedNodes.map((node) => node.id))),
-      createNodeFileDeletionContext(get, nodes, new Set(removedNodes.map((node) => node.id)), projectId, isCurrent),
-    );
-
     const latest = get();
     const latestSnapshot = createSnapshot(latest.nodes, latest.edges, latest.groups);
     if (!isCurrent() || latest.history !== history
       || latest.historyIndex !== historyIndex || !isSameStructure(latestSnapshot, current)) return false;
 
+    // 先同步提交重做。文件移动后再因布局或历史变化放弃提交，会让仍在画布上的节点丢失原件。
     const restored = restoreStructuralSnapshot(entry, latestSnapshot);
     set({
       nodes: restored.nodes,
@@ -754,10 +749,17 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
       groups: restored.groups,
       historyIndex: targetIndex - 1,
     });
-    if (get().projectExecutionContext?.kind === 'canvas' && removedNodes.length === 1
+    const removedIds = new Set(removedNodes.map((node) => node.id));
+    const stillRemoved = () => isCurrent() && !get().nodes.some((node) => removedIds.has(node.id));
+    await fileService.deleteNodeFiles(
+      removedNodes.filter((node) => !node.data.artifactId).map((node) => node.data), keepReferences, projectId,
+      fileService.deletedGroupFolderNames(groups, removedIds),
+      createNodeFileDeletionContext(get, nodes, removedIds, projectId, stillRemoved),
+    );
+    if (removedNodes.length === 1 && stillRemoved() && get().projectExecutionContext?.kind === 'canvas'
       && (isGeneratedVideoForTrash(removedNodes[0])
         || removedNodes[0].type === 'ai-image' && isNativeMediaResultArtifact(removedNodes[0].data.artifactId))) {
-      await recycleDeletedGeneration(get, removedNodes[0], isCurrent);
+      await recycleDeletedGeneration(get, removedNodes[0], stillRemoved);
     }
     return true;
   }),
