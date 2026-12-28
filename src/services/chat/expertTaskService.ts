@@ -202,6 +202,8 @@ export async function runExpertReview(
 
   let inputTokens = 0;
   let outputTokens = 0;
+  let complete = false;
+  let invalid = false;
   try {
     const response = await streamAssistantReply({
       systemPrompt: [
@@ -218,9 +220,17 @@ export async function runExpertReview(
         if (event.type === 'usage') {
           inputTokens += event.inputTokens ?? 0;
           outputTokens += event.outputTokens ?? 0;
+        } else if (event.type === 'done') {
+          complete = event.finishReason === 'stop';
+        } else if (event.type === 'error' || event.type === 'tool.call.delta' || event.type === 'tool.call.final') {
+          invalid = true;
         }
       },
     });
+    signal.throwIfAborted();
+    if (!complete || invalid) {
+      throw new ExpertTaskError('EXPERT_INCOMPLETE_RESULT', '专家未返回完整的纯文本审阅结果');
+    }
     const result = sanitizeText(response, MAX_EXPERT_RESULT_CHARS, true);
     if (!result) throw new ExpertTaskError('EXPERT_EMPTY_RESULT', '专家模型返回空结果');
 

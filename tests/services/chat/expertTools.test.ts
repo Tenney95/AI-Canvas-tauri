@@ -73,6 +73,7 @@ beforeEach(() => {
   streamAssistantReplyMock.mockReset();
   streamAssistantReplyMock.mockImplementation(async ({ onEvent }) => {
     onEvent({ type: 'usage', inputTokens: 10, outputTokens: 5 });
+    onEvent({ type: 'done', finishReason: 'stop' });
     return '结构清晰，未发现阻断。';
   });
 });
@@ -136,6 +137,53 @@ describe('expertTaskService', () => {
     });
     expect(child?.budget).toMatchObject({ maxModelRounds: 1, maxToolCalls: 0 });
     expect(child?.metrics).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+  });
+
+  it.each([
+    ['截断', [{ type: 'done', finishReason: 'length' }]],
+    ['缺少结束信号', []],
+    ['异常结束', [{ type: 'done', finishReason: 'error' }]],
+    ['取消结束', [{ type: 'done', finishReason: 'canceled' }]],
+    ['错误后正常结束', [{ type: 'error', code: 'failed', message: '中断', retryable: false }, { type: 'done', finishReason: 'stop' }]],
+    ['工具片段', [{ type: 'tool.call.delta', callId: 'c', delta: '{}' }, { type: 'done', finishReason: 'stop' }]],
+    ['工具提案', [{ type: 'tool.call.final', call: { callId: 'c', toolId: 'canvas_query', input: {} } }, { type: 'done', finishReason: 'stop' }]],
+  ] as const)('专家审阅遇到%s时不向父任务交付结论，保留本次用量', async (_, events) => {
+    streamAssistantReplyMock.mockImplementationOnce(async ({ onEvent }) => {
+      onEvent({ type: 'usage', inputTokens: 20, outputTokens: 6 });
+      for (const event of events) onEvent(event);
+      return '仅有部分审阅内容';
+    });
+    const [unregister] = registerExpertAgentTools();
+    try {
+      const result = await getAgentTool('agent_run_expert_review')!.execute({
+        taskId: 'parent-1', projectId: 'project-1', conversationId: 'conversation-1',
+        mode: 'autonomous', signal: new AbortController().signal,
+      }, { role: 'workflow_risk' });
+      expect(result).toMatchObject({ status: 'error', errorCode: 'EXPERT_INCOMPLETE_RESULT', retryable: false });
+      const child = useAppStore.getState().agentTasks.find((item) => item.parentTaskId === 'parent-1');
+      expect(child).toMatchObject({
+        status: 'failed', steps: [], modelRounds: 1, toolCallCount: 0,
+        metrics: { inputTokens: 20, outputTokens: 6 },
+      });
+      expect(JSON.stringify({ result, child })).not.toContain('仅有部分审阅内容');
+      expect(streamAssistantReplyMock).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+    }
+  });
+
+  it('preserves a stop requested as the expert finishes', async () => {
+    const controller = new AbortController();
+    streamAssistantReplyMock.mockImplementationOnce(async ({ onEvent }) => {
+      onEvent({ type: 'done', finishReason: 'stop' });
+      controller.abort();
+      return '迟到的专家结论';
+    });
+    await expect(runExpertReview('parent-1', 'asset_reuse', controller.signal))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    const child = useAppStore.getState().agentTasks.find((item) => item.parentTaskId === 'parent-1');
+    expect(child).toMatchObject({ status: 'stopped', errorCode: 'EXPERT_TASK_STOPPED', steps: [] });
+    expect(child?.resultSummary).toBeUndefined();
   });
 
   it('rejects unknown roles and nested experts', async () => {
