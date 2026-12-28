@@ -123,6 +123,32 @@ it('面板与节点历史、筛选和导出共用确定性记录，另一画布�
   expect(io.display).toHaveBeenCalledOnce();
 });
 
+it('同页 16 条图片历史在面板、节点和导出中都按原顺序获得已核验的预览', async () => {
+  const images = Array.from({ length: 16 }, (_, n) => {
+    const original = candidate(n);
+    const relativePath = `剧照-${n}.png`;
+    return { ...original, storage: 'project-root-image-v1', relativePath,
+      entry: { ...original.entry, output: relativePath, mediaUrl: relativePath } };
+  });
+  io.read.mockResolvedValue(images);
+  let active = 0;
+  io.rootImage.mockImplementation(async (_root: string, { relativePath }: { relativePath: string }) => {
+    if (active >= 8) throw new Error('文件任务队列已满，请稍后重试');
+    active++;
+    await Promise.resolve();
+    active--;
+    return { relativePath, filePath: `/fixture/${relativePath}`, url: `asset:///fixture/${relativePath}` };
+  });
+  const service = await import('../../../src/services/indexedDbService');
+  const expected = [...images].reverse().map(({ entry, relativePath }) => ({
+    id: entry.id, filePath: `/fixture/${relativePath}`, mediaUrl: `asset:///fixture/${relativePath}`,
+  }));
+  const { records } = await service.getHistoryEntriesPage(canvasId, 16);
+  expect(records).toMatchObject(expected);
+  expect(await service.getNodeHistoryEntries(canvasId, 'original-node')).toMatchObject(expected);
+  expect(await service.getHistoryEntriesForExport(canvasId)).toMatchObject(expected);
+});
+
 it.each(['字节变化', '缺少原回执'] as const)('根目录图片历史已投影后仍拒绝%s', async (failure) => {
   const original = candidate();
   const relativePath = '傻狍子.png';

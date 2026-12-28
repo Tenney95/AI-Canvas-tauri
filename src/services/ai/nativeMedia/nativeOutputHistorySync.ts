@@ -164,7 +164,7 @@ export async function hydrateNativeOutputHistoryRecords(canvasId: string, record
       && (candidate.storage === 'project-root-image-v1' && proofIds.has(candidate.entry.id)
         || candidate.storage === 'project-root-video-v1' && videoIds.has(candidate.entry.id)) ? [[candidate.entry.id, candidate] as const] : []) : []);
   let placements: ReturnType<typeof listNamedImagePlacements> | undefined;
-  return Promise.all(records.map(async (record) => {
+  const hydrate = async (record: HistoryRecord): Promise<HistoryRecord> => {
     if (record.projectId !== canvasId || !record.relativePath || !record.storageRootRef) return record;
     if (safeExchangePath(record.relativePath) !== record.relativePath) throw new Error('输出历史文件身份无效');
     const proof = proofs.get(record.id);
@@ -197,5 +197,12 @@ export async function hydrateNativeOutputHistoryRecords(canvasId: string, record
     const filePath = joinPath(await display.directory(record.storageRootRef), record.relativePath);
     const mediaUrl = await getAssetUrlFromPath(filePath);
     return { ...record, filePath, mediaUrl, output: record.nodeType === 'ai-text' ? record.output : mediaUrl };
-  }));
+  };
+  // 一页 16 张图同时核验会占满原生素材扫描队列，分批读取并保留历史顺序。
+  const hydrated: HistoryRecord[] = [];
+  const batchSize = 4;
+  for (let offset = 0; offset < records.length; offset += batchSize) {
+    hydrated.push(...await Promise.all(records.slice(offset, offset + batchSize).map(hydrate)));
+  }
+  return hydrated;
 }
