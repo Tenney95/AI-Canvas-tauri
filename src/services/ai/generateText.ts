@@ -31,7 +31,7 @@ import {
   resolveNativeTextChatProtocol,
   type ChatApiMessage,
 } from './chatApiProtocol';
-import type { ChatApiProtocol } from '../../types';
+import type { ChatApiProtocol, ProviderModelSelection } from '../../types';
 import { resolvePluginModelProtocol } from './pluginModelProtocol';
 import { hasVisionInputCapability, resolveTextModelContextSpec } from './textModelCapabilities';
 import { expandMiniMaxH3Prompt } from './minimaxH3Prompt';
@@ -44,6 +44,14 @@ interface TextVideoInput {
   reference: MediaReference;
   assertCurrent: () => void;
   prepareFrameFallback: (signal: AbortSignal) => Promise<{ imageUrl: string; context: string }>;
+}
+
+function assertImageInputEnabled(modalities: ProviderModelSelection['inputModalities'], videoInput?: TextVideoInput) {
+  // 旧连接未声明输入能力时仍允许直接传图，只拦截明确的仅文本配置。
+  if (modalities === undefined || modalities.includes('image')) return;
+  const message = t('当前模型未启用图片输入，请移除图片或选择支持图片输入的文本模型');
+  if (videoInput) throw new TextVideoInputError(message);
+  throw new Error(message);
 }
 
 export async function generateText(params: AIGenerateParams, videoInput?: TextVideoInput): Promise<string> {
@@ -124,6 +132,9 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
     const references = mergeMediaReferences(media.references,
       videoInput ? connected.filter((reference) => reference.kind === 'image') : connected);
     if (references.some((reference) => reference.kind !== 'image')) throw new Error('Muse 文本问答仅支持文本与图片，不支持视频或音频引用');
+    if (references.length || params.imageUrls?.length || videoInput) {
+      assertImageInputEnabled(config.providers.muse.selectedModels?.find((item) => item.id === MUSE_TEXT_MODEL)?.inputModalities, videoInput);
+    }
     const frames = await videoInput?.prepareFrameFallback(params.signal ?? new AbortController().signal);
     const images = [...new Set([...getMediaReferenceUrls(references, 'image', 'local'), ...(params.imageUrls ?? []), ...(frames ? [frames.imageUrl] : [])])];
     videoInput?.assertCurrent();
@@ -261,7 +272,9 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
     if (videoInput && !nativeVideo && profile?.preset === 'custom') {
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     }
-    if (videoInput && !nativeVideo && !hasVisionInputCapability(generalModel ?? { modelId: modelName })) {
+    const inputModalities = generalModel ? generalModel.inputModalities
+      : config.providers[providerConfigId]?.selectedModels?.find((item) => item.id === modelName)?.inputModalities;
+    if (videoInput && !nativeVideo && !hasVisionInputCapability({ modelId: modelName, inputModalities })) {
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     }
     assertVideoCurrent();
@@ -269,6 +282,9 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
     lease?.assertActive();
     signal.throwIfAborted();
     if (!resolvedPrompt.textContent.trim()) throw new Error('提示词不能为空');
+    if (params.imageUrls?.length || typeof resolvedPrompt.content !== 'string') {
+      assertImageInputEnabled(inputModalities, videoInput);
+    }
 
     if (videoInput && !nativeVideo && !usesVolcengineTos) {
       const attachedImages = typeof resolvedPrompt.content === 'string' ? 0

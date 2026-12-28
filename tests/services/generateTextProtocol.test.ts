@@ -147,6 +147,43 @@ it('sends all five reference images through the native Responses text-node path'
     .toEqual(images.map((url) => ({ type: 'input_image', image_url: url, detail: 'auto' })));
 });
 
+describe('文本模型显式关闭图片输入', () => {
+  it.each(['general', 'apimart', 'muse'] as const)('%s 不上传或发送直接附图和提示词引用的图片', async (provider) => {
+    const connectionId = provider === 'general' ? 'vision-connection' : provider;
+    const id = provider === 'muse' ? 'muse-chat' : 'deepseek-flash';
+    const model = provider === 'general' ? 'general/saved' : `${provider}/${id}`;
+    const imageUrl = 'data:image/png;base64,AQID';
+    useAppStore.setState((state) => ({
+      nodes: [{ id: 'picture', type: 'ai-image', position: { x: 0, y: 0 },
+        data: { type: 'ai-image', label: '参考图', imageUrl } }],
+      config: { ...state.config,
+        providers: { [connectionId]: { name: '测试', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1',
+          catalogId: provider === 'general' ? 'volcengine' : provider,
+          selectedModels: [{ id, name: id, category: 'text', provider: connectionId, inputModalities: ['text'] }] } },
+        generalModels: [{ id: 'saved', name: id, modelId: id, category: 'text',
+          providerConfigId: connectionId, inputModalities: ['text'] }],
+      },
+    }));
+    const upload = vi.spyOn(imageUtils, 'resolveContentImageUrls');
+    const encode = vi.spyOn(imageUtils, 'resolveChatContentImageDataUrls');
+    const muse = vi.spyOn(await import('../../src/services/ai/museTextService'), 'streamMuseText').mockResolvedValue('错误发送');
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await expect(generateText({ provider, model, prompt: '分析图片', imageUrls: [imageUrl] })).rejects.toThrow('未启用图片输入');
+      await expect(generateText({ provider, model, prompt: '分析 @{picture:参考图}' })).rejects.toThrow('未启用图片输入');
+      expect(upload).not.toHaveBeenCalled();
+      expect(encode).not.toHaveBeenCalled();
+      expect(muse).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      upload.mockRestore();
+      encode.mockRestore();
+      muse.mockRestore();
+    }
+  });
+});
+
 describe('director previs video input through text generation', () => {
   const reference: MediaReference = {
     kind: 'video', origin: 'prompt', role: 'reference', sourceNodeId: 'video-node',

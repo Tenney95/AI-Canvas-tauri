@@ -1432,6 +1432,7 @@ const settings = {
   "选择 {name} 的模型分类": "Select category for {name}",
   "分类": "Category",
   "支持图片输入": "Supports image input",
+  "当前模型未启用图片输入，请移除图片或选择支持图片输入的文本模型": "Image input is disabled for this model. Remove the images or select a text model that accepts images.",
   "上下文窗口（token）": "Context window (tokens)",
   "留空则按模型 ID 推断": "Leave blank to infer from model ID",
   "Agent 选型说明": "Model guidance for agents",
