@@ -754,6 +754,16 @@ describe('appearance themes', () => {
     expect(light?.edge.color).toBe('#B1B1B7');
   });
 
+  it.each(['minimal', 'nebula'] as const)('保留旧版 %s 画布，未被新版默认配色或性能模式覆盖', (canvasBackground) => {
+    for (const performanceMode of [false, true]) {
+      const config: AppConfig = { providers: {}, theme: 'system', canvasBackground, performanceMode };
+      const theme = migrateLegacyAppearance(config);
+      expect(theme.mode).toBe('system');
+      expect(theme.canvas.kind).toBe(canvasBackground);
+      expect(normalizeAppearanceTheme(theme).canvas.kind).toBe(canvasBackground);
+    }
+  });
+
   it('maps legacy canvas settings into one complete appearance snapshot', () => {
     const config = {
       providers: {},

@@ -5,9 +5,9 @@ import type { AppConfig, AppearanceTheme } from '../../types';
 import { getBuiltinAppearanceTheme } from './appearanceDefaults';
 
 function legacyCanvasKind(config: AppConfig): AppearanceTheme['canvas']['kind'] {
-  if (config.canvasBackground === 'solar-system') return 'solar-system';
-  if (config.canvasBackground === 'frosted-glass') return 'frosted-glass';
-  if (config.canvasBackground === 'custom' && config.customBackgroundUrl) return 'image';
+  const kind = config.canvasBackground;
+  if (kind === 'solar-system' || kind === 'frosted-glass' || kind === 'minimal' || kind === 'nebula') return kind;
+  if (kind === 'custom' && config.customBackgroundUrl) return 'image';
   return 'color';
 }
 
