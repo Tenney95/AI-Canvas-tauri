@@ -1043,9 +1043,18 @@ async function resolvePromptReferences(
 /** 图片生成兼容入口：图片 URL 独立提取，视频/音频仍按旧行为内联到 prompt。 */
 export async function resolvePromptWithImageRefs(
   rawPrompt: string,
-  options: { preferLocalImages?: boolean; preserveBindings?: boolean; cameraSettings?: CameraGenerationSettings; signal?: AbortSignal; includeScriptImages?: boolean } = {},
+  options: {
+    preferLocalImages?: boolean;
+    preserveBindings?: boolean;
+    cameraSettings?: CameraGenerationSettings;
+    signal?: AbortSignal;
+    includeScriptImages?: boolean;
+    /** 仅核对引用身份，跳过图片读取、裁切和标注合成。 */
+    metadataOnly?: boolean;
+  } = {},
 ): Promise<{ prompt: string; imageUrls: string[]; segments?: PromptMediaSegment[] }> {
-  const result = await resolvePromptReferences(rawPrompt, false, options.preserveBindings, options.preferLocalImages, options.cameraSettings, options.signal, options.includeScriptImages);
+  const result = await resolvePromptReferences(rawPrompt, false, options.preserveBindings, options.preferLocalImages,
+    options.cameraSettings, options.signal, options.includeScriptImages, options.metadataOnly);
   return { prompt: result.prompt, imageUrls: options.preferLocalImages
     ? getMediaReferenceUrls(result.references, 'image', 'local') : result.imageUrls,
     ...(result.segments ? { segments: result.segments } : {}) };

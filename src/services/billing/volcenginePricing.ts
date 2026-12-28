@@ -22,6 +22,12 @@ function modelFamily(modelId: string): string {
   return name.replace(/-\d{6,}$/, '').replace(/(seedance-\d)\.(\d)/, '$1-$2');
 }
 
+const SEEDREAM_PRO = 'doubao-seedream-5-0-pro';
+
+export function usesVolcengineImageInputPricing(modelId: string): boolean {
+  return modelFamily(modelId) === SEEDREAM_PRO;
+}
+
 export function quoteVolcengineImage(input: {
   modelId: string;
   inputImageCount: number;
@@ -39,7 +45,7 @@ export function quoteVolcengineImage(input: {
     priceVersion: VOLCENGINE_PRICE_VERSION,
     rule: `${family}: ${flatPrice} 微元/张`,
   };
-  if (family === 'doubao-seedream-5-0-pro') {
+  if (family === SEEDREAM_PRO) {
     if (!input.width || !input.height) return { amountMicros: null, reason: '自适应尺寸尚未确定，无法匹配像素档', priceVersion: VOLCENGINE_PRICE_VERSION, rule: family };
     const large = input.width * input.height > 2_610_000;
     const outputPrice = input.scene === 'layer-split'

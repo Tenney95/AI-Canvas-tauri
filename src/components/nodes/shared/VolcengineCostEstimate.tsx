@@ -4,10 +4,12 @@
 import { Icon } from '@iconify/react';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { shallow } from 'zustand/vanilla/shallow';
 import type { BaseNodeData } from '../../../types';
 import { useT } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import { getCanvasNodeById } from '../../../utils/canvasRenderProjection';
+import { resolveGenerationNodeData } from '../../../utils/nodeGeneration';
 import { DEFAULT_VIDEO_FPS, mapImageDimensions } from '../../../services/aiDimensions';
 import { normalizeSeedreamSize } from '../../../services/ai/helpers';
 import { getImageCapability } from '../../../services/ai/mediaModelCapabilities';
@@ -15,7 +17,9 @@ import { METASO_EXTERNAL_URL, METASO_H3_VIDEO } from '../../../services/ai/provi
 import { getVolcengineSeedanceCapability, isVolcengineSeedance25Model } from '../../../services/ai/volcengineVideoModels';
 import { estimateMetasoSeedanceMicros, fetchMetasoH3YuanPerCredit, fetchMetasoVideoCredits, getMetasoSeedanceRates,
   METASO_QUOTE_TTL_MS, resolveMetasoQuoteMedia, resolveMetasoVideoPricingModel } from '../../../services/billing/metasoSeedancePricing';
-import { quoteVolcengineImage, quoteVolcengineVideo, formatCny } from '../../../services/billing/volcenginePricing';
+import { quoteVolcengineImage, quoteVolcengineVideo, formatCny, usesVolcengineImageInputPricing,
+  type PriceQuote } from '../../../services/billing/volcenginePricing';
+import { estimateVolcengineImageJobs } from '../../../services/billing/volcengineImageEstimate';
 import { openExternal } from '../../settings/providerConnection/providerConnectionShared';
 
 function CostEstimateAction({ label, title, accessibleLabel, onClick }: {
@@ -115,6 +119,50 @@ function MetasoCostEstimate({ data, modelRef }: { data: BaseNodeData; modelRef: 
     onClick={() => void openExternal(METASO_EXTERNAL_URL)} />;
 }
 
+function VolcengineEstimateAction({ label, explanation, onOpenRecords }: {
+  label: string; explanation: string; onOpenRecords: () => void;
+}) {
+  return <CostEstimateAction
+    label={label}
+    title={`${explanation} 点击查看火山方舟用量记录；最终扣费以方舟账单为准。`}
+    accessibleLabel={`${label}，查看火山方舟用量记录`}
+    onClick={onOpenRecords}
+  />;
+}
+
+function ReferenceImageEstimate({ data, width, height, onOpenRecords }: {
+  data: BaseNodeData; width: number; height: number; onOpenRecords: () => void;
+}) {
+  const view = useAppStore(useShallow((state) => {
+    const nodeId = state.activeNodeId;
+    const projectId = state.currentProjectId;
+    if (!nodeId || !projectId) return null;
+    const active = getCanvasNodeById(state.nodes, nodeId);
+    if (!active || !shallow(resolveGenerationNodeData(active.data), data)) return null;
+    return {
+      nodeId, projectId, revision: state.getCurrentRevision(), epoch: state.projectExecutionContext?.runtimeEpoch,
+      settings: state.projects.find(({ id }) => id === projectId)?.settings, customStyles: state.customStyles,
+      nodes: state.nodes, dramaAssets: state.dramaAssets,
+    };
+  }));
+  // 即便参数改回原值，也只显示本次节点和引用快照的估价。
+  const input = useMemo(() => view && { data, width, height }, [data, width, height, view]);
+  const [result, setResult] = useState<{ input: NonNullable<typeof input>; quote: PriceQuote }>();
+  useEffect(() => {
+    if (!input) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void estimateVolcengineImageJobs(input.data, { width: input.width, height: input.height }, signal)
+      .then((quote) => { if (!signal.aborted) setResult({ input, quote }); })
+      .catch(() => { /* 引用暂不可用时保留待估价，不能把缺失的输入视作免费。 */ });
+    return () => controller.abort();
+  }, [input]);
+
+  const quote = result?.input === input ? result.quote : undefined;
+  const label = quote?.amountMicros == null ? '待估价' : `预计 ${formatCny(quote.amountMicros)}`;
+  return <VolcengineEstimateAction label={label} explanation={quote?.reason ?? '待估价'} onOpenRecords={onOpenRecords} />;
+}
+
 export default function NodeCostEstimate({ data, onOpenRecords }: { data: BaseNodeData; onOpenRecords: () => void }) {
   if (data.workflowId || !data.model) return null;
   if (data.provider === 'general' && data.type === 'ai-video') return <MetasoCostEstimate data={data} modelRef={data.model} />;
@@ -127,6 +175,9 @@ export default function NodeCostEstimate({ data, onOpenRecords }: { data: BaseNo
   const preset = getImageCapability(modelId)?.dimensionPresets?.[normalizedSize]?.[ratio];
   const dimensions = ['自适应', 'auto', 'adaptive'].includes(ratio) ? undefined
     : preset ? { width: preset[0], height: preset[1] } : mapImageDimensions(normalizedSize, ratio);
+  if (!video && dimensions && usesVolcengineImageInputPricing(modelId)) {
+    return <ReferenceImageEstimate data={data} {...dimensions} onOpenRecords={onOpenRecords} />;
+  }
   const hasInputVideo = data.videoReferences?.some((item) => item.mediaKind === 'video') || false;
   const hasFrameReference = data.videoReferences?.some((item) => item.role === 'first_frame' || item.role === 'last_frame') || false;
   const videoCapability = getVolcengineSeedanceCapability(modelId);
@@ -161,10 +212,5 @@ export default function NodeCostEstimate({ data, onOpenRecords }: { data: BaseNo
     ? `按${videoDuration < 0 ? '5 秒' : `${videoDuration} 秒`}${videoRatio === 'adaptive' ? '、16:9 画幅' : ''}作示例；实际费用可能不同。`
     : quote.reason;
 
-  return <CostEstimateAction
-    label={label}
-    title={`${explanation} 点击查看火山方舟用量记录；最终扣费以方舟账单为准。`}
-    accessibleLabel={`${label}，查看火山方舟用量记录`}
-    onClick={onOpenRecords}
-  />;
+  return <VolcengineEstimateAction label={label} explanation={explanation} onOpenRecords={onOpenRecords} />;
 }
