@@ -326,3 +326,164 @@ fn chroma_key_removes_background_but_keeps_key_colored_island() {
         assert_eq!(grid.get_pixel(center_x + 240, center_y)[3], 0);
     }
 }
+
+fn alpha_direction_sheet() -> image::RgbaImage {
+    // PNG 可在全透明像素里保留绿色 RGB。衣服与背景相接、色值完全相同，只有 Alpha 不同。
+    image::RgbaImage::from_fn(128, 192, |x, y| {
+        let (x, y) = (x % 64, y % 64);
+        if (26..38).contains(&x) && (12..20).contains(&y) {
+            image::Rgba([192, 64, 32, 255])
+        } else {
+            let alpha = match (x, y) {
+                (20..=43, 20..=46) => 255,
+                (20..=43, 47..=51) => 128,
+                _ => 0,
+            };
+            image::Rgba([0, 177, 64, alpha])
+        }
+    })
+}
+
+#[test]
+fn alpha_sheet_skips_chroma_even_when_no_background_was_requested() {
+    let grid = compose_character_direction_grid_image(&alpha_direction_sheet()).unwrap();
+    assert_eq!(grid.get_pixel(256, 256).0, [0, 177, 64, 255]);
+    assert_eq!(grid.get_pixel(256, 452).0, [0, 177, 64, 128]);
+}
+
+#[test]
+fn empty_alpha_cell_returns_an_indexed_error_instead_of_panicking() {
+    let empty = image::RgbaImage::new(128, 192);
+    let result = std::panic::catch_unwind(|| compose_character_direction_grid_image(&empty));
+    assert!(result.is_ok(), "全透明空格不得触发坐标下溢");
+    assert!(result.unwrap().unwrap_err().contains("第 1 块"));
+}
+
+#[test]
+fn transparent_request_rejects_opaque_cells_including_a_green_screen() {
+    for color in [[0, 177, 64, 255], [230, 230, 230, 255]] {
+        let mut sheet = alpha_direction_sheet();
+        for y in 64..128 {
+            for x in 0..64 {
+                sheet.put_pixel(x, y, image::Rgba(color));
+            }
+        }
+        // 存在 Alpha 通道甚至几个透明像素，并不能证明这一格有透明背景。
+        sheet.put_pixel(2, 66, image::Rgba([0; 4]));
+        let error = direction_grid::compose_direction_sheet(&sheet, true).unwrap_err();
+        assert!(
+            error.contains("第 3 块") && error.contains("透明背景"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn transparent_sheet_measures_the_subject_without_faint_border_noise() {
+    let original = alpha_direction_sheet();
+    let mut noisy = original.clone();
+    noisy.put_pixel(3, 3, image::Rgba([255, 255, 255, 6]));
+    let expected = direction_grid::compose_direction_sheet(&original, true).unwrap();
+    let actual = direction_grid::compose_direction_sheet(&noisy, true).unwrap();
+    assert!(actual == expected, "极淡的边缘噪点改变了主体定位");
+    for y in 128..192 {
+        for x in 64..128 {
+            noisy.put_pixel(x, y, image::Rgba([0, 177, 64, 3]));
+        }
+    }
+    assert!(direction_grid::compose_direction_sheet(&noisy, true)
+        .unwrap_err()
+        .contains("第 6 块"));
+}
+
+#[test]
+fn transparent_request_does_not_enlarge_one_stray_pixel_into_a_character() {
+    let mut sheet = image::RgbaImage::new(128, 192);
+    sheet.put_pixel(32, 32, image::Rgba([90, 80, 70, 255]));
+    let error = direction_grid::compose_direction_sheet(&sheet, true).unwrap_err();
+    assert!(error.contains("第 1 块"), "{error}");
+}
+
+#[test]
+fn invisible_background_rgb_cannot_tint_resized_edges() {
+    let dark = image::RgbaImage::from_fn(128, 192, |x, y| {
+        if (x % 64).abs_diff(32) + (y % 64).abs_diff(32) < 16 {
+            image::Rgba([200, 100, 50, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    let mut green = dark.clone();
+    for pixel in green.pixels_mut().filter(|p| p[3] == 0) {
+        *pixel = image::Rgba([0, 177, 64, 0]);
+    }
+    let first = direction_grid::compose_direction_sheet(&dark, true).unwrap();
+    let second = direction_grid::compose_direction_sheet(&green, true).unwrap();
+    assert!(first == second, "隐藏 RGB 影响了合成结果");
+}
+
+#[cfg(feature = "tauri-channel-tests")]
+#[test]
+fn direction_ipc_preserves_source_and_accepts_old_and_strict_requests() {
+    use tauri::{
+        ipc::{CallbackFn, InvokeBody},
+        test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY},
+        webview::InvokeRequest,
+        WebviewWindowBuilder,
+    };
+    use tauri_plugin_fs::FsExt;
+
+    let mut context = mock_context(noop_assets());
+    context.config_mut().identifier = format!("test.canvas.grid.{}", std::process::id());
+    let app = mock_builder()
+        .plugin(tauri_plugin_fs::init())
+        .invoke_handler(tauri::generate_handler![super::character_direction_grid])
+        .build(context)
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let dir = test_directory("direction-ipc");
+    let source = dir.join("角色.png");
+    image::RgbaImage::from_pixel(96, 144, image::Rgba([127, 80, 45, 255]))
+        .save(&source)
+        .unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let invoke = |body| {
+        get_ipc_response(
+            &window,
+            InvokeRequest {
+                cmd: "character_direction_grid".into(),
+                callback: CallbackFn(1),
+                error: CallbackFn(2),
+                url: window.url().unwrap(),
+                body: InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|value| {
+            serde_json::from_str::<Value>(&value.deserialize::<String>().unwrap()).unwrap()
+        })
+    };
+    let strict = json!({ "inputPath": source, "requireAlpha": true });
+    app.fs_scope().allow_file(&source).unwrap();
+    let error = invoke(strict.clone()).unwrap_err();
+    assert!(error.to_string().contains("透明背景"), "{error}");
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    let legacy = invoke(json!({ "inputPath": source })).unwrap();
+    assert_eq!(legacy["grid_size"], 1536);
+    alpha_direction_sheet().save(&source).unwrap();
+    let alpha = invoke(strict).unwrap();
+    assert_ne!(alpha["grid_path"], legacy["grid_path"]);
+    let grid = image::open(alpha["grid_path"].as_str().unwrap())
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(grid.get_pixel(256, 256).0, [0, 177, 64, 255]);
+    for result in [alpha, legacy] {
+        std::fs::remove_file(result["grid_path"].as_str().unwrap()).unwrap();
+    }
+    std::fs::remove_file(source).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

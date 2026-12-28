@@ -94,7 +94,7 @@ pub(super) fn unique_sibling_png(input: &Path, suffix: &str) -> Result<PathBuf, 
     Err("无法为 8 向图生成不冲突的输出文件名".to_string())
 }
 
-/// 键控底色：必须与 8 向图提示词里钉死的纯色背景一致（影视标准绿 #00B140）。
+/// 仅供不支持透明的模型回退，与旧版 8 向图提示词一致（#00B140）。
 /// 角色本身是绿色系时改用蓝幕：这里换 [0x00, 0x00, 0xFF]、SPILL_CHANNEL 换 2，
 /// 提示词里的色号同步换掉。品红这类双主通道的底色这套去反光不适用。
 pub(super) const CHROMA_KEY_COLOR: [u8; 3] = [0x00, 0xB1, 0x40];
@@ -179,7 +179,50 @@ fn key_out_chroma_background(cell: &mut image::RgbaImage) {
     }
 }
 
-fn alpha_bounds(image: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
+// 透明生成偶尔在空白处残留很低的 Alpha。只在判断留白和量取边界时忽略它。
+const ALPHA_NOISE: u8 = 8;
+
+fn has_transparent_background(cell: &image::RgbaImage) -> bool {
+    let (width, height) = cell.dimensions();
+    let mut clear = 0u64;
+    let mut edge_clear = 0u64;
+    for (x, y, pixel) in cell.enumerate_pixels() {
+        if pixel[3] > ALPHA_NOISE {
+            continue;
+        }
+        clear += 1;
+        if x == 0 || y == 0 || x + 1 == width || y + 1 == height {
+            edge_clear += 1;
+        }
+    }
+    // 至少 1/4 边缘和 1/32 格子接近透明，排除仅有几个透明孔洞的实底图。
+    let perimeter = 2 * (u64::from(width) + u64::from(height)).saturating_sub(2);
+    edge_clear * 4 >= perimeter && clear * 32 >= u64::from(width) * u64::from(height)
+}
+
+// Lanczos 先插值预乘颜色，透明像素中的隐藏 RGB 不应渗到衣服轮廓。
+fn resize_transparent(sprite: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    let premultiplied = image::Rgba32FImage::from_fn(sprite.width(), sprite.height(), |x, y| {
+        let [r, g, b, a] = sprite.get_pixel(x, y).0.map(|v| f32::from(v) / 255.0);
+        image::Rgba([r * a, g * a, b * a, a])
+    });
+    let scaled = image::imageops::resize(
+        &premultiplied,
+        width,
+        height,
+        image::imageops::FilterType::Lanczos3,
+    );
+    image::RgbaImage::from_fn(width, height, |x, y| {
+        let [r, g, b, a] = scaled.get_pixel(x, y).0;
+        let byte = |v: f32| (v * 255.0).round() as u8;
+        if byte(a) == 0 {
+            return image::Rgba([0; 4]);
+        }
+        image::Rgba([byte(r / a), byte(g / a), byte(b / a), byte(a)])
+    })
+}
+
+fn alpha_bounds(image: &image::RgbaImage, threshold: u8) -> Option<(u32, u32, u32, u32)> {
     let mut min_x = image.width();
     let mut min_y = image.height();
     let mut max_x = 0;
@@ -187,7 +230,7 @@ fn alpha_bounds(image: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
     let mut found = false;
 
     for (x, y, pixel) in image.enumerate_pixels() {
-        if pixel[3] == 0 {
+        if pixel[3] <= threshold {
             continue;
         }
         found = true;
@@ -197,12 +240,13 @@ fn alpha_bounds(image: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
         max_y = max_y.max(y);
     }
 
-    found.then_some((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+    found.then(|| (min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
 }
 
 fn normalize_direction_cell(
     subject: &image::RgbaImage,
     source_index: usize,
+    require_alpha: bool,
 ) -> Result<image::RgbaImage, String> {
     let source_row = source_index / 2;
     let source_col = source_index % 2;
@@ -226,9 +270,18 @@ fn normalize_direction_cell(
         cell_height - inset * 2,
     )
     .to_image();
-    key_out_chroma_background(&mut cell);
-    let (trim_x, trim_y, trim_width, trim_height) = alpha_bounds(&cell)
-        .ok_or_else(|| format!("源图第 {} 块抠底后没剩下主体", source_index + 1))?;
+    let transparent = has_transparent_background(&cell);
+    if !transparent {
+        if require_alpha {
+            return Err(format!("源图第 {} 块缺少透明背景", source_index + 1));
+        }
+        key_out_chroma_background(&mut cell);
+    }
+    let threshold = if transparent { ALPHA_NOISE } else { 0 };
+    let (trim_x, trim_y, trim_width, trim_height) = alpha_bounds(&cell, threshold)
+        // 不能把空格中孤立的噪点或单条分隔线当成角色放大到整格。
+        .filter(|&(_, _, w, h)| !require_alpha || (w > 1 && h > 1))
+        .ok_or_else(|| format!("源图第 {} 块没有可见主体", source_index + 1))?;
     let trimmed =
         image::imageops::crop_imm(&cell, trim_x, trim_y, trim_width, trim_height).to_image();
 
@@ -236,6 +289,9 @@ fn normalize_direction_cell(
     let scale = DIRECTION_SUBJECT_MAX_SIZE as f64 / longest;
     let target_width = ((trim_width as f64 * scale).round() as u32).max(1);
     let target_height = ((trim_height as f64 * scale).round() as u32).max(1);
+    if transparent {
+        return Ok(resize_transparent(&trimmed, target_width, target_height));
+    }
     Ok(image::imageops::resize(
         &trimmed,
         target_width,
@@ -244,15 +300,23 @@ fn normalize_direction_cell(
     ))
 }
 
+#[cfg(test)]
 pub(super) fn compose_character_direction_grid_image(
     subject: &image::RgbaImage,
+) -> Result<image::RgbaImage, String> {
+    compose_direction_sheet(subject, false)
+}
+
+pub(super) fn compose_direction_sheet(
+    subject: &image::RgbaImage,
+    require_alpha: bool,
 ) -> Result<image::RgbaImage, String> {
     if subject.width() < 4 || subject.height() < 6 {
         return Err("8 向图源图片尺寸不足，无法按 2×3 拆分".to_string());
     }
 
     let sprites = (0..6)
-        .map(|source_index| normalize_direction_cell(subject, source_index))
+        .map(|source_index| normalize_direction_cell(subject, source_index, require_alpha))
         .collect::<Result<Vec<_>, _>>()?;
     let grid_size = DIRECTION_CELL_SIZE * 3;
     let mut grid = image::RgbaImage::new(grid_size, grid_size);
@@ -276,11 +340,15 @@ pub(super) fn compose_character_direction_grid_image(
     Ok(grid)
 }
 
-pub(super) fn compose_character_direction_grid(source_path: &Path, output_path: &Path) -> Result<(), String> {
+pub(super) fn compose_character_direction_grid(
+    source_path: &Path,
+    output_path: &Path,
+    require_alpha: bool,
+) -> Result<(), String> {
     let subject = image::open(source_path)
         .map_err(|error| format!("读取 8 向图源图片失败: {error}"))?
         .to_rgba8();
-    let grid = compose_character_direction_grid_image(&subject)?;
+    let grid = compose_direction_sheet(&subject, require_alpha)?;
     grid.save(output_path)
         .map_err(|error| format!("保存角色 8 向宫格失败: {error}"))
 }

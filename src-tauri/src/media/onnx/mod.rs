@@ -1312,12 +1312,13 @@ mod direction_grid;
 use direction_grid::{compose_character_direction_grid, unique_sibling_png, DIRECTION_CELL_SIZE};
 
 /// 把 2×3 角色视图直接切图，生成由 9 个 512×512 单元组成的宫格图。
-/// 源图带透明通道时按主体裁掉留白，不带则整格铺满。
+/// 只在要求透明的任务拒绝不透明原片。旧调用省略 requireAlpha 时仍兼容绿幕和实底图。
 #[tauri::command]
-pub async fn character_direction_grid(
-    app: tauri::AppHandle,
-    webview: tauri::Webview,
+pub async fn character_direction_grid<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    webview: tauri::Webview<R>,
     input_path: String,
+    require_alpha: Option<bool>,
 ) -> Result<String, String> {
     crate::path_policy::ensure_trusted_caller(&webview)?;
     // 宫格图写在输入文件旁边，因此只需校验输入路径
@@ -1331,7 +1332,7 @@ pub async fn character_direction_grid(
     }
 
     let output_path = unique_sibling_png(&input, "8dir_grid")?;
-    compose_character_direction_grid(&input, &output_path)?;
+    compose_character_direction_grid(&input, &output_path, require_alpha.unwrap_or(false))?;
 
     Ok(json!({
         "grid_path": output_path.to_string_lossy(),

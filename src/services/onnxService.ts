@@ -282,7 +282,8 @@ export async function speechToText(
  */
 export async function createCharacterDirectionGrid(
   inputPath: string,
+  requireAlpha = false,
 ): Promise<CharacterDirectionGridResult> {
-  const json: string = await invoke('character_direction_grid', { inputPath });
+  const json: string = await invoke('character_direction_grid', { inputPath, ...(requireAlpha ? { requireAlpha } : {}) });
   return JSON.parse(json) as CharacterDirectionGridResult;
 }

@@ -6,6 +6,7 @@ import type { ImagePostProcess, NodeType } from '../../../types';
 import { DRAMA_EXTRACT_MARKER } from '../../../types/dramaAssets';
 import { extractPresetTemplateVariables, renderPresetTemplate, CURRENT_PROMPT_VARIABLE, LEGACY_PROMPT_VARIABLE } from '../../../services/presetTemplateService';
 import { MINIMAX_H3_PROMPT_TEMPLATE } from '../../../services/ai/minimaxH3Prompt';
+import { characterDirectionTemplate } from '../../../services/ai/characterDirection';
 import { withScriptReferenceReport } from '../../../services/scriptReferenceService';
 
 export interface SlashCommandItem {
@@ -214,7 +215,7 @@ ${CHARACTER_DUAL_FACE_CHECK}`,
         title: '角色8向图-奔跑',
         icon: 'mdi:compass',
         description: '8方向角色朝向图，奔跑动作 · 9:16 2K',
-        promptTemplate: 'generate five variants in the blank grid spaces. The arrows represent the character\'s facing direction.\nconstraint: 角色奔跑动作，迈开双腿，一前一后\nLayout: {\n   "Row 1": ["Reference image, keep unchanged", "Right side view, facing right"],\n   "Row 2 (Flat view)": ["Absolute front view", "Back view"],\n   "Row 3 (Isometric 45° view)": ["Facing bottom-right, face visible", "Facing top-left, face not visible"]\n   }\n   All character features (appearance, accessories, weapons, pose, etc.) must remain consistent; only the orientation should change. Delete arrows after generation. Background: solid pure chroma green #00B140, completely flat and unlit, no gradient, no shadow, no vignette; keep this exact color out of the character itself. The image should contain no text. \n{{ 文章内容 }}',
+        promptTemplate: characterDirectionTemplate('run'),
         imageSize: '2K',
         aspectRatio: '9:16',
         postProcess: 'character-8-direction-grid',
@@ -224,7 +225,7 @@ ${CHARACTER_DUAL_FACE_CHECK}`,
         title: '角色8向图-行走',
         icon: 'mdi:compass-outline',
         description: '8方向角色朝向图，行走动作 · 9:16 2K',
-        promptTemplate: 'generate five variants in the blank grid spaces. The arrows represent the character\'s facing direction.\nconstraint: 角色行走动作\nLayout: {\n   "Row 1": ["Reference image, keep unchanged", "Right side view, facing right"],\n   "Row 2 (Flat view)": ["Absolute front view", "Back view"],\n   "Row 3 (Isometric 45° view)": ["Facing bottom-right, face visible", "Facing top-left, face not visible"]\n   }\n   All character features (appearance, accessories, weapons, pose, etc.) must remain consistent; only the orientation should change. Delete arrows after generation. Background: solid pure chroma green #00B140, completely flat and unlit, no gradient, no shadow, no vignette; keep this exact color out of the character itself. The image should contain no text. \n{{ 文章内容 }}',
+        promptTemplate: characterDirectionTemplate('walk'),
         imageSize: '2K',
         aspectRatio: '9:16',
         postProcess: 'character-8-direction-grid',
