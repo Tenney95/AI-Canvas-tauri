@@ -50,6 +50,35 @@ describe('project visual description cache', () => {
     });
   });
 
+  it.each([
+    ['explicit', 'cccapi', undefined, 'general/catalog-vision'],
+    ['text', 'google', '   ', 'general/catalog-vision'],
+    ['auto', 'next-router', undefined, 'general/catalog-vision'],
+    ['explicit', 'custom-openai', undefined, 'general/vision-model'],
+    ['auto', 'custom-openai', '  ', 'general/vision-model'],
+  ] as const)('uses the effective connection for %s vision selection with %s', (preference, catalogId, baseUrl, expected) => {
+    const selected = 'general/catalog-vision';
+    useAppStore.setState((state) => ({
+      projects: state.projects.map((project) => ({
+        ...project,
+        settings: preference === 'auto' ? {} : preference === 'text'
+          ? { defaultModels: { text: selected } }
+          : { visionModelId: selected, defaultModels: { text: 'general/vision-model' } },
+      })),
+      config: {
+        ...state.config,
+        assistantModelId: undefined,
+        providers: { ...state.config.providers, imported: { name: 'Catalog', apiKey: 'test-only', catalogId, baseUrl } },
+        generalModels: [{
+          id: 'catalog-vision', modelId: 'vision', name: 'Vision', category: 'text',
+          providerConfigId: 'imported', inputModalities: ['text', 'image'],
+        }, ...(state.config.generalModels ?? [])],
+      },
+    }));
+    expect(resolveProjectVisionModel('project-visual-cache')).toEqual({ model: expected, provider: 'general' });
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
   it('falls back to an active vision model when the saved preference uses a retired connection', () => {
     useAppStore.setState((state) => ({
       projects: state.projects.map((project) => ({

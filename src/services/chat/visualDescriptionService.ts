@@ -5,6 +5,7 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import { seriesOwnerId } from '../../store/store.utils';
+import type { GeneralModelConfig } from '../../types';
 import {
   getProjectVisualDescription,
   putProjectVisualDescription,
@@ -12,7 +13,7 @@ import {
 import { getConfiguredModelGroups } from '../ai/modelCatalog';
 import { hasVisionInputCapability } from '../ai/textModelCapabilities';
 import { generateText } from '../ai/generateText';
-import { isRetiredProviderConnection } from '../ai/providerCatalogService';
+import { resolveGeneralModelConnection } from '../ai/helpers';
 import {
   VISUAL_DESCRIPTION_LIMIT,
   VISUAL_DESCRIPTION_PROMPT_VERSION,
@@ -42,6 +43,11 @@ export async function fingerprintImageDataUrl(dataUrl: string): Promise<string> 
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+function isAvailableVisionModel(model: GeneralModelConfig): boolean {
+  return model.category === 'text' && hasVisionInputCapability(model)
+    && !!resolveGeneralModelConnection(`general/${model.id}`)?.baseUrl;
+}
+
 export function resolveProjectVisionModel(projectId: string): {
   model: string;
   provider: string;
@@ -55,15 +61,8 @@ export function resolveProjectVisionModel(projectId: string): {
 
   for (const candidate of configuredCandidates) {
     const generalId = candidate.replace(/^general\//, '');
-    const general = state.config.generalModels?.find((model) => (
-      model.id === generalId && model.category === 'text'
-    ));
-    if (
-      general
-      && !isRetiredProviderConnection(general.providerConfigId, state.config.providers[general.providerConfigId])
-      && hasVisionInputCapability(general)
-      && state.config.providers[general.providerConfigId]?.baseUrl?.trim()
-    ) {
+    const general = state.config.generalModels?.find((model) => model.id === generalId && isAvailableVisionModel(model));
+    if (general) {
       return { model: `general/${general.id}`, provider: 'general' };
     }
     const builtin = getConfiguredModelGroups(state.config, 'ai-text')
@@ -75,12 +74,7 @@ export function resolveProjectVisionModel(projectId: string): {
     if (builtin) return { model: builtin.value, provider: builtin.provider };
   }
 
-  const general = state.config.generalModels?.find((model) => (
-    model.category === 'text'
-    && !isRetiredProviderConnection(model.providerConfigId, state.config.providers[model.providerConfigId])
-    && hasVisionInputCapability(model)
-    && !!state.config.providers[model.providerConfigId]?.baseUrl?.trim()
-  ));
+  const general = state.config.generalModels?.find(isAvailableVisionModel);
   if (general) return { model: `general/${general.id}`, provider: 'general' };
   const builtin = getConfiguredModelGroups(state.config, 'ai-text')
     .flatMap((group) => group.models)
