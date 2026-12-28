@@ -20,15 +20,15 @@ import {
   MAX_PRESET_CONCURRENCY,
   createPresetParameterValues,
   validatePresetParameterValues,
-  type PresetParameterValues,
 } from '../../../services/presetTemplateService';
 import { isAdvancedPreset, runPresetSequence } from '../../../services/presetSequenceService';
 import PopupCloseButton from '../../shared/PopupCloseButton';
 import { getPresetParameterLabel } from '../../../utils/presetParameterPresentation';
 
 const EMPTY_PARAMETERS: PresetParameterDefinition[] = [];
-// ponytail: 只记在内存，重启清空；要跨会话记住再落到 preset 里
-const lastRunValues = new Map<string, PresetParameterValues>();
+type RunInputs = ReadonlyMap<string, { parameter: PresetParameterDefinition; value: PresetParameterValue }>;
+// 只记在内存中。参数可能在两次执行之间或表单打开时被重新定义。
+const lastRunValues = new Map<string, RunInputs>();
 const EMPTY_STEPS: NonNullable<UserPreset['advanced']>['steps'] = [];
 
 const runnerPanelVariants = {
@@ -41,6 +41,17 @@ const runnerPanelVariants = {
   },
   exit: { opacity: 0, scale: 0.97, y: 8, transition: { duration: 0.14 } },
 };
+
+function sameParameter(a: PresetParameterDefinition, b: PresetParameterDefinition): boolean {
+  return a === b || (
+    a.id === b.id && a.key === b.key && a.type === b.type && a.label === b.label
+    && a.defaultValue === b.defaultValue && !!a.required === !!b.required
+    && (a.options === b.options || (
+      a.options?.length === b.options?.length
+      && !!a.options?.every((option, index) => option === b.options?.[index])
+    ))
+  );
+}
 
 function ParameterInput({
   parameter,
@@ -118,16 +129,15 @@ function PresetRunnerContent({
   const parameters = preset.advanced?.parameters ?? EMPTY_PARAMETERS;
   const steps = preset.advanced?.steps ?? EMPTY_STEPS;
   const isParallel = preset.advanced?.executionMode === 'parallel';
-  const [values, setValues] = useState<PresetParameterValues>(() => {
-    const initial = createPresetParameterValues(parameters);
-    const remembered = lastRunValues.get(preset.id);
-    if (!remembered) return initial;
-    // 只回填仍然存在的参数，改过定义的老值不带进来
+  const [inputs, setInputs] = useState<RunInputs>(() => lastRunValues.get(preset.id) ?? new Map());
+  const values = useMemo(() => {
+    const current = createPresetParameterValues(parameters);
     for (const parameter of parameters) {
-      if (parameter.key in remembered) initial[parameter.key] = remembered[parameter.key];
+      const input = inputs.get(parameter.key);
+      if (input && sameParameter(input.parameter, parameter)) current[parameter.key] = input.value;
     }
-    return initial;
-  });
+    return current;
+  }, [inputs, parameters]);
   const showToast = useAppStore((state) => state.showToast);
   const errors = useMemo(
     () => validatePresetParameterValues(
@@ -143,7 +153,9 @@ function PresetRunnerContent({
       showToast(errors[0], 'error');
       return;
     }
-    lastRunValues.set(preset.id, values);
+    lastRunValues.set(preset.id, new Map(parameters.map((parameter) => [
+      parameter.key, { parameter, value: values[parameter.key] },
+    ])));
     onClose();
     void runPresetSequence({
       preset,
@@ -211,10 +223,9 @@ function PresetRunnerContent({
                       <ParameterInput
                         parameter={parameter}
                         value={values[parameter.key]}
-                        onChange={(value) => setValues((current) => ({
-                          ...current,
-                          [parameter.key]: value,
-                        }))}
+                        onChange={(value) => setInputs((current) =>
+                          new Map(current).set(parameter.key, { parameter, value })
+                        )}
                       />
                     </label>
                   ))}
