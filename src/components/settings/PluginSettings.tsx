@@ -240,6 +240,17 @@ function permissionSummary(manifest: PluginManifest): string {
     .join('；');
 }
 
+const marketplaceMessages = new Set([
+  '插件市场加载失败', '无法读取插件仓库', 'GitHub 下载超时', 'GitHub 下载连接或读取中断', '下载内容过大',
+  '插件市场索引过大', '插件市场索引不是有效 JSON', '不支持的插件市场索引版本',
+]);
+
+function marketplaceErrorMessage(message: string): string {
+  if (marketplaceMessages.has(message)) return t(message);
+  const http = /^请求失败（HTTP ([1-5]\d{2})）$/.exec(message);
+  return http ? t('请求失败（HTTP {status}）', { status: http[1] }) : message;
+}
+
 function pluginOperationErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === 'string' && error.trim()) return error.trim();
@@ -418,7 +429,7 @@ export default function PluginSettings() {
       if (marketplaceRequestRef.current === requestId) setMarketplaceItems(items);
     } catch (error) {
       if (marketplaceRequestRef.current === requestId) {
-        setMarketplaceError(error instanceof Error ? error.message : t('插件市场加载失败'));
+        setMarketplaceError(error instanceof Error ? error.message : '插件市场加载失败');
       }
     } finally {
       active = false;
@@ -944,7 +955,7 @@ export default function PluginSettings() {
           )}
           {marketplaceError && (
             <div className="rounded-lg border border-red-500/20 bg-red-500/5 px-3 py-2 text-xs text-red-400">
-              {marketplaceError}
+              {marketplaceErrorMessage(marketplaceError)}
             </div>
           )}
           {!marketplaceLoading && !marketplaceError && marketplaceItems.length === 0 && (
@@ -958,7 +969,7 @@ export default function PluginSettings() {
               return (
                 <article key={itemKey} className="rounded-lg border border-canvas-border bg-canvas-surface p-3">
                   <div className="truncate text-xs font-medium text-canvas-text">{item.repository}{item.directory ? ` / ${item.directory}` : ''}</div>
-                  <div className="mt-1 text-[11px] text-red-400">{item.error}</div>
+                  <div className="mt-1 text-[11px] text-red-400">{marketplaceErrorMessage(item.error)}</div>
                 </article>
               );
             }

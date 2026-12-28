@@ -142,6 +142,63 @@ async function setup(options: { tauri?: boolean; delayedRegistration?: boolean; 
 
 const drop = (x = 300): DragDropEvent => ({ type: 'drop', paths: ['G:/plugins/example'], position: new PhysicalPosition(x, 300) });
 
+it('插件市场下载错误跟随界面语言，保留 HTTP 状态与其它仓库诊断', async () => {
+  const h = await setup({ tauri: false });
+  const { t, setLocale } = await import('../../src/i18n');
+  const { loadPluginMarketplace } = await import('../../src/services/plugins/pluginMarketplace');
+  const errors = [
+    'GitHub 下载连接或读取中断', 'GitHub 下载超时', '下载内容过大', '请求失败（HTTP 429）',
+    'toString', '保存', '请求失败（HTTP 403） other',
+  ];
+  vi.mocked(loadPluginMarketplace).mockResolvedValueOnce(errors.map((error, index) => ({
+    status: 'error', featured: false, repository: `https://github.com/example/test-${index}`, error,
+  })));
+  try {
+    const refresh = findElement(h.renderFull(), (props) => props['aria-label'] === '刷新插件市场')!;
+    (refresh.props.onClick as () => void)();
+    await vi.waitFor(() => expect(findElement(h.renderFull(), props => props.children === errors[0])).toBeDefined());
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
+      setLocale(locale);
+      const tree = h.renderFull();
+      const visible = (s: string) => findElement(tree, props => props.children === s);
+      for (const error of errors.slice(0, 3)) {
+        expect(visible(t(error))).toBeDefined();
+        if (locale !== 'zh-CN') expect(visible(error)).toBeUndefined();
+      }
+      expect(visible(t('请求失败（HTTP {status}）', { status: 429 }))).toBeDefined();
+      for (const other of errors.slice(4)) expect(visible(other)).toBeDefined();
+    }
+    expect(loadPluginMarketplace).toHaveBeenCalledOnce();
+    expect(h.install).not.toHaveBeenCalled();
+  } finally {
+    setLocale('zh-CN');
+    h.dispose();
+  }
+});
+
+it('插件市场加载失败的回退提示和索引诊断在切换语言后重新显示', async () => {
+  const h = await setup({ tauri: false });
+  const { t, setLocale } = await import('../../src/i18n');
+  const { loadPluginMarketplace } = await import('../../src/services/plugins/pluginMarketplace');
+  try {
+    for (const message of ['插件市场加载失败', '插件市场索引不是有效 JSON', 'GitHub 下载超时']) {
+      setLocale('zh-CN');
+      vi.mocked(loadPluginMarketplace).mockRejectedValueOnce(message === '插件市场加载失败' ? null : new Error(message));
+      const refresh = findElement(h.renderFull(), (props) => props['aria-label'] === '刷新插件市场')!;
+      (refresh.props.onClick as () => void)();
+      await vi.waitFor(() => expect(findElement(h.renderFull(), props => props.children === message)).toBeDefined());
+      setLocale('en-US');
+      expect(t(message)).not.toBe(message);
+      expect(findElement(h.renderFull(), props => props.children === t(message))).toBeDefined();
+    }
+    expect(loadPluginMarketplace).toHaveBeenCalledTimes(3);
+    expect(h.install).not.toHaveBeenCalled();
+  } finally {
+    setLocale('zh-CN');
+    h.dispose();
+  }
+});
+
 it('imports a protocol-only package through native folder review and displays its contribution', async () => {
   const h = await setup();
   const manifest = { apiVersion: 2 as const, id: 'example.responses', name: 'OpenAI Responses', version: '1.0.0', category: 'utility' as const,
