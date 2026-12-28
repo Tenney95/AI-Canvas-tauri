@@ -201,8 +201,8 @@ function syncProviderModels(
       inputModalities: model.inputModalities ?? existing?.inputModalities,
       providerConfigId,
       executionProfile: model.executionProfile,
-      imageReferenceRequestMode: model.imageReferenceRequestMode
-        ?? existing?.imageReferenceRequestMode,
+      imageReferenceRequestMode: Object.hasOwn(model, 'imageReferenceRequestMode')
+        ? model.imageReferenceRequestMode : existing?.imageReferenceRequestMode,
       videoCapability: model.videoCapability,
       imageCapability: model.imageCapability ?? existing?.imageCapability,
     } satisfies GeneralModelConfig;

@@ -226,6 +226,30 @@ describe('config hydration guard', () => {
     expect(material()).not.toBe(submitted);
   });
 
+  it.each(['edits-multipart', 'generation-json-image-data-urls'] as const)(
+    '切换图片预设时显式清空 %s，恢复默认的 image_urls 传参', async (previous) => {
+      fileMocks.loadConfig.mockResolvedValue({ providers: {} });
+      await useAppStore.getState().loadConfig();
+      const image: ProviderModelSelection = { id: 'image-a', name: '图片', category: 'image', provider: 'custom-images' };
+      const save = (model: ProviderModelSelection) => useAppStore.getState().saveProviderConfig(image.provider, {
+        name: 'Images', apiKey: '', catalogId: 'custom-openai', selectedModels: [model],
+      });
+      const current = () => useAppStore.getState().config.generalModels!.find((item) => item.providerConfigId === image.provider)!;
+      save({ ...image, imageReferenceRequestMode: previous });
+      const id = current().id;
+      save(image);
+      expect(current().imageReferenceRequestMode).toBe(previous);
+      save({ ...image, imageReferenceRequestMode: undefined });
+      expect(current().id).toBe(id);
+      expect(current().imageReferenceRequestMode).toBeUndefined();
+      await useAppStore.getState().saveConfig({ silent: true });
+      fileMocks.loadConfig.mockResolvedValue(fileMocks.saveConfig.mock.calls.at(-1)?.[0]);
+      useAppStore.setState(useAppStore.getInitialState(), true);
+      await useAppStore.getState().loadConfig();
+      expect(current().imageReferenceRequestMode).toBeUndefined();
+    },
+  );
+
   it('keeps each image model capability through provider synchronization and reload', async () => {
     fileMocks.loadConfig.mockResolvedValue({ providers: {} });
     await useAppStore.getState().loadConfig();
