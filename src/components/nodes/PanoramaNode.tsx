@@ -57,7 +57,7 @@ function AIPanoramaNode({ id, data, selected }: { id: string; data: BaseNodeData
   const updateNodeData = useAppStore((state) => state.updateNodeData);
   const updateNodeDataTransient = useAppStore((state) => state.updateNodeDataTransient);
   const commitToHistory = useAppStore((state) => state.commitToHistory);
-  const theme = useAppStore((state) => state.config.theme);
+  const theme = useAppStore((state) => state.config.appearance?.mode ?? state.config.theme);
   const nodeWidth = (data.nodeWidth as number) || 280;
   const nodeHeight = (data.nodeHeight as number) || 200;
 
@@ -372,7 +372,7 @@ function AIPanoramaNode({ id, data, selected }: { id: string; data: BaseNodeData
           <Suspense fallback={<div className="pano-fullscreen-loading"><span className="spinner" /></div>}>
             <XiaoLuoPanoramaFullscreen
               imageUrl={panoramaUrl}
-              theme={theme === 'light' ? 'light' : 'dark'}
+              theme={theme}
               onClose={toggleFullscreen}
               onCapture={handleFullscreenCapture}
             />
