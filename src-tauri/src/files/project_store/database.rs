@@ -68,6 +68,13 @@ pub struct RekeyResult {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessageCursor {
+    sequence: i64,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProjectReadQuery {
     Meta,
@@ -138,6 +145,14 @@ pub enum ProjectReadQuery {
         #[serde(rename = "afterSequence")]
         after_sequence: Option<i64>,
         limit: Option<i64>,
+    },
+    ChatMessagePage {
+        #[serde(rename = "conversationId")]
+        conversation_id: String,
+        before: Option<ChatMessageCursor>,
+        #[serde(default)]
+        offset: i64,
+        limit: i64,
     },
     AgentTasks {
         #[serde(rename = "scopeId")]
@@ -1760,6 +1775,84 @@ fn read_media_canvas_inputs(
     Ok(out)
 }
 
+/// 直接从 SQLite 借用每行的 payload_json，避免把整页正文复制到中间数组。
+fn append_page_rows(out: &mut Vec<u8>, mut rows: rusqlite::Rows<'_>) -> StoreResult<()> {
+    let read_error = |error| ProjectStoreError::from_sqlite(&error, "读取分页记录失败");
+    out.push(b'[');
+    let mut first = true;
+    while let Some(row) = rows.next().map_err(read_error)? {
+        let rusqlite::types::ValueRef::Text(payload) = row.get_ref(0).map_err(read_error)? else {
+            return Err(ProjectStoreError::corrupt("分页记录格式无效", None));
+        };
+        if !first {
+            out.push(b',');
+        }
+        if out.len() + payload.len() + 2 > super::transport::MAX_IPC_PAYLOAD_BYTES {
+            return Err(ProjectStoreError::invalid_input("分页结果超过传输上限"));
+        }
+        out.extend_from_slice(payload);
+        first = false;
+    }
+    out.push(b']');
+    Ok(())
+}
+
+fn chat_message_page(
+    conn: &Connection,
+    conversation_id: &str,
+    before: Option<&ChatMessageCursor>,
+    offset: i64,
+    limit: i64,
+) -> StoreResult<Vec<u8>> {
+    validate_id_string(conversation_id, "conversationId")?;
+    if let Some(cursor) = before {
+        validate_id_string(&cursor.id, "before.id")?;
+    }
+    // 只读项目可能已有事务。总数和正文必须来自同一快照。
+    let _snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "读取会话分页快照失败"))?;
+    let sequence = before.map_or(i64::MAX, |cursor| cursor.sequence);
+    let id = before.map(|cursor| cursor.id.as_str());
+    // 旧消息可同序号，复合边界与 IndexedDB 倒序游标保持一致。
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM chat_messages
+             WHERE conversation_id = ?1 AND sequence BETWEEN 0 AND ?2
+               AND (sequence < ?2 OR ?3 IS NULL OR id < ?3)",
+            params![conversation_id, sequence, id],
+            |row| row.get(0),
+        )
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "统计会话消息失败"))?;
+    let mut out = format!(r#"{{"total":{total},"messages":"#).into_bytes();
+    if limit <= 0 || offset >= total {
+        out.extend_from_slice(b"[]}");
+        return Ok(out);
+    }
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT payload_json FROM chat_messages
+             WHERE conversation_id = ?1 AND sequence BETWEEN 0 AND ?2
+               AND (sequence < ?2 OR ?3 IS NULL OR id < ?3)
+             ORDER BY sequence DESC, id DESC LIMIT ?4 OFFSET ?5",
+        )
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "准备会话分页失败"))?;
+    let rows = stmt
+        .query(params![
+            conversation_id,
+            sequence,
+            id,
+            limit.min(MAX_PAGE_LIMIT),
+            offset.max(0)
+        ])
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "查询会话分页失败"))?;
+    append_page_rows(&mut out, rows)?;
+    out.push(b'}');
+    Ok(out)
+}
+
 /// 统一读取入口，直接组装 UTF-8 JSON 字节流，跳过 Rust 侧大对象反序列化。
 pub(crate) fn execute_read_query(
     conn: &Connection,
@@ -2020,6 +2113,12 @@ pub(crate) fn execute_read_query(
                 .map_err(|error| ProjectStoreError::from_sqlite(&error, "解析会话消息失败"))?;
             append_raw_json_array(&mut out, &items);
         }
+        ProjectReadQuery::ChatMessagePage {
+            conversation_id,
+            before,
+            offset,
+            limit,
+        } => return chat_message_page(conn, conversation_id, before.as_ref(), *offset, *limit),
         ProjectReadQuery::AgentTasks {
             scope_id,
             conversation_id,
