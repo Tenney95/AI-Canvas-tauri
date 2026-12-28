@@ -22,7 +22,7 @@ import {
 } from '../modelProtocolTestRun';
 import type { useT } from '../../../i18n';
 import { buildGoogleImageParts, resolveImageTemplateDimensions } from '../../../services/ai/imageModelTemplates';
-import { resolveConfiguredImageOutput } from '../../../services/ai/imageOutputParameters';
+import { resolveConfiguredImageOutput, resolveImageOutputCapability } from '../../../services/ai/imageOutputParameters';
 import { prepareProtocolMediaFileRequest } from '../../../services/ai/modelProtocolMediaFiles';
 import { PREPARED_MULTIPART_FILES } from '../../../services/ai/modelProtocolTemplate';
 import {
@@ -95,22 +95,23 @@ export function createPreviewVariables(model: ProviderModelSelection, mode: 'pre
   }
   if (model.category === 'image') {
     const imageSize = model.imageCapability?.defaultResolution ?? model.imageCapability?.resolutions?.[0] ?? '1K';
-    const aspectRatio = model.imageCapability?.defaultRatio ?? model.imageCapability?.ratios?.[0] ?? '1:1';
     const imageUrls: string[] = [];
     // 未完成的编辑草稿不能让整个设置窗口加载失败；真实发送仍严格校验尺寸。
     let dimensions = { width: 1024, height: 1024 };
     let imageBackground: string | undefined;
     let imageOutput: ReturnType<typeof resolveConfiguredImageOutput> = {};
-    try { dimensions = resolveImageTemplateDimensions(model.imageCapability, imageSize, aspectRatio); } catch { /* 保留预览占位 */ }
     try { imageBackground = resolveConfiguredImageBackground(model.imageCapability); } catch { /* 无效能力留待保存时报告 */ }
     try { imageOutput = resolveConfiguredImageOutput(model.imageCapability, {}); } catch { /* 编辑草稿留待保存时校验 */ }
+    const capability = resolveImageOutputCapability(model.imageCapability, imageOutput.imageOutputFormat);
+    const aspectRatio = capability?.defaultRatio ?? capability?.ratios?.[0] ?? '1:1';
+    try { dimensions = resolveImageTemplateDimensions(capability, imageSize, aspectRatio); } catch { /* 保留预览占位 */ }
     const count = model.imageCapability?.minBatchCount ?? 1;
     return {
       ...common,
       imageSize,
       imageQuality: model.imageCapability?.qualities?.length ? model.imageCapability.defaultQuality : undefined,
       imageBackground,
-      ...imageOutput,
+      ...(mode === 'trial' ? { imageOutputFormat: imageOutput.imageOutputFormat } : imageOutput),
       aspectRatio,
       ...(mode === 'trial' && model.imageCapability ? {} : { size: `${dimensions.width}x${dimensions.height}`, ...dimensions }),
       n: count,

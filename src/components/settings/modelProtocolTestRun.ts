@@ -9,6 +9,7 @@ import { parsePluginProtocolReference } from '../../services/plugins/pluginProto
 import { assertConfiguredImageReferences, resolveConfiguredImageParameters } from '../../services/ai/modelCapabilityValidation';
 import { assertImagePromptLength, imagePromptCharacterLimit } from '../../services/ai/imagePromptLimits';
 import { buildGoogleImageParts, readGoogleImagePartsReferenceUrls, resolveImageTemplateDimensions } from '../../services/ai/imageModelTemplates';
+import { assertImageOutputInput, pickImageOutputParameters, resolveConfiguredImageOutput, resolveImageOutputCapability } from '../../services/ai/imageOutputParameters';
 import { klingImageReferenceValue, klingKeyframeVariables, resolveKlingInlineReferences } from '../../services/ai/providers/klingImageResponse';
 import type { ChatApiMessage } from '../../services/ai/chatApiProtocol';
 import { resolveCanonicalVideoRequest } from '../../services/ai/videoRequestResolver';
@@ -188,13 +189,16 @@ export async function buildImageTestVariables(
   catalogId?: string,
   submit?: NormalizedModelExecutionProtocol['submit'],
 ): Promise<ModelProtocolVariables> {
-  const capability = model.imageCapability;
+  const stringValue = (value: ProtocolJsonValue | undefined) => typeof value === 'string' ? value : undefined;
+  const imageOutput = model.imageCapability ? resolveConfiguredImageOutput(model.imageCapability, pickImageOutputParameters(input)) : {};
+  const capability = resolveImageOutputCapability(model.imageCapability, imageOutput.imageOutputFormat);
   const usesGoogleParts = submit && modelProtocolUsesVariable(JSON.stringify(submit), 'googleImageParts');
   if (capability) {
     // 手填原生 parts 时按实际图片块计数，文本块不占参考图名额。
     const count = usesGoogleParts && input.googleImageParts !== undefined
       ? readGoogleImagePartsReferenceUrls(input.googleImageParts).filter(Boolean).length
       : Array.isArray(input.imageUrls) ? input.imageUrls.length : trialImageUrls(input).length;
+    assertImageOutputInput(model.imageCapability, imageOutput, { imageCount: count, aspectRatio: stringValue(input.aspectRatio) });
     assertConfiguredImageReferences(capability, count);
   }
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
@@ -209,7 +213,6 @@ export async function buildImageTestVariables(
   if (!capability) return overrides;
   const n = overrides.n ?? capability.minBatchCount ?? 1;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('试跑图片张数必须是正整数');
-  const stringValue = (value: ProtocolJsonValue | undefined) => typeof value === 'string' ? value : undefined;
   const { imageSize, aspectRatio, imageQuality, imageBackground } = resolveConfiguredImageParameters(capability, {
     imageSize: stringValue(overrides.imageSize), aspectRatio: stringValue(overrides.aspectRatio),
     imageQuality: stringValue(overrides.imageQuality), imageBackground: stringValue(overrides.imageBackground), count: n,
@@ -221,7 +224,7 @@ export async function buildImageTestVariables(
   const dimensions = overrides.size === undefined && overrides.width === undefined && overrides.height === undefined
     ? resolveImageTemplateDimensions(capability, imageSize, aspectRatio) : undefined;
   const variables = {
-    ...overrides, n, batchCount: n, imageSize, aspectRatio,
+    ...overrides, ...imageOutput, n, batchCount: n, imageSize, aspectRatio,
     ...(capability.qualities?.length ? { imageQuality } : {}),
     ...(capability.backgrounds?.length ? { imageBackground } : {}),
     ...(dimensions ? { ...dimensions, size: `${dimensions.width}x${dimensions.height}` } : {}),

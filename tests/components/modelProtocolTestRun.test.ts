@@ -2,6 +2,7 @@
  * modelProtocolTestRun — 回归测试：模型协议试跑前置条件。
  */
 import { describe, expect, it, vi } from 'vitest';
+import type { ProviderModelSelection } from '../../src/types';
 import { assertRealProtocolTestVariables, buildImageTestVariables, defaultVideoTestScenario, describeProtocolTestRunBlocker,
   buildVideoTestVariables, resolveProtocolTestRunDraft, videoTestReferences, pluginProtocolChoice, parsePluginProtocolChoice, nativeProtocolTestMessages } from '../../src/components/settings/modelProtocolTestRun';
 import { getDefaultCustomProtocol } from '../../src/services/ai/modelProtocol';
@@ -85,6 +86,27 @@ describe('真实图片试跑参数', () => {
     await expect(buildImageTestVariables(limited, { imageUrls }, false)).resolves.toMatchObject({ imageUrls });
     const textOnly = { ...model, imageCapability: { supportsImageReference: false } };
     await expect(buildImageTestVariables(textOnly, { imageUrls }, false)).rejects.toThrow('不支持参考图');
+  });
+  it('沿用图片输出格式的默认值并在试跑前检查 GIF 参数和输入限制', async () => {
+    const animated: ProviderModelSelection = { ...model, imageCapability: {
+      ...model.imageCapability, outputFormats: ['png', 'gif'], defaultOutputFormat: 'png',
+      squareOnlyOutputFormats: ['gif'], textOnlyOutputFormats: ['gif'],
+      gifFrameCount: { min: 2, max: 16, default: 9 }, gifFrameDurationMs: { min: 20, max: 1000, step: 10, default: 200 },
+      supportsGifTransparency: true,
+    } };
+    const trial = (params: Parameters<typeof buildImageTestVariables>[1]) => buildImageTestVariables(animated, params, false);
+    const gif = { imageOutputFormat: 'GIF' };
+    expect(await trial({})).toMatchObject({ imageOutputFormat: 'png' });
+    expect(await trial(gif)).toMatchObject({ imageOutputFormat: 'gif', imageFrameCount: 9, imageFrameDurationMs: 200, imageTransparent: false });
+    const explicit = { imageOutputFormat: 'gif', imageFrameCount: 8, imageFrameDurationMs: 320, imageTransparent: false };
+    expect(await trial(explicit)).toMatchObject(explicit);
+    await expect(trial({ ...gif, imageFrameCount: 17 })).rejects.toThrow('GIF帧数');
+    await expect(trial({ ...gif, imageFrameDurationMs: 215 })).rejects.toThrow('GIF帧时长');
+    await expect(trial({ ...gif, imageTransparent: 'false' })).rejects.toThrow('布尔值');
+    await expect(trial({ ...gif, imageUrls: ['https://cdn.local/ref.png'] })).rejects.toThrow('仅支持文生');
+    await expect(trial({ ...gif, aspectRatio: '3:2' })).rejects.toThrow('方图');
+    await expect(trial({ imageFrameCount: 4 })).rejects.toThrow('仅适用于GIF');
+    await expect(trial({ imageOutputFormat: 'jpg' })).rejects.toThrow('不属于');
   });
 });
 

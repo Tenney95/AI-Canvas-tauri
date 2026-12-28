@@ -539,6 +539,23 @@ describe('model protocol editor interactions', () => {
     }));
   });
 
+  it('drops generated GIF-only defaults when switching the trial format to PNG', async () => {
+    props.model = { ...props.model, imageCapability: {
+      outputFormats: ['gif', 'png'], defaultOutputFormat: 'gif', supportsGifTransparency: true,
+      gifFrameCount: { min: 2, max: 16, default: 9 },
+    } };
+    render();
+    const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+    change(trial, JSON.stringify({ ...JSON.parse(String(trial.props.value)), imageOutputFormat: 'png' }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledTimes(1);
+    const { variables } = driver.execute.mock.calls[0][0];
+    expect(variables.imageOutputFormat).toBe('png');
+    expect(variables.imageFrameCount).toBeUndefined();
+    expect(variables.imageTransparent).toBeUndefined();
+  });
+
   it('builds Google trial parts from the edited prompt and ordered image URLs using the current protocol draft', async () => {
     render();
     const protocol = getDefaultCustomProtocol('image');
