@@ -1,4 +1,7 @@
 import { resolveAssistantModel, streamAssistantReply } from '../../ai/assistantStream';
+import { resolveGeneralModelConnection } from '../../ai/helpers';
+import { parsePluginProtocolReference } from '../../plugins/pluginProtocolPresetService';
+import { useAppStore } from '../../../store/useAppStore';
 import { estimateTokens, resolveAssistantContextSpec } from '../contextManager';
 import { hashTeamText } from './teamArtifactService';
 import type { TeamExecutionTarget } from '../../../types/agentTeam';
@@ -26,6 +29,23 @@ export class TeamModelReturnedError extends Error {
   }
 }
 
+/** 只比较用户确认的选择和安装版本，能否执行仍由请求阶段的原生插件校验决定。 */
+function teamProtocolSelection(model: NonNullable<ReturnType<typeof resolveAssistantModel>>) {
+  if (model.pluginProfile) {
+    const ref = parsePluginProtocolReference(model.pluginProfile.plugin);
+    const installed = useAppStore.getState().installedPlugins.find((item) => item.id === ref.pluginId);
+    if (!installed?.enabled || !installed.sourceDigest || !installed.revisionDigest) {
+      throw new Error('团队成员的协议插件不可用，请检查插件安装和启用状态');
+    }
+    return { source: 'plugin', ...ref, sourceDigest: installed.sourceDigest, revisionDigest: installed.revisionDigest };
+  }
+  // 旧版插件和跟随连接会生成相同的身份。两者都要重新确认，其他执行路径保持原摘要。
+  if (!model.usesChatApiProtocol || model.transport) return;
+  const general = resolveGeneralModelConnection(model.selectionId)?.model;
+  if (general?.category !== 'text') return;
+  return general.executionProfile ? { source: 'preset', preset: general.executionProfile.preset } : { source: 'connection' };
+}
+
 /** 仅摘要执行身份。模型地址、协议和凭据本身不进入任务记录。 */
 function teamModelIdentity(projectId: string, modelId: string): string {
   const model = resolveAssistantModel(projectId, modelId);
@@ -36,6 +56,7 @@ function teamModelIdentity(projectId: string, modelId: string): string {
   return JSON.stringify({ selectionId: model.selectionId, baseUrl: model.baseUrl,
     modelName: model.modelName, protocol: model.protocol, chatApiProtocol: model.chatApiProtocol,
     usesChatApiProtocol: model.usesChatApiProtocol, credentialIdentity: model.apiKey,
+    protocolSelection: teamProtocolSelection(model),
   });
 }
 

@@ -1,22 +1,99 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const provider = vi.hoisted(() => ({ stream: vi.fn(), external: vi.fn(), hash: vi.fn(), status: vi.fn() }));
+const provider = vi.hoisted(() => ({ stream: vi.fn(), external: vi.fn(), hash: vi.fn(), status: vi.fn(),
+  resolve: vi.fn(), connection: vi.fn(), plugins: vi.fn() }));
 vi.mock('../../../src/services/ai/assistantStream', () => ({
-  streamAssistantReply: provider.stream, resolveAssistantModel: () => ({ selectionId: 'model', baseUrl: 'https://example.test',
-    modelName: 'model', usesChatApiProtocol: false, protocol: { streamFormat: 'openai-sse' } }) }));
+  streamAssistantReply: provider.stream, resolveAssistantModel: provider.resolve }));
+vi.mock('../../../src/services/ai/helpers', () => ({ resolveGeneralModelConnection: provider.connection }));
+vi.mock('../../../src/store/useAppStore', () => ({ useAppStore: { getState: () => ({ installedPlugins: provider.plugins() }) } }));
 vi.mock('../../../src/services/chat/contextManager', () => ({ estimateTokens: () => 1,
   resolveAssistantContextSpec: () => ({ inputBudget: 100000 }) }));
 vi.mock('../../../src/services/chat/teams/teamArtifactService', () => ({ hashTeamText: provider.hash }));
 vi.mock('../../../src/services/chat/externalAgents/externalAgentService', () => ({
   executeExternalAgent: provider.external, getExternalAgentStatus: provider.status }));
-import { executeTeamModel, TeamModelReturnedError } from '../../../src/services/chat/teams/teamModelExecutor';
+import { executeTeamModel, fingerprintTeamModel, TeamModelReturnedError } from '../../../src/services/chat/teams/teamModelExecutor';
 
 const input = () => ({ projectId: 'episode-b', modelId: 'model', expectedFingerprint: 'a'.repeat(64),
   systemPrompt: '约束', userPrompt: '本集', maxOutputChars: 2000, signal: new AbortController().signal });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  provider.resolve.mockReset().mockReturnValue({ selectionId: 'model', baseUrl: 'https://example.test',
+    modelName: 'model', usesChatApiProtocol: false, protocol: { streamFormat: 'openai-sse' } });
+  provider.connection.mockReset();
+  provider.plugins.mockReset().mockReturnValue([]);
   provider.hash.mockReset().mockResolvedValue('a'.repeat(64));
   provider.status.mockResolvedValue({ available: true, executionFingerprint: 'external-runtime', models: [{ id: 'model' }] });
+});
+
+describe('团队成员协议确认', () => {
+  const model = { selectionId: 'general/model', baseUrl: 'https://example.test', modelName: 'model',
+    protocol: { streamFormat: 'openai-sse' }, chatApiProtocol: 'openai-compatible', usesChatApiProtocol: true };
+  const installed = { id: 'qa.first', enabled: true, sourceDigest: 'a'.repeat(64), revisionDigest: 'b'.repeat(64) };
+  const plugin = (pluginId = installed.id, presetId = 'primary') => ({ ...model,
+    pluginProfile: { preset: 'plugin', plugin: { pluginId, presetId } } });
+  const fingerprint = () => fingerprintTeamModel(input().projectId, model.selectionId);
+  const run = (expectedFingerprint: string) => executeTeamModel({ ...input(), modelId: model.selectionId, expectedFingerprint });
+
+  beforeEach(() => {
+    // 在哈希边界比较输入，模拟数据不含真实凭据。
+    provider.hash.mockImplementation(async (identity: string) => identity);
+    provider.stream.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: 'done', finishReason: 'stop' });
+      return '测试回复';
+    });
+    provider.connection.mockReturnValue({ model: { category: 'text' } });
+    provider.plugins.mockReturnValue([installed, { ...installed, id: 'qa.second' }]);
+    provider.resolve.mockReturnValue(plugin());
+  });
+
+  it.each(['预设', '插件', '源码', '安装版本', '跟随连接', '切回插件'])('协议来源变化后必须先重新确认（%s）', async (change) => {
+    if (change === '切回插件') provider.resolve.mockReturnValue(model);
+    const confirmed = await fingerprint();
+    expect(await fingerprint()).toBe(confirmed);
+    if (change === '预设') provider.resolve.mockReturnValue(plugin(installed.id, 'alt'));
+    if (change === '插件') provider.resolve.mockReturnValue(plugin('qa.second'));
+    if (change === '源码') provider.plugins.mockReturnValue([{ ...installed, sourceDigest: 'c'.repeat(64) }]);
+    if (change === '安装版本') provider.plugins.mockReturnValue([{ ...installed, revisionDigest: 'd'.repeat(64) }]);
+    if (change === '跟随连接') provider.resolve.mockReturnValue(model);
+    if (change === '切回插件') provider.resolve.mockReturnValue(plugin());
+    await expect(run(confirmed)).rejects.toThrow('模型连接已变化');
+    expect(await fingerprint()).not.toBe(confirmed);
+    expect(provider.stream).not.toHaveBeenCalled();
+  });
+
+  it('旧版未区分协议来源，插件与跟随连接都需要重新确认，内置连接不受影响', async () => {
+    const legacy = JSON.stringify(model);
+    await expect(run(legacy)).rejects.toThrow('模型连接已变化');
+    provider.resolve.mockReturnValue(model);
+    await expect(run(legacy)).rejects.toThrow('模型连接已变化');
+    const inherited = await fingerprint();
+    provider.connection.mockReturnValue({ model: { category: 'text', executionProfile: { preset: 'openai-chat' } } });
+    await expect(run(inherited)).rejects.toThrow('模型连接已变化');
+    provider.connection.mockReturnValue(undefined);
+    const builtIn = { ...model, selectionId: 'provider/model' };
+    provider.resolve.mockReturnValue(builtIn);
+    expect(await fingerprintTeamModel('episode-b', builtIn.selectionId)).toBe(JSON.stringify(builtIn));
+    expect(provider.stream).not.toHaveBeenCalled();
+  });
+
+  it('摘要计算期间更新插件也不能沿用刚核对的版本', async () => {
+    const confirmed = await fingerprint();
+    provider.hash.mockImplementationOnce(async (identity: string) => {
+      provider.plugins.mockReturnValue([{ ...installed, revisionDigest: 'e'.repeat(64) }]);
+      return identity;
+    });
+    await expect(run(confirmed)).rejects.toThrow('模型连接已变化');
+    expect(provider.stream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { plugins: [] }, { plugins: [{ ...installed, enabled: false }] }, { plugins: [{ ...installed, sourceDigest: '' }] },
+    { plugins: [{ ...installed, revisionDigest: '' }] },
+  ])('缺少有效安装记录时拒绝确认 %#', async ({ plugins }) => {
+    provider.plugins.mockReturnValue(plugins);
+    await expect(fingerprint()).rejects.toThrow('协议插件');
+    expect(provider.stream).not.toHaveBeenCalled();
+  });
 });
 
 describe('团队模型明确返回后的用量事实', () => {
