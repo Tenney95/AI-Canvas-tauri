@@ -12,16 +12,18 @@ function isLocalComfyPort(port: unknown): port is number {
 /** 原生启动响应和主窗口通知复用同一次保存，不将运行输出写入配置。 */
 export function syncComfyRuntimeUrl(port: number, installation: string | undefined): Promise<void> {
   if (!isLocalComfyPort(port)) return Promise.reject(new Error('ComfyUI 返回的运行端口无效'));
+  const state = useAppStore.getState();
+  // 忽略旧安装的通知，不让它替换仍在保存的端口记录。
+  if (state.config.comfyUIPath?.trim() !== installation) return Promise.resolve();
   if (pendingSync?.port === port && pendingSync.installation === installation) return pendingSync.promise;
   const operation = async () => {
-    const state = useAppStore.getState();
-    if (state.config.comfyUIPath?.trim() !== installation) return;
     if (!state.configHydrated) throw new Error('配置尚未加载，无法同步 ComfyUI 服务地址');
     const url = `http://127.0.0.1:${port}`;
     if (state.config.comfyUIUrl?.trim() !== url) state.updateConfig({ comfyUIUrl: url });
     const latest = useAppStore.getState();
     if (latest.config.comfyUIUrl?.trim() !== url) return;
-    if (latest.configEditBaseline.comfyUIUrl === url) return;
+    // 前一次保存尚未完成时，基线仍是旧端口。切回该端口也要在原队列中保存。
+    if (!pendingSync && latest.configEditBaseline.comfyUIUrl === url) return;
     await latest.saveConfig({ silent: true, throwOnError: true });
   };
   const promise = operation().finally(() => {
