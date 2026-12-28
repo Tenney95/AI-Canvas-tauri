@@ -12,7 +12,7 @@ import {
 import { useAppStore } from '../../../src/store/useAppStore';
 import { validateAgentToolInput } from '../../../src/services/chat/agentToolSchemas';
 import {
-  PROJECT_IMAGE_ASPECT_RATIOS, PROJECT_IMAGE_SIZES, PROJECT_VIDEO_ASPECT_RATIOS, PROJECT_VIDEO_RESOLUTIONS,
+  normalizeProjectSettings, PROJECT_IMAGE_ASPECT_RATIOS, PROJECT_IMAGE_SIZES, PROJECT_VIDEO_ASPECT_RATIOS, PROJECT_VIDEO_RESOLUTIONS,
 } from '../../../src/services/projectSettingsService';
 import {
   MCP_GLOBAL_TOOL_NAMES,
@@ -358,6 +358,29 @@ describe('project write tools', () => {
       errorCode: 'PROJECT_NAME_REQUIRED',
     });
     expect(createProject).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '   ', ' general/text-new '])('returns the saved project settings after changing the text model to %j', async (text) => {
+    useAppStore.setState((state) => ({
+      projects: state.projects.map((item) => item.id !== 'project-1' ? item : {
+        ...item, settings: { ...item.settings, defaultModels: { text: 'general/old', image: 'general/keep' } },
+      }),
+      updateProjectSettings: async (settings) => {
+        useAppStore.setState((current) => ({
+          projects: current.projects.map((item) => item.id !== 'project-1' ? item : {
+            ...item, settings: normalizeProjectSettings(settings),
+          }),
+        }));
+        return true;
+      },
+    }));
+    const result = await getAgentTool('project_update_settings')!.execute(context(), { settings: { defaultModels: { text } } });
+    const reread = await getAgentTool('project_get')!.execute(context(), { projectId: 'project-1' });
+    expect(result.status).toBe('success');
+    const saved = JSON.parse(result.modelContent).settings;
+    expect(saved).toEqual(JSON.parse(reread.modelContent).settings);
+    expect(saved.defaultModels).toEqual({ image: 'general/keep', ...(text.trim() ? { text: text.trim() } : {}) });
+    expect(result.modelContent).not.toContain('filePath');
   });
 
   it('deep-merges safe project settings and preserves private style reference state', async () => {

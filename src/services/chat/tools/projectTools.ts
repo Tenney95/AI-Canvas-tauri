@@ -486,12 +486,13 @@ export function registerProjectAgentTools(): Array<() => void> {
         if (!project) return failure('当前项目不存在', 'PROJECT_NOT_FOUND');
         const settings = mergeProjectSettings(project.settings, input.settings);
         const updated = await store.updateProjectSettings(settings);
-        return updated
-          ? success(`已更新项目“${project.name}”的设置`, {
-              projectId: project.id,
-              settings: safeProjectSettings(settings),
-            })
-          : failure('项目设置保存失败', 'PROJECT_SETTINGS_UPDATE_FAILED');
+        if (!updated) return failure('项目设置保存失败', 'PROJECT_SETTINGS_UPDATE_FAILED');
+        const saved = useAppStore.getState().projects.find((candidate) => candidate.id === project.id);
+        if (!saved) return failure('当前项目不存在', 'PROJECT_NOT_FOUND');
+        return success(`已更新项目“${saved.name}”的设置`, {
+          projectId: saved.id,
+          settings: safeProjectSettings(saved.settings),
+        });
       },
     }),
     registerAgentTool<Record<string, never>>({
