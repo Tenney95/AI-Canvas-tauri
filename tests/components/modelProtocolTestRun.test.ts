@@ -138,6 +138,25 @@ describe('真实视频试跑素材场景', () => {
     expect(defaultVideoTestScenario({ ...model, videoCapability: { operations: ['image-to-video'] } })).toBe('keyframe');
   });
 
+  it('视频试跑识别静音别名，并拒绝冲突或非布尔音轨参数', async () => {
+    const model = { id: 'video', provider: 'custom', name: 'Video', category: 'video' as const };
+    const trial = (params: Parameters<typeof buildVideoTestVariables>[3]) => buildVideoTestVariables(model, 'text', input, params);
+    videoBuilder.mockReset().mockReturnValue({});
+    await trial({ disableAudio: true });
+    expect(videoBuilder.mock.calls[0][1].generateAudio).toBe(false);
+    await trial({ generateAudio: true, disableAudio: false });
+    expect(videoBuilder.mock.calls[1][1].generateAudio).toBe(true);
+    await trial({ disableAudio: false });
+    expect(videoBuilder.mock.calls[2][1].generateAudio).toBeUndefined();
+    await trial({});
+    expect(videoBuilder.mock.calls[3][1].generateAudio).toBeUndefined();
+    await expect(trial({ generateAudio: 'false' })).rejects.toThrow('布尔值');
+    await expect(trial({ disableAudio: 1 })).rejects.toThrow('布尔值');
+    await expect(trial({ generateAudio: true, disableAudio: true })).rejects.toThrow('冲突');
+    await expect(trial({ generateAudio: false, disableAudio: false })).rejects.toThrow('冲突');
+    expect(videoBuilder).toHaveBeenCalledTimes(4);
+  });
+
   it('视频参数与角色交给共享构造器，不让旧JSON素材覆盖当前场景', async () => {
     videoBuilder.mockReset().mockReturnValue({ model: 'video', videoInputMode: 'text', firstImage: undefined, imageUrls: undefined });
     const model = { id: 'video', provider: 'custom', name: 'Video', category: 'video' as const,

@@ -142,6 +142,14 @@ export async function buildVideoTestVariables(
   const numberValue = (...keys: string[]) => keys.map((key) => overrides[key]).find((value): value is number => typeof value === 'number');
   const prompt = typeof overrides.prompt === 'string' ? overrides.prompt : '';
   const resolution = stringValue('seedanceResolution', 'resolution');
+  const { generateAudio, disableAudio } = overrides;
+  if (generateAudio !== undefined && typeof generateAudio !== 'boolean'
+    || disableAudio !== undefined && typeof disableAudio !== 'boolean') {
+    throw new Error('视频试跑的 generateAudio 和 disableAudio 必须是布尔值');
+  }
+  if (generateAudio !== undefined && disableAudio === generateAudio) {
+    throw new Error('视频试跑的音轨设置冲突，请只填写 generateAudio 或 disableAudio');
+  }
   const params = {
     model: model.id, provider: model.provider, prompt,
     seedanceResolution: catalogId === 'imagineart' ? imagineArtResolution(model.id, resolution) : resolution,
@@ -150,7 +158,7 @@ export async function buildVideoTestVariables(
     videoFps: numberValue('fps', 'videoFps'),
     videoFrames: numberValue('frames', 'videoFrames'),
     videoResolution: numberValue('videoResolution'),
-    generateAudio: typeof overrides.generateAudio === 'boolean' ? overrides.generateAudio : undefined,
+    generateAudio: generateAudio ?? (disableAudio === true ? false : undefined),
   };
   if (sand) return sandVariables(resolveCanonicalVideoRequest(params, { references, capability: model.videoCapability }), sand);
   if (catalogId === 'replicate') assertReplicateVideoInput(model.id, references, prompt, params.seedanceDuration);
