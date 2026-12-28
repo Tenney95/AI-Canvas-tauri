@@ -6,6 +6,7 @@ import { resolveOpenTargetId, seriesOwnerId } from '../../../store/store.utils';
 import { needsNativeEpisodeContent } from '../../../store/nativeProjectView';
 import type { CanvasProject, ProjectSettings } from '../../../types';
 import { isMcpGlobalToolContext } from '../../mcp/mcpSettingsScope';
+import { resolveProjectModelSettings } from '../../projectModelSettings';
 import {
   PROJECT_IMAGE_ASPECT_RATIOS, PROJECT_IMAGE_SIZES, PROJECT_VIDEO_ASPECT_RATIOS,
   PROJECT_VIDEO_DURATION_RANGE, PROJECT_VIDEO_RESOLUTIONS,
@@ -179,6 +180,11 @@ function safeProjectSummary(project: CanvasProject, projects: CanvasProject[], c
   };
 }
 
+function projectPromptSuffixes(settings?: ProjectSettings) {
+  if (settings?.promptSuffixes !== undefined || !settings?.promptSuffix) return settings?.promptSuffixes;
+  return resolveProjectModelSettings({ promptSuffix: settings.promptSuffix }).promptSuffixes;
+}
+
 function safeProjectSettings(settings: ProjectSettings | undefined) {
   if (!settings) return undefined;
   return {
@@ -196,7 +202,7 @@ function safeProjectSettings(settings: ProjectSettings | undefined) {
             : undefined,
         }
       : undefined,
-    promptSuffixes: settings.promptSuffixes,
+    promptSuffixes: projectPromptSuffixes(settings),
     defaultModels: settings.defaultModels,
     visionModelId: settings.visionModelId,
     modelAutoRouting: settings.modelAutoRouting,
@@ -282,8 +288,8 @@ function mergeProjectSettings(
     ...(patch.visualStyle
       ? { visualStyle: { ...current?.visualStyle, ...patch.visualStyle } }
       : {}),
-    ...(patch.promptSuffixes
-      ? { promptSuffixes: { ...current?.promptSuffixes, ...patch.promptSuffixes } }
+    ...(patch.promptSuffixes && Object.keys(patch.promptSuffixes).length
+      ? { promptSuffixes: { ...projectPromptSuffixes(current), ...patch.promptSuffixes } }
       : {}),
     ...(patch.defaultModels
       ? { defaultModels: { ...current?.defaultModels, ...patch.defaultModels } }

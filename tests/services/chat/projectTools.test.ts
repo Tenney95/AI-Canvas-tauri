@@ -2,6 +2,7 @@
  * projectTools — 回归测试：project tools registration。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProjectSettings } from '../../../src/types';
 import { registerProjectAgentTools } from '../../../src/services/chat/tools/projectTools';
 import {
   clearAgentToolRegistryForTests,
@@ -360,11 +361,9 @@ describe('project write tools', () => {
     expect(createProject).not.toHaveBeenCalled();
   });
 
-  it.each(['', '   ', ' general/text-new '])('returns the saved project settings after changing the text model to %j', async (text) => {
+  function arrangeSavedSettings(initial: ProjectSettings) {
     useAppStore.setState((state) => ({
-      projects: state.projects.map((item) => item.id !== 'project-1' ? item : {
-        ...item, settings: { ...item.settings, defaultModels: { text: 'general/old', image: 'general/keep' } },
-      }),
+      projects: state.projects.map((item) => item.id === 'project-1' ? { ...item, settings: initial } : item),
       updateProjectSettings: async (settings) => {
         useAppStore.setState((current) => ({
           projects: current.projects.map((item) => item.id !== 'project-1' ? item : {
@@ -374,6 +373,10 @@ describe('project write tools', () => {
         return true;
       },
     }));
+  }
+
+  it.each(['', '   ', ' general/text-new '])('returns the saved project settings after changing the text model to %j', async (text) => {
+    arrangeSavedSettings({ ...useAppStore.getState().projects[0].settings, defaultModels: { text: 'general/old', image: 'general/keep' } });
     const result = await getAgentTool('project_update_settings')!.execute(context(), { settings: { defaultModels: { text } } });
     const reread = await getAgentTool('project_get')!.execute(context(), { projectId: 'project-1' });
     expect(result.status).toBe('success');
@@ -381,6 +384,29 @@ describe('project write tools', () => {
     expect(saved).toEqual(JSON.parse(reread.modelContent).settings);
     expect(saved.defaultModels).toEqual({ image: 'general/keep', ...(text.trim() ? { text: text.trim() } : {}) });
     expect(result.modelContent).not.toContain('filePath');
+  });
+
+  it.each([
+    { patch: { video: '新视频' }, expected: { video: '新视频' } },
+    { patch: { audio: '' }, expected: { audio: undefined } },
+    { patch: {}, expected: {} },
+  ])('keeps legacy prompt suffixes outside a partial update: $patch', async ({ patch, expected }) => {
+    const shared = { image: '旧后缀', text: '旧后缀', video: '旧后缀', audio: '旧后缀' };
+    arrangeSavedSettings({ promptSuffix: '旧后缀' });
+    const read = async () => JSON.parse((await getAgentTool('project_get')!.execute(context(), { projectId: 'project-1' })).modelContent);
+    const before = await read();
+    const result = await getAgentTool('project_update_settings')!.execute(context(), { settings: { promptSuffixes: patch } });
+    expect(result.status).toBe('success');
+    expect((await read()).settings.promptSuffixes).toEqual({ ...shared, ...expected });
+    expect(before.settings.promptSuffixes).toEqual(shared);
+    if ('audio' in patch) expect((await read()).settings.promptSuffixes).not.toHaveProperty('audio');
+    if (!Object.keys(patch).length) expect(useAppStore.getState().projects[0].settings).toEqual({ promptSuffix: '旧后缀' });
+  });
+
+  it('does not reapply the old suffix to a previously cleared field', async () => {
+    arrangeSavedSettings({ promptSuffix: '旧后缀', promptSuffixes: { image: '保留' } });
+    const result = await getAgentTool('project_update_settings')!.execute(context(), { settings: { promptSuffixes: { text: '文字' } } });
+    expect(JSON.parse(result.modelContent).settings.promptSuffixes).toStrictEqual({ image: '保留', text: '文字' });
   });
 
   it('deep-merges safe project settings and preserves private style reference state', async () => {
