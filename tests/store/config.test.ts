@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig, ProviderModelSelection } from '../../src/types';
 import type { ConfigSaveOptions, LoadedConfig } from '../../src/services/storageService';
-import { ConfigConflictError, configWithoutSecrets } from '../../src/services/configPatch';
+import { applyConfigPatch, ConfigConflictError, configWithoutSecrets } from '../../src/services/configPatch';
 import { cloneAppearanceTheme, getBuiltinAppearanceTheme } from '../../src/services/appearance/appearanceDefaults';
 import { buildPluginModelCatalog } from '../../src/services/plugins/pluginModelCatalog';
 import { nativeCanvasMediaInputMaterial } from '../../src/services/ai/nativeMedia/nativeMediaInput';
@@ -405,6 +405,90 @@ describe('config hydration guard', () => {
     expect(state.nodes.map((node) => node.data.model)).toEqual([undefined, undefined, `general/${video.id}`]);
     expect(saveSpy).toHaveBeenCalledTimes(2);
   });
+  describe('旧外观首次保存和残缺记录恢复', () => {
+    const image = 'theme-asset:' + 'a'.repeat(64) + '.png';
+    const old = { providers: {}, theme: 'light', canvasBackground: 'custom',
+      customBackgroundUrl: 'data:image/png;base64,AAAA', customBackgroundOpacity: 0.37 };
+    const tone = { providers: {}, theme: 'light', canvasBackground: 'off-white', offWhiteBackgroundColor: '#e6dfca' };
+    const load = async (raw: unknown) => {
+      fileMocks.loadConfig.mockResolvedValue(raw);
+      await useAppStore.getState().loadConfig();
+      return useAppStore.getState().config.appearance!;
+    };
+
+    it('将内嵌图片换为主题引用时一次写入完整外观，重读保留浅色、图片和透明度', async () => {
+      const current = await load(old);
+      await useAppStore.getState().activateAppearanceTheme({ ...current, canvas: { ...current.canvas, imageDataUrl: image } });
+      const expected = { mode: 'light', canvas: { kind: 'image', imageDataUrl: image, imageOpacity: 0.37 } };
+      const persisted = useAppStore.getState().configPersistedBaseline;
+      expect(persisted).toMatchObject({ theme: 'light', customBackgroundUrl: image, appearance: expected });
+      expect(useAppStore.getState().config.appearance).toMatchObject(expected);
+      expect(await load(persisted)).toMatchObject(expected);
+      expect(useAppStore.getState().configDirty).toBe(false);
+    });
+
+    it('首次只改网格也写完整外观，后续仍按单个字段合并，不覆盖其他窗口', async () => {
+      const current = await load(tone);
+      await useAppStore.getState().activateAppearanceTheme({ ...current, canvas: { ...current.canvas, gridSize: 15 } });
+      const first = fileMocks.saveConfig.mock.calls[0]![1]!;
+      const persisted = applyConfigPatch(tone, first.changes);
+      expect(persisted.appearance).toMatchObject({ mode: 'light', canvas: { kind: 'color', color: '#e6dfca', gridSize: 15 } });
+      const external = getBuiltinAppearanceTheme('standard-dark');
+      expect(() => applyConfigPatch({ ...tone, appearance: external }, first.changes)).toThrow(ConfigConflictError);
+      const next = await load(persisted);
+      await useAppStore.getState().activateAppearanceTheme({ ...next, canvas: { ...next.canvas, gridSize: 23 } });
+      const second = fileMocks.saveConfig.mock.calls[1]![1]!;
+      expect(second.changes.map((c) => c.path)).toEqual([['appearance', 'canvas', 'gridSize']]);
+      const concurrent = { ...persisted, appearance: { ...next, canvas: { ...next.canvas, gridVisible: false } } };
+      expect(applyConfigPatch(concurrent, second.changes)).toMatchObject({
+        appearance: { canvas: { gridSize: 23, gridVisible: false } },
+      });
+    });
+
+    it('只保存性能开关不把旧版跟随系统的太阳系背景重置成默认深色，也不主动迁移图片', async () => {
+      await load({ providers: {}, theme: 'system', canvasBackground: 'solar-system' });
+      useAppStore.getState().updateConfig({ performanceMode: true });
+      await useAppStore.getState().saveConfig();
+      expect(useAppStore.getState().config.appearance).toMatchObject({ mode: 'system', canvas: { kind: 'solar-system' } });
+      expect(useAppStore.getState().configPersistedBaseline).not.toHaveProperty('appearance');
+      expect(fileMocks.saveConfig.mock.calls[0]?.[1]?.changes.map((c) => c.path)).toEqual([['performanceMode']]);
+    });
+
+    it('从残留图片和透明度补缺时保留新引用、明确的零与用户改过的控件', async () => {
+      const partial = { ...old, appearance: { ui: { accent: '#008866' }, canvas: { imageDataUrl: image, imageOpacity: 0 } } };
+      const current = await load(partial);
+      expect(current).toMatchObject({ mode: 'light', ui: { accent: '#008866' },
+        canvas: { kind: 'image', imageDataUrl: image, imageOpacity: 0 } });
+      expect(fileMocks.saveConfig).not.toHaveBeenCalled();
+      expect(useAppStore.getState().configPersistedBaseline).toEqual(partial);
+      await useAppStore.getState().activateAppearanceTheme({ ...current, canvas: { ...current.canvas, gridSize: 13 } });
+      expect(useAppStore.getState().configPersistedBaseline).toMatchObject({ appearance: {
+        mode: 'light', ui: { accent: '#008866' }, canvas: { kind: 'image', imageDataUrl: image, imageOpacity: 0, gridSize: 13 },
+      } });
+    });
+
+    it('原来只剩网格大小时恢复旧配色，其他设置保存前后一致', async () => {
+      const partial = { ...tone, appearance: { canvas: { gridSize: 15 } } };
+      const expected = { mode: 'light', canvas: { kind: 'color', color: '#e6dfca', gridSize: 15 } };
+      expect(await load(partial)).toMatchObject(expected);
+      useAppStore.getState().updateConfig({ nodeLabelVisible: false });
+      await useAppStore.getState().saveConfig();
+      expect(useAppStore.getState().config.appearance).toMatchObject(expected);
+      expect(useAppStore.getState().configPersistedBaseline).toMatchObject(partial);
+    });
+
+    it('完整新版、已改背景类型和没有来源的局部记录都不恢复旧图片', async () => {
+      const full = getBuiltinAppearanceTheme('standard-dark');
+      for (const appearance of [full, { mode: 'dark', canvas: { kind: 'color' } }]) {
+        const result = await load({ ...old, appearance });
+        expect(result).toMatchObject({ mode: 'dark', canvas: { kind: 'color' } });
+        expect(result.canvas.imageDataUrl).toBeUndefined();
+      }
+      const unknown = await load({ providers: {}, appearance: { canvas: { imageDataUrl: image, gridSize: 17 } } });
+      expect(unknown.canvas).toMatchObject({ kind: 'color', gridSize: 17 });
+    });
+  });
+
   it('persists an activated appearance before reporting the save as complete', async () => {
     fileMocks.loadConfig.mockResolvedValue({ providers: {} });
     await useAppStore.getState().loadConfig();

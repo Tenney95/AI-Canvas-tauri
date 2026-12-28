@@ -115,6 +115,28 @@ function migrateLegacyPerformanceMode(config: AppConfig): AppConfig {
   };
 }
 
+function hasAppearanceSnapshot(value: AppConfig['appearance']): boolean {
+  return Boolean(value?.id && value.mode && value.canvas?.kind);
+}
+
+/** 加载和保存回读都从原记录还原外观，避免用默认深色遮住旧字段。 */
+function restoredAppearance(saved: AppConfig) {
+  const current = saved.appearance;
+  if (!current) return migrateLegacyAppearance(saved);
+  if (hasAppearanceSnapshot(current) || (!saved.theme && !saved.canvasBackground)) {
+    return normalizeAppearanceTheme(current);
+  }
+  // 旧记录首次按字段保存可能只留下图片引用或网格大小。已改过的背景类型优先。
+  const mode = current.mode ?? saved.theme;
+  const legacy = migrateLegacyAppearance({ ...saved, theme: mode });
+  if (!saved.canvasBackground || (current.canvas?.kind && current.canvas.kind !== legacy.canvas.kind)) {
+    return normalizeAppearanceTheme({ ...current, mode });
+  }
+  return normalizeAppearanceTheme({
+    ...current, mode, id: current.id ?? legacy.id, canvas: { ...legacy.canvas, ...current.canvas },
+  });
+}
+
 interface RemovedModelReferences {
   generalModelIds: Set<string>;
   providerIds: Set<string>;
@@ -768,9 +790,16 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         if (queued.conflict) throw new ConfigConflictError();
         rawSet({ configSaveStatus: 'saving', configSaveError: null });
         const normalized = migrateLegacyGeneralModels(snapshot);
-        const changes = createConfigPatch(get().configEditBaseline, configWithoutSecrets(normalized));
+        const submitted = configWithoutSecrets(normalized);
+        const { configEditBaseline, configPersistedBaseline: baseline } = get();
+        const persistedAppearance = (baseline as AppConfig | null)?.appearance;
+        // 首次编辑以磁盘上的外观为补丁起点，补齐所有缺失字段。其它保存仍按用户改动合并。
+        const completeAppearance = !hasAppearanceSnapshot(persistedAppearance)
+          && !configValuesEqual(configEditBaseline.appearance, submitted.appearance);
+        const changes = createConfigPatch(completeAppearance
+          ? { ...configEditBaseline, appearance: persistedAppearance }
+          : configEditBaseline, submitted);
         if (changes.some((change) => change.path[0] === 'baseDataDir')) await verifyProjectStorageRoot(normalized.baseDataDir);
-        const baseline = get().configPersistedBaseline;
         try {
           unstored = await fileService.saveConfig(normalized, {
             baseline, changes, secretChanges, rollbackNewProviderId: newProviderId,
@@ -784,9 +813,11 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         if (!Array.isArray(unstored)) throw new Error('配置保存结果无效');
         // 兼容没有附带提交快照的保存适配器；生产路径由真实事务返回快照。
         committed ??= applyConfigPatch(configWithoutSecrets(baseline), changes, false);
-        const ordinary = configWithoutSecrets(migrateLegacyGeneralModels({ ...defaultConfig, ...committed as AppConfig }));
+        const saved = committed as AppConfig;
+        const ordinary = configWithoutSecrets(migrateLegacyGeneralModels({
+          ...defaultConfig, ...saved, appearance: restoredAppearance(saved),
+        }));
         const latest = get();
-        const submitted = configWithoutSecrets(normalized);
         const oldProviders = (configWithoutSecrets(baseline).providers ?? {}) as Record<string, Record<string, unknown>>;
         const savedProviders = (ordinary.providers ?? {}) as Record<string, Record<string, unknown>>;
         const replay = (entry: ConfigDraft, unread?: Set<string>) => {
@@ -908,9 +939,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
           const merged = migrateLegacyGeneralModels({ ...defaultConfig, ...migrateLegacyPerformanceMode(saved as AppConfig) });
           if (merged.comfyRefmodAssets !== undefined) merged.comfyRefmodAssets = normalizeComfyRefmodAssets(merged.comfyRefmodAssets);
           if (merged.uiScale !== undefined) merged.uiScale = normalizeUiScale(merged.uiScale);
-          return { ...merged, appearance: saved.appearance
-            ? normalizeAppearanceTheme(merged.appearance)
-            : migrateLegacyAppearance(merged) };
+          return { ...merged, appearance: restoredAppearance(saved) };
         })()
       : { ...defaultConfig };
     const ordinary = configWithoutSecrets(cfg);
