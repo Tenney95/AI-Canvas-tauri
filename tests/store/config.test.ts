@@ -8,6 +8,7 @@ import { ConfigConflictError, configWithoutSecrets } from '../../src/services/co
 import { cloneAppearanceTheme, getBuiltinAppearanceTheme } from '../../src/services/appearance/appearanceDefaults';
 import { buildPluginModelCatalog } from '../../src/services/plugins/pluginModelCatalog';
 import { nativeCanvasMediaInputMaterial } from '../../src/services/ai/nativeMedia/nativeMediaInput';
+import { resolveAssistantContextSpec } from '../../src/services/chat/contextManager';
 
 const fileMocks = vi.hoisted(() => {
   const loadConfig = vi.fn();
@@ -884,6 +885,28 @@ describe('config hydration guard', () => {
     expect(model).not.toHaveProperty('apiKey');
     expect(model).not.toHaveProperty('openaiUrl');
     expect(model).not.toHaveProperty('anthropicUrl');
+  });
+
+  it('清空自定义文本模型的手动窗口后，助手恢复模型推断值，其他连接不受影响', async () => {
+    const save = useAppStore.getState().saveProviderConfig;
+    const selected: ProviderModelSelection = { id: 'gpt-4o', name: '文本', category: 'text', provider: 'custom-a' };
+    const config = { name: '连接', catalogId: 'custom-openai', apiKey: '', baseUrl: 'http://localhost:1234/v1' };
+    save('custom-a', { ...config, selectedModels: [{ ...selected, contextWindow: 9_600 }] });
+    save('custom-b', { ...config, selectedModels: [{ ...selected, provider: 'custom-b', contextWindow: 16_000 }] });
+    const id = (key: string) => useAppStore.getState().config.generalModels!.find((m) => m.providerConfigId === key)!.id;
+    const first = id('custom-a');
+    const spec = () => resolveAssistantContextSpec(undefined, `general/${first}`);
+    expect(spec()).toMatchObject({ source: 'declared', contextWindow: 9_600 });
+    // 旧目录没有这一字段时保留已有手动设置，设置界面清空时则显式传入 undefined。
+    save('custom-a', { ...config, selectedModels: [selected] });
+    expect(spec().contextWindow).toBe(9_600);
+    save('custom-a', { ...config, selectedModels: [{ ...selected, contextWindow: undefined }] });
+    expect(id('custom-a')).toBe(first);
+    expect(spec()).toMatchObject({ source: 'catalog', contextWindow: 128_000 });
+    fileMocks.loadConfig.mockResolvedValue(JSON.parse(JSON.stringify(useAppStore.getState().config)));
+    await useAppStore.getState().loadConfig();
+    expect(spec()).toMatchObject({ source: 'catalog', contextWindow: 128_000 });
+    expect(resolveAssistantContextSpec(undefined, `general/${id('custom-b')}`).contextWindow).toBe(16_000);
   });
 
   it('keeps each image model protocol independent in a custom connection', () => {

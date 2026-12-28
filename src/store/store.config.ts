@@ -187,7 +187,7 @@ function syncProviderModels(
     }
     const contextWindow = magpieCatalog
       ? model.category === 'text' ? resolveMagpieContextWindow({ ...model, catalogTextLimits: textLimits }) : undefined
-      : model.contextWindow ?? existing?.contextWindow;
+      : Object.hasOwn(model, 'contextWindow') ? model.contextWindow : existing?.contextWindow;
     const catalogMaxOutputTokens = model.category === 'text' && textLimits?.source === 'magpie'
       ? readPositiveTokenCount(textLimits.maxOutputTokens) : undefined;
     return {
