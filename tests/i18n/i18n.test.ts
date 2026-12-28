@@ -85,6 +85,16 @@ describe('i18n runtime', () => {
     expect(preview).toContain('8 MiB');
   });
 
+  it.each(['en-US', 'ja-JP', 'ko-KR'])('Muse 连接状态和原生导航提示使用 %s', (locale) => {
+    setLocale(locale);
+    const keys = [
+      '网页登录', 'Muse 账号未登录', 'Muse 会话已保存，待验证', 'Muse 会话已失效', 'Muse 账号已登录',
+      'Muse 有任务占用，请先继续查询原任务或到官网核对状态。', '已在 Muse 核对，解除占用',
+      'Muse 原生导航诊断', 'WebView2 报告：域名无法解析', '下载导航已被应用阻止',
+    ];
+    expect(keys.filter((key) => t(key) === key)).toEqual([]);
+  });
+
   it('keeps unknown placeholders literal instead of printing undefined', () => {
     setLocale('en-US');
     expect(t('资产 · 新增短剧资产 ({count})')).toBe('Assets · {count} new drama asset(s)');
