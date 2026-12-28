@@ -29,8 +29,7 @@
   transition:
     border-color var(--transition-base),
     background-color var(--transition-base),
-    box-shadow var(--transition-base),
-    transform var(--transition-base);
+    transform var(--transition-release);
 }
 @media (hover: hover) and (pointer: fine) {
   .ui-card--interactive:hover:where(:not(:disabled, .is-disabled, .is-selected)) {
@@ -39,8 +38,11 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .ui-card--interactive:active:where(:not(:disabled, .is-disabled)) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode]))
+  .ui-card--interactive:active:where(:not(:disabled, .is-disabled, [aria-disabled='true'], [draggable='true'])) {
     transform: scale(0.985);
+    transition-duration: var(--dur-instant);
+    transition-timing-function: var(--ease-out-strong);
   }
 }
 .ui-card--interactive:focus-visible {
@@ -173,15 +175,13 @@
   white-space: nowrap;
   cursor: var(--cursor-pointer, pointer);
   user-select: none;
-  transition:
-    background var(--transition-base),
-    border-color var(--transition-base),
-    color var(--transition-base),
-    transform var(--transition-base);
+  transition: var(--transition-colors), transform var(--transition-release);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .ui-chip:active:not(:disabled) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode]))
+  .ui-chip:active:not(:disabled, [aria-disabled='true'], [draggable='true']) {
     transform: scale(0.97);
+    transition: var(--transition-colors), transform var(--transition-press);
   }
 }
 .ui-chip:hover:not(:disabled):not(.is-active) {
@@ -242,14 +242,13 @@
   background: transparent;
   color: var(--theme-text-muted);
   cursor: var(--cursor-pointer, pointer);
-  transition:
-    background var(--transition-base),
-    color var(--transition-base),
-    transform var(--transition-base);
+  transition: var(--transition-colors), transform var(--transition-pop);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .ui-tag__remove:active:not(:disabled) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode]))
+  .ui-tag__remove:active:not(:disabled, [aria-disabled='true']) {
     transform: scale(0.92);
+    transition: var(--transition-colors), transform var(--transition-press);
   }
 }
 .ui-tag__remove:hover {
@@ -591,11 +590,13 @@
   box-shadow:
     0 6px 18px color-mix(in srgb, var(--brand) 22%, transparent),
     inset 0 0 0 1px var(--white-alpha-08);
-  transition: transform var(--transition-base);
+  transition: transform var(--transition-release);
 }
-.ui-dropzone:hover .ui-dropzone__icon,
-.ui-dropzone.is-dragover .ui-dropzone__icon {
-  transform: translateY(-2px) scale(1.04);
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode]))
+  .ui-dropzone:is(:hover, .is-dragover):not(:disabled, [aria-disabled='true']) .ui-dropzone__icon {
+    transform: translateY(-2px) scale(1.04);
+  }
 }
 .ui-dropzone__hint {
   max-width: 240px;
@@ -676,9 +677,7 @@
   .ui-card--interactive:active:not(:disabled),
   .ui-segmented__item:active:not(:disabled),
   .ui-select__trigger:active:not(:disabled) { transform: none; }
-  .ui-dropzone:hover .ui-dropzone__icon,
-  .ui-dropzone.is-dragover .ui-dropzone__icon { transform: none; }
-  .ui-expandable-search__field { clip-path: none; transform: none; }
+  .ui-expandable-search__field { transform: none; }
   .ui-skeleton {
     animation-duration: 0.01ms;
     animation-iteration-count: 1;
@@ -722,19 +721,15 @@ html[data-appearance-motion='reduced'] :is(
   .ui-expandable-search__field,
   .ui-menu__item,
   .ui-switch,
-  .ui-switch::after,
-  .ui-checkbox + label::before,
-  .ui-radio + label::before,
   .ui-card--interactive,
   .ui-segmented__item,
   .ui-tabs__item,
-  .ui-tabs__item::before,
   .ui-progress__bar,
-  .ui-scrollbar__thumb,
-  .ui-scrollbar__thumb::before
-) {
+  .ui-scrollbar__thumb
+),
+html[data-appearance-motion='reduced'] .ui-switch::after,
+html[data-appearance-motion='reduced'] :is(.ui-checkbox, .ui-radio) + label::before,
+html[data-appearance-motion='reduced'] .ui-scrollbar__thumb::before {
   transition: none;
 }
-html[data-appearance-motion='reduced'] .ui-dropzone:hover .ui-dropzone__icon,
-html[data-appearance-motion='reduced'] .ui-dropzone.is-dragover .ui-dropzone__icon { transform: none; }
-html[data-appearance-motion='reduced'] .ui-expandable-search__field { clip-path: none; transform: none; }
+html[data-appearance-motion='reduced'] .ui-expandable-search__field { transform: none; }

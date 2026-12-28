@@ -19,14 +19,11 @@
   border: 1px solid transparent;
   border-radius: 14px;
   box-shadow: var(--glass-shadow-floating);
-  /* 切换悬浮/停靠时平滑滑动；外壳瞬时到位，侧栏用短 ease-out、不过冲 */
-  transition: left var(--dur-slow) var(--ease-out-expo);
 }
 
-/* Tauri + 悬浮开启：侧边栏半露在透明边条外（悬浮态）。
-   关闭悬浮（无 data-sidebar-floating）时回落到 left:12px 停靠态。 */
+/* 停靠点固定为 12px，悬浮时仍落在 -26px。面板和菜单一起移动，不逐帧改布局。 */
 [data-tauri-window][data-sidebar-floating] .sidebar-floating {
-  left: -26px;
+  translate: -38px 0;
 }
 
 /* Sidebar button base */
@@ -41,7 +38,7 @@
   color: var(--theme-text-muted);
   border-radius: 9px;
   cursor: var(--cursor-pointer, pointer);
-  transition: color var(--transition-base), background var(--transition-base), transform var(--transition-base);
+  transition: var(--transition-colors);
   padding: 0;
   position: relative;
 }
@@ -49,20 +46,42 @@
   color: var(--theme-text);
   background: var(--white-alpha-06);
 }
-.sidebar-btn-v3 .ico-normal {
-  display: block;
-}
 .sidebar-btn-v3 .ico-hover {
-  display: none;
-}
-.sidebar-btn-v3:hover .ico-normal,
-.sidebar-btn-v3.active .ico-normal {
-  display: none;
-}
-.sidebar-btn-v3:hover .ico-hover,
-.sidebar-btn-v3.active .ico-hover {
-  display: block;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  opacity: 0;
+  pointer-events: none;
   color: var(--brand-light);
+}
+.sidebar-btn-v3:is(:hover, .active) .ico-normal {
+  opacity: 0;
+}
+.sidebar-btn-v3:is(:hover, .active) .ico-hover {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) {
+    & .sidebar-floating { transition: translate var(--dur-slow) var(--ease-out-strong); }
+    /* 按钮的命中区和角标不随图标移动。加号直接转成叉号，不切换两张图。 */
+    & :is(.sidebar-btn-v3, .user-gear-plain) > svg {
+      transition: opacity var(--transition-base), scale var(--transition-release), transform var(--transition-release);
+    }
+    & .add-btn-v3 .ico-hover { display: none; }
+    & .add-btn-v3:is(:hover, .active) .ico-normal {
+      opacity: 1;
+      transform: rotate(45deg) scale(1.2);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      & .sidebar-btn-v3:not(.add-btn-v3, :disabled):hover > svg { scale: 1.08; }
+      & .user-gear-plain:hover > svg { transform: rotate(20deg); }
+    }
+    & :is(.sidebar-btn-v3, .user-gear-plain):active:not(:disabled) > svg {
+      scale: 0.9;
+      transition: scale var(--transition-press), transform var(--transition-release), opacity var(--transition-base);
+    }
+  }
 }
 
 /* Add button */
@@ -159,7 +178,7 @@
   border-radius: 9px;
   cursor: var(--cursor-pointer, pointer);
   font-size: 18px;
-  transition: color var(--transition-base), background var(--transition-base), transform var(--transition-base);
+  transition: var(--transition-colors);
 }
 .user-gear-plain:hover {
   color: var(--theme-text);
@@ -202,6 +221,7 @@
 }
 .avatar-menu-item:hover {
   background: var(--theme-hover);
+  transition-duration: var(--dur-instant);
 }
 .avatar-menu-sep {
   height: 1px;
@@ -266,6 +286,7 @@
 }
 .menu-row:hover {
   background: var(--theme-hover);
+  transition-duration: var(--dur-instant);
 }
 .menu-ico {
   width: 34px;

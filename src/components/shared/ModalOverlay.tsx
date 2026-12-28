@@ -8,9 +8,8 @@ import {
   motion,
   useDragControls,
   useMotionValue,
-  useReducedMotion,
 } from 'framer-motion';
-import { fadeFast, fadeNormal, panelMotion, springSmooth } from '../../utils/motion';
+import { panelMotion, surfaceTiming, useMotionLevel } from '../../utils/motion';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { ModalPresentationContext } from './modalPresentationContext';
 
@@ -42,9 +41,10 @@ export default function ModalOverlay({
 }) {
   const parentVisible = useContext(ModalPresentationContext);
   const isOpen = requestedOpen && parentVisible;
-  const reduceMotion = useReducedMotion();
+  const level = useMotionLevel(isOpen);
   const quickMotion = motionPreset === 'quick';
-  const { exit, ...entrance } = panelMotion(Boolean(reduceMotion), quickMotion, draggable);
+  const timing = surfaceTiming(level, quickMotion);
+  const panel = panelMotion(level !== 'full', quickMotion, draggable);
   const overlayRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const dragControls = useDragControls();
@@ -100,9 +100,19 @@ export default function ModalOverlay({
       return;
     }
 
-    const handleResize = () => requestAnimationFrame(clampPanelToViewport);
+    let frame: number | undefined;
+    const handleResize = () => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        clampPanelToViewport();
+      });
+    };
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   }, [clampPanelToViewport, dragX, dragY, draggable, isOpen]);
 
   return createPortal(
@@ -113,24 +123,22 @@ export default function ModalOverlay({
       onExitComplete?.();
     }}>
       {isOpen && (
-        <motion.div
+        <div
           key="modal"
           ref={overlayRef}
           className="fixed inset-0 z-[250] flex items-center justify-center overflow-hidden rounded-2xl"
           style={{ zIndex }}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0, transition: fadeFast }}
-          transition={quickMotion ? fadeFast : fadeNormal}
         >
+          {/* 遮罩和面板各自淡入，外层只做定位，避免双重淡入与整窗透明度合成。 */}
           <motion.div
             data-tauri-drag-region
             aria-hidden="true"
             data-glass-skip=""
             className={`modal-overlay-backdrop absolute inset-0 bg-black/50 ${backdropBlur ? 'appearance-modal-backdrop' : ''}`}
-            initial={quickMotion ? false : { opacity: 0 }}
-            animate={quickMotion ? undefined : { opacity: 1 }}
-            exit={quickMotion ? undefined : { opacity: 0, transition: fadeFast }}
+            initial={level === 'off' ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={timing.fade}
+            exit={{ opacity: 0, transition: timing.exit }}
             onClick={closeOnBackdrop ? onClose : undefined}
           />
           <motion.div
@@ -141,9 +149,10 @@ export default function ModalOverlay({
             tabIndex={-1}
             className={`relative glass-panel ui-dialog-surface border rounded-2xl shadow-2xl overflow-hidden overscroll-contain flex flex-col ${className}`}
             style={draggable ? { x: dragX, y: dragY } : undefined}
-            {...entrance}
-            exit={{ ...exit, transition: fadeFast }}
-            transition={reduceMotion || quickMotion ? fadeFast : springSmooth}
+            initial={level === 'off' ? false : panel.initial}
+            animate={panel.animate}
+            exit={{ ...panel.exit, transition: timing.exit }}
+            transition={timing.enter}
             drag={draggable}
             dragControls={dragControls}
             dragListener={false}
@@ -156,7 +165,7 @@ export default function ModalOverlay({
           >
             {children}
           </motion.div>
-        </motion.div>
+        </div>
       )}
     </AnimatePresence>,
     document.body,

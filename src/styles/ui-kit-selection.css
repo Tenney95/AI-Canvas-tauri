@@ -32,10 +32,8 @@
   background: var(--theme-text);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--black-alpha-40) 45%, transparent);
   transition:
-    transform var(--transition-smooth),
-    width var(--dur-fast) var(--ease-out-expo),
-    background-color var(--transition-base),
-    box-shadow var(--transition-base);
+    transform var(--transition-release),
+    background-color var(--transition-base);
 }
 :where([data-theme='light']) .ui-switch::after {
   background: var(--theme-surface);
@@ -96,7 +94,7 @@
     background-color var(--transition-base),
     border-color var(--transition-base),
     box-shadow var(--transition-smooth),
-    transform var(--dur-instant) var(--ease-out-expo);
+    transform var(--transition-pop);
 }
 .ui-checkbox + label::before { border-radius: 4px; }
 .ui-radio + label::before { border-radius: 50%; }
@@ -109,8 +107,8 @@
   border-color: var(--brand);
   background: var(--brand);
 }
-/* 对勾用纯 CSS 边框绘制，跟随 --brand-contrast 且不与焦点环 box-shadow 冲突 */
-.ui-checkbox:checked + label::after {
+/* 保留对勾在两种状态下的几何，列表挂载时不逐项播放入场。 */
+.ui-checkbox + label::after {
   content: '';
   position: absolute;
   left: 5px;
@@ -119,8 +117,13 @@
   height: 8.5px;
   border-right: 1.8px solid var(--brand-contrast);
   border-bottom: 1.8px solid var(--brand-contrast);
-  transform: translateY(-60%) rotate(45deg);
+  opacity: 0;
+  transform: translateY(-60%) rotate(45deg) scale(0.5);
   pointer-events: none;
+}
+.ui-checkbox:checked + label::after {
+  opacity: 1;
+  transform: translateY(-60%) rotate(45deg) scale(1);
 }
 .ui-radio:checked + label::before {
   border-color: var(--brand);
@@ -141,33 +144,34 @@
   opacity: 0.45;
   cursor: var(--cursor-not-allowed, not-allowed);
 }
-@keyframes ui-check-pop {
-  from {
-    opacity: 0;
-    transform: translateY(-60%) rotate(45deg) scale(0.55);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(-60%) rotate(45deg) scale(1);
-  }
-}
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) {
-    & .ui-switch:active:not(:disabled)::after,
-    & button[role='switch']:active:not(:disabled) .ui-switch::after {
-      width: 17px;
+  :where(
+    html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'], [data-performance-mode]),
+    html:not([data-appearance-motion='reduced'], [data-performance-mode]) .canvas-drawing-root .react-flow__node
+  ) {
+    /* 14px 圆点向轨道内侧延展约 3px，外端不动。只变换圆点，不改变布局宽度。 */
+    & button.ui-switch:active:not(:disabled, [aria-disabled='true'])::after,
+    & button[role='switch']:active:not(:disabled, [aria-disabled='true']) .ui-switch::after {
+      transform: translateX(1.5px) scale(1.21, 0.96);
+      transition: transform var(--transition-press), background-color var(--transition-base);
     }
-    & .ui-switch:is([aria-checked='true'], .is-on):active:not(:disabled)::after,
-    & button[role='switch']:active:not(:disabled) .ui-switch.is-on::after {
-      width: 17px;
-      transform: translateX(11px);
+    & button.ui-switch:is([aria-checked='true'], .is-on):active:not(:disabled, [aria-disabled='true'])::after,
+    & button[role='switch']:active:not(:disabled, [aria-disabled='true']) .ui-switch.is-on::after {
+      transform: translateX(12.5px) scale(1.21, 0.96);
     }
     & .ui-checkbox:not(:disabled) + label:active::before,
     & .ui-radio:not(:disabled) + label:active::before {
-      transform: scale(0.92);
+      transform: scale(0.9);
+      transition-duration: var(--dur-instant);
+      transition-timing-function: var(--ease-out-strong);
     }
-    & .ui-checkbox:checked + label::after {
-      animation: ui-check-pop var(--dur-fast) var(--ease-out-expo);
+    & .ui-checkbox:not(:disabled) + label::after {
+      transition: opacity var(--dur-instant) var(--ease-out-quart), transform var(--transition-pop);
+    }
+    & .ui-segmented__item:active:not(:disabled, [aria-disabled='true']) {
+      transform: scale(0.96);
+      transition-duration: var(--dur-instant);
+      transition-timing-function: var(--ease-out-strong);
     }
   }
 }
@@ -212,26 +216,48 @@
   cursor: var(--cursor-pointer, pointer);
   transition: color var(--transition-base), border-color var(--transition-base);
 }
-:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node) .ui-tabs__item::before {
-  content: '';
+/* 普通模式只有一条随轨道滚动的选中线。无动画时由选中项本身绘制。 */
+.ui-tabs__indicator,
+:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node) .ui-tabs__item.is-active::before {
   position: absolute;
-  inset-inline: 10px;
-  bottom: -2px;
   height: 2px;
   border-radius: 999px;
   background: var(--brand-light);
-  opacity: 0;
-  transform: scaleX(0.4);
-  transition: transform var(--transition-smooth), opacity var(--transition-base);
   pointer-events: none;
+}
+.ui-tabs__indicator {
+  inset-inline: 0;
+  bottom: 0;
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node)
+.ui-tabs__content:not(:has(> .ui-tabs__indicator)) > .ui-tabs__item.is-active::before {
+  content: '';
+  inset-inline: 10px;
+  bottom: -2px;
 }
 .ui-tabs__item:hover:not(:disabled) { color: var(--theme-text); }
 .ui-tabs__item.is-active {
   color: var(--theme-text);
 }
-:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node) .ui-tabs__item.is-active::before {
-  opacity: 1;
-  transform: scaleX(1);
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) {
+    & .ui-tabs__indicator[data-travel] {
+      /* 远距离跨项也不能冲过轨道边缘。中途改选由浏览器接续当前变换。 */
+      transition: transform var(--dur-slow) var(--ease-out-strong);
+    }
+    & .ui-tabs__indicator ~ .ui-tabs__item {
+      transition: color var(--transition-base), transform var(--transition-pop);
+    }
+    & .ui-tabs__indicator ~ .ui-tabs__item:active:not(:disabled) {
+      transform: scale(0.97);
+      transition: color var(--transition-base), transform var(--transition-press);
+    }
+    & .ui-tabs__count {
+      transition: color var(--transition-base), background-color var(--transition-base);
+    }
+  }
 }
 @property --ui-tabs-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --ui-tabs-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
@@ -242,7 +268,7 @@
   100% { --ui-tabs-fade-start: 24px; --ui-tabs-fade-end: 0px; }
 }
 @supports (animation-timeline: scroll()) {
-  .ui-tabs {
+  :where(html:not([data-performance-mode])) .ui-tabs:where([data-scrollable]) {
     mask-image: linear-gradient(
       to right,
       transparent,
@@ -306,16 +332,7 @@
   font-weight: 500;
   line-height: 1;
   cursor: var(--cursor-pointer, pointer);
-  transition:
-    background-color var(--transition-base),
-    color var(--transition-base),
-    box-shadow var(--transition-base),
-    transform var(--transition-base);
-}
-@media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) .ui-segmented__item:active:not(:disabled) {
-    transform: scale(0.97);
-  }
+  transition: var(--transition-colors), box-shadow var(--transition-base), transform var(--transition-release);
 }
 .ui-segmented__item:hover:not(.is-active):not(:disabled) {
   color: var(--theme-text);
@@ -379,7 +396,6 @@
   font-weight: 500;
   line-height: 1.3;
   overflow-wrap: anywhere;
-  transition: var(--transition-colors), box-shadow var(--transition-base);
 }
 .ui-segmented--brand > .ui-segmented__item.is-active {
   color: var(--brand-contrast);

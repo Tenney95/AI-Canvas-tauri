@@ -265,6 +265,10 @@
   /* Composite transitions (most common patterns) / 组合过渡（最常用模式） */
   --transition-base: var(--dur-fast) var(--ease-out-expo);
   --transition-smooth: var(--dur-normal) var(--ease-out-expo);
+  /* 颜色与触感分开。短按立即收紧，释放时回弹，定位中的浮层只在出现时动。 */
+  --transition-press: var(--dur-instant) var(--ease-out-strong);
+  --transition-release: var(--dur-slow) var(--ease-spring);
+  --transition-pop: var(--dur-normal) var(--ease-spring);
   --transition-colors:
     color var(--transition-base),
     background-color var(--transition-base),
@@ -1285,22 +1289,25 @@ select option:disabled {
   background-color: var(--brand-alpha-05);
 }
 
-/* ── AnimatedButton — 纯 CSS 触感缩放（替代 framer-motion 弹簧，无逐帧 JS）──
-   合成器处理 transform 过渡，按钮再多也几乎零成本；减少动效由下方全局规则禁用。 */
+/* AnimatedButton 与 UI Kit 共用按压节奏。菜单行与玻璃引擎接管的控件保持各自的交互。 */
 .anim-btn {
-  transition: var(--transition-colors), transform var(--transition-base);
+  transition: var(--transition-colors), transform var(--transition-release);
 }
 /* 普通按钮保持原位。仅显式指定比例的独立操作在鼠标悬停时放大。 */
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .anim-btn:where(:not(.menu-row, .ui-menu__item, [role^='menuitem'])):hover:not(:disabled) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode]))
+  .anim-btn:where(:not(.menu-row, .ui-menu__item, [role^='menuitem'], [data-liquid-surface])):hover:not(:disabled, .is-disabled, .is-loading, [aria-disabled='true'], [aria-busy='true']) {
     transform: scale(var(--anim-hover-scale, 1));
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .anim-btn:where(:not(.menu-row, .ui-menu__item, [role^='menuitem'])):active:not(:disabled) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode]))
+  .anim-btn:where(:not(.menu-row, .ui-menu__item, [role^='menuitem'], [data-liquid-surface])):active:not(:disabled, .is-disabled, .is-loading, [aria-disabled='true'], [aria-busy='true']) {
     transform: scale(var(--anim-tap-scale, 0.97));
+    transition: var(--transition-colors), transform var(--transition-press);
   }
 }
+html[data-appearance-motion='reduced'] .anim-btn { transition: none; }
 
 /* ════════════════════════════════════════════════════════════════════════
    Reduced Motion — accessibility / 减少动效 — 无障碍

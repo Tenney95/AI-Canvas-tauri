@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { parse } from 'postcss';
 import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +16,23 @@ afterEach(() => {
 });
 
 describe('canvas controls and motion', () => {
+  it.each([
+    ['ui-kit-selection', /\.ui-switch[^,]*::after/, 'transform'],
+    ['ui-kit-selection', /\.ui-tabs__indicator\[data-travel\]/, 'transform'],
+    ['sidebar', /\.sidebar-floating\b/, 'translate'],
+    ['range-controls', /::-(webkit-slider-thumb|moz-range-thumb)/, 'transform'],
+  ] as const)('keeps %s %s transitions off layout properties', (file, selector, movement) => {
+    const source = readFileSync(new URL(`../../src/styles/${file}.css`, import.meta.url), 'utf8');
+    const transitions: string[] = [];
+    parse(source).walkRules(selector, (rule) => {
+      rule.walkDecls(/^transition(-property)?$/, ({ value }) => { transitions.push(value); });
+    });
+    expect(transitions.some((value) => value.includes(movement))).toBe(true);
+    for (const value of transitions) {
+      expect(value).not.toMatch(/\b(all|width|height|left|top|right|bottom|inset)\b/);
+    }
+  });
+
   it.each(['visible', 'hidden', 'disabled'] as const)('reflects the grid state on its UI Kit button (%s)', (gridState) => {
     const noop = vi.fn();
     const html = renderToStaticMarkup(

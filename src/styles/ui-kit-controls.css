@@ -67,21 +67,11 @@
   white-space: nowrap;
   cursor: var(--cursor-pointer, pointer);
   user-select: none;
-  transition:
-    background var(--transition-base),
-    border-color var(--transition-base),
-    color var(--transition-base),
-    transform var(--transition-base);
 }
 .ui-btn:hover:where(:not(:disabled):not(.is-active)) {
   background: var(--button-hover-bg);
   border-color: var(--button-hover-border);
   color: var(--button-text);
-}
-@media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) :is(.ui-btn, .ui-icon-btn, .ui-close-btn):active:not(:disabled) {
-    transform: scale(var(--anim-tap-scale, 0.97));
-  }
 }
 .ui-btn:focus-visible {
   outline: none;
@@ -263,10 +253,6 @@
   background: var(--white-alpha-04);
   color: var(--theme-text-muted);
   cursor: var(--cursor-pointer, pointer);
-  transition:
-    background var(--transition-base),
-    color var(--transition-base),
-    transform var(--transition-base);
 }
 .ui-icon-btn:hover:not(:disabled) {
   background: var(--white-alpha-08);
@@ -312,11 +298,6 @@
   font-weight: 500;
   cursor: var(--cursor-pointer, pointer);
   outline: none;
-  transition:
-    color var(--transition-base),
-    background-color var(--transition-base),
-    border-color var(--transition-base),
-    transform var(--dur-fast, 0.15s) var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
 }
 .ui-close-btn:hover:not(:disabled) {
   color: var(--ui-danger-foreground);
@@ -331,6 +312,37 @@
   opacity: 0.35;
   cursor: var(--cursor-not-allowed, not-allowed);
   transform: none;
+}
+
+/* 按下迅速跟手，松开才回弹。普通文字按钮悬停不缩放，工具栏只放大图标。 */
+.ui-btn,
+.ui-icon-btn,
+.ui-close-btn {
+  transition: var(--transition-colors), transform var(--transition-release);
+}
+.ui-icon-btn,
+.ui-close-btn {
+  --anim-tap-scale: 0.92;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode]))
+  :is(.ui-btn, .ui-icon-btn, .ui-close-btn):active:not(
+    :disabled, .is-disabled, .is-loading, [aria-disabled='true'], [aria-busy='true'],
+    [data-liquid-surface], .menu-row, .ui-menu__item, [role^='menuitem']
+  ) {
+    transform: scale(var(--anim-tap-scale, 0.97));
+    transition: var(--transition-colors), transform var(--transition-press);
+  }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) :is(.ui-icon-btn, .ui-close-btn) {
+    & > svg:only-child {
+      transition: scale var(--dur-normal) var(--ease-out-strong);
+    }
+    &:hover:not(:active, :disabled, .is-disabled, .is-loading, [aria-disabled='true'], [aria-busy='true'], [data-liquid-surface], .anim-btn) > svg:only-child {
+      scale: 1.08;
+    }
+  }
 }
 
 /* 按钮组：相邻按钮共享边框，拼成一条 */
@@ -488,7 +500,8 @@
 .ui-input-group:is(.is-invalid, [aria-invalid='true'], :has(.is-invalid, [aria-invalid='true'])):focus-within {
   box-shadow: 0 0 0 3px var(--danger-bg);
 }
-.ui-input-group:has(.ui-input:disabled) {
+/* 收起搜索时 input 同时禁用。让外框完整淡出，避免停在禁用透明度后突然消失。 */
+.ui-input-group:has(.ui-input:disabled):where(:not(.ui-expandable-search__field[aria-hidden='true'])) {
   opacity: 0.45;
   cursor: var(--cursor-not-allowed, not-allowed);
 }
@@ -537,16 +550,21 @@
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  clip-path: inset(0 0 0 100%);
   transform: translateX(8px);
-  transition: clip-path var(--transition-smooth), opacity var(--transition-smooth), transform var(--transition-smooth), visibility var(--transition-smooth);
+  transition:
+    opacity var(--dur-instant) var(--ease-out-quart),
+    transform var(--transition-base),
+    visibility 0s linear var(--dur-fast);
 }
-.ui-expandable-search.is-expanded .ui-expandable-search__field {
+:where(.ui-expandable-search.is-expanded) .ui-expandable-search__field {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  clip-path: inset(0);
   transform: none;
+  transition:
+    opacity var(--transition-base),
+    transform var(--transition-smooth),
+    visibility 0s;
 }
 .ui-expandable-search__trigger {
   position: absolute;
@@ -696,7 +714,10 @@
   width: 9px;
   height: 9px;
   flex-shrink: 0;
-  transition: transform var(--dur-instant) var(--ease-out-quart);
+  transition: transform var(--transition-pop);
+}
+.ui-stepper__btn:active:not(:disabled) > svg {
+  transition: transform var(--transition-press);
 }
 .ui-stepper__btn:hover:not(:disabled) {
   background: var(--brand-alpha-15);
@@ -896,11 +917,11 @@
     transform var(--transition-base);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .ui-stepper__btn--up:active:not(:disabled) > svg {
-    transform: translateY(-0.75px);
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) .ui-stepper__btn--up:active:not(:disabled) > svg {
+    transform: translateY(-1px);
   }
-  :where(html:not([data-appearance-motion='reduced'])) .ui-stepper__btn--down:active:not(:disabled) > svg {
-    transform: translateY(0.75px);
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) .ui-stepper__btn--down:active:not(:disabled) > svg {
+    transform: translateY(1px);
   }
   :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) .ui-select--custom > :is(.ui-select__trigger:not([data-glass-fill]), .ui-input-group) {
     translate: var(--select-translate, var(--select-pull, none));
@@ -1042,7 +1063,7 @@ select:not(.ui-select__control):not(.ui-select__native):disabled {
   from {
     opacity: 0;
     translate: 0 var(--ui-menu-enter-y, -4px);
-    scale: 0.96;
+    scale: 0.98 0.95;
   }
   to {
     opacity: 1;
@@ -1085,8 +1106,8 @@ select:not(.ui-select__control):not(.ui-select__native):disabled {
   transform-origin: bottom right;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .ui-menu:not([data-select-menu]) {
-    animation: ui-menu-in var(--dur-fast) var(--ease-out-expo);
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) .ui-menu:not([data-select-menu]) {
+    animation: ui-menu-in var(--transition-pop);
   }
 }
 
@@ -1175,9 +1196,10 @@ select:not(.ui-select__control):not(.ui-select__native):disabled {
   font-size: var(--ui-font);
   text-align: left;
   cursor: var(--cursor-pointer, pointer);
-  transition: background var(--transition-base), color var(--transition-base);
+  transition: background-color var(--transition-base), color var(--transition-base);
 }
 .ui-menu__item:hover:not(:disabled) {
+  transition-duration: var(--dur-instant);
   background: var(--theme-hover);
 }
 .ui-menu__item:focus-visible {

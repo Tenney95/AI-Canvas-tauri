@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } f
 import Select from '../shared/Select';
 import NumberStepper from '../shared/NumberStepper';
 import GlassCounter from '../shared/GlassCounter';
+import Tabs from '../shared/Tabs';
 
 const CONTROL_SIZES = [
   { size: 'sm', label: '紧凑', height: 26, input: 'ui-input--sm', button: 'ui-btn--sm' },
@@ -69,31 +70,51 @@ export function ControlComparisonDemo() {
 }
 
 const MOTION_SAMPLES = [
-  ['即时反馈', '100 ms', 'duration-[var(--dur-instant)]'],
-  ['按钮与工具', '135 ms', 'duration-[var(--dur-fast)]'],
-  ['菜单与浮层', '180 ms', 'duration-[var(--dur-normal)]'],
-  ['面板展开', '260 ms', 'duration-[var(--dur-slow)]'],
+  ['按下反馈', '100 ms', 'duration-[var(--dur-instant)]', 'ease-[var(--ease-out-strong)]'],
+  ['颜色过渡', '135 ms', 'duration-[var(--dur-fast)]', 'ease-[var(--ease-out-expo)]'],
+  ['菜单与浮层', '180 ms', 'duration-[var(--dur-normal)]', 'ease-[var(--ease-spring)]'],
+  ['松开回弹', '260 ms', 'duration-[var(--dur-slow)]', 'ease-[var(--ease-spring)]'],
+] as const;
+
+const MOTION_STOPS = [
+  { value: 'start', label: '起点' },
+  { value: 'middle', label: '中段' },
+  { value: 'end', label: '终点' },
 ] as const;
 
 export function MotionComparisonDemo() {
-  const [expanded, setExpanded] = useState(false);
+  const [stop, setStop] = useState<typeof MOTION_STOPS[number]['value']>('start');
+  const [controlCurves, setControlCurves] = useState(true);
+  // 两端留出回弹空间，连续点击时由原过渡的当前位置接续。
+  const position = stop === 'end' ? 'scale-x-[0.92]' : stop === 'middle' ? 'scale-x-[0.52]' : 'scale-x-[0.12]';
   return (
     <div className="ui-stack">
-      {MOTION_SAMPLES.map(([label, duration, speed]) => (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs items={MOTION_STOPS} size="sm" value={stop} onChange={setStop} aria-label="动效对比位置" />
+        <button type="button" role="switch" aria-checked={controlCurves}
+          className="inline-flex items-center gap-2 rounded-md text-xs focus-visible:ring-2 focus-visible:ring-brand"
+          onClick={() => setControlCurves((current) => !current)}>
+          <span className={controlCurves ? 'ui-switch is-on' : 'ui-switch'} aria-hidden="true" />
+          使用控件曲线
+        </button>
+      </div>
+      {MOTION_SAMPLES.map(([label, duration, speed, curve]) => (
         <div key={label} className="flex items-center gap-3 text-xs">
           <span className="w-16 shrink-0">{label}</span>
           <div className="flex-1 overflow-hidden rounded-full bg-canvas-hover" aria-hidden="true">
-            <div className={`h-1.5 origin-left rounded-full bg-brand transition-transform ease-[var(--ease-out-expo)] motion-reduce:transition-none ${speed} ${expanded ? 'scale-x-100' : 'scale-x-[0.12]'}`} />
+            <div className={`h-1.5 origin-left rounded-full bg-brand transition-transform motion-reduce:transition-none [[data-appearance-motion=reduced]_&]:transition-none ${speed} ${controlCurves ? curve : 'ease-[var(--ease-out-expo)]'} ${position}`} />
           </div>
           <span className="w-14 text-right tabular-nums text-canvas-text-secondary">{duration}</span>
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => setExpanded(!expanded)}>
-          {expanded ? '收起对比' : '播放对比'}
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+          onClick={() => setStop(stop === 'end' ? 'start' : 'end')}>
+          播放对比
         </button>
-        <span className="ui-hint">标注为常规时长。开启减少动态效果后直接切换。</span>
+        <span className="ui-hint">可在移动中切换位置。关闭控件曲线后，四行共用同一条缓出曲线。</span>
       </div>
+      <p className="ui-hint">标注为常规时长。开启减少动态效果后直接切换。</p>
     </div>
   );
 }
