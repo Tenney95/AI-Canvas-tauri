@@ -174,7 +174,7 @@ export async function buildVideoTestVariables(
   return { ...overrides, ...(klingFrameMode ? klingKeyframeVariables(variables, klingFrameMode) : variables) };
 }
 
-function trialImageUrls(overrides: ModelProtocolVariables): string[] {
+export function trialImageUrls(overrides: ModelProtocolVariables): string[] {
   const urls = overrides.imageUrls ?? [];
   if (!Array.isArray(urls) || !urls.every((url) => typeof url === 'string')) throw new Error('试跑参考图需要使用 imageUrls 字符串数组');
   return urls;

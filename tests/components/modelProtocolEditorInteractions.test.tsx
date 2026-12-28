@@ -496,6 +496,29 @@ describe('model protocol editor interactions', () => {
     }));
   });
 
+  it('builds Google trial parts from the edited prompt and ordered image URLs using the current protocol draft', async () => {
+    render();
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.body = { contents: [{ role: 'user', parts: '{{googleImageParts}}' }] };
+    change(protocolField(), JSON.stringify(protocol));
+    const trialLabel = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === trialLabel.props.htmlFor);
+    const imageUrls = ['data:image/png;base64,YQ==', 'data:image/jpeg;base64,Yg=='];
+    change(trial, JSON.stringify({ ...JSON.parse(String(trial.props.value)), prompt: '新的提示词', imageUrls }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ googleImageParts: [
+        { text: '新的提示词' }, { inlineData: { mimeType: 'image/png', data: 'YQ==' } },
+        { inlineData: { mimeType: 'image/jpeg', data: 'Yg==' } },
+      ] }),
+    }));
+    change(trial, JSON.stringify({ prompt: '直接提交原生参数', googleImageParts: [{ text: '用户提供的 parts' }] }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ googleImageParts: [{ text: '用户提供的 parts' }] }),
+    }));
+  });
+
   it('blocks placeholder trial media locally and does not report text-only media results as success', async () => {
     render();
     const trialLabel = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
