@@ -125,7 +125,7 @@ export default function NodeCostEstimate({ data, onOpenRecords }: { data: BaseNo
   const modelId = data.model.replace(/^volcengine\//, '');
   const normalizedSize = normalizeSeedreamSize(modelId, size);
   const preset = getImageCapability(modelId)?.dimensionPresets?.[normalizedSize]?.[ratio];
-  const dimensions = ratio === '自适应' || ratio === 'auto' ? undefined
+  const dimensions = ['自适应', 'auto', 'adaptive'].includes(ratio) ? undefined
     : preset ? { width: preset[0], height: preset[1] } : mapImageDimensions(normalizedSize, ratio);
   const hasInputVideo = data.videoReferences?.some((item) => item.mediaKind === 'video') || false;
   const hasFrameReference = data.videoReferences?.some((item) => item.role === 'first_frame' || item.role === 'last_frame') || false;
