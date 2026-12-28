@@ -93,8 +93,12 @@ async function openExternalUrl(url: string): Promise<void> {
     const { open } = await import('@tauri-apps/plugin-shell');
     await open(parsed.toString());
   } catch {
-    const opened = window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
-    if (!opened) throw new Error(t('无法打开网页'));
+    // noopener 隔离新页面后，即使成功打开也可能返回 null。
+    try {
+      window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+    } catch (cause) {
+      throw new Error(t('无法打开网页'), { cause });
+    }
   }
 }
 

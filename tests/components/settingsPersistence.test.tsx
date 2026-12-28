@@ -9,7 +9,7 @@ const driver = vi.hoisted(() => ({
   slots: [] as unknown[], cursor: 0, state: {} as AppState,
   save: vi.fn(), load: vi.fn(), ask: vi.fn(), toast: vi.fn(), close: vi.fn(),
   readOrdinary: vi.fn(), saveOrdinary: vi.fn(), pick: vi.fn(),
-  applyPerformance: vi.fn(),
+  applyPerformance: vi.fn(), openNative: vi.fn(),
 }));
 // 真实组件事件及可重渲染状态；窗口监听、媒体加载等挂载副作用由各自测试覆盖。
 vi.mock('react', async () => ({
@@ -35,6 +35,7 @@ vi.mock('../../src/store/useAppStore', () => ({
 }));
 vi.mock('../../src/i18n', () => ({ t: (s: string) => s, useT: () => (s: string) => s, getLocale: () => 'zh-CN', LOCALES: [], LOCALE_LABELS: {}, setLocale: vi.fn() }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: driver.ask }));
+vi.mock('@tauri-apps/plugin-shell', () => ({ open: driver.openNative }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../../src/services/nativePerformanceModeService', () => ({
   applyNativePerformanceMode: driver.applyPerformance,
@@ -190,6 +191,48 @@ describe('settings persistence consumers', () => {
     driver.state.configHydrated = false; driver.state.configSaveStatus = 'error';
     render(); expect(button('重新加载')).toBeDefined();
     expect(all(tree, (e) => e.type === 'button' && text(e.props.children) === '重试保存')).toHaveLength(0);
+  });
+
+  describe('radial custom URL', () => {
+    const url = 'https://example.test/canvas?layer=2#view';
+    const openBrowser = vi.fn();
+
+    beforeEach(() => {
+      driver.openNative.mockReset().mockRejectedValue(new Error('Browser only'));
+      openBrowser.mockReset().mockReturnValue(null);
+      window.open = openBrowser;
+      driver.state.config.canvasQuickActions = [{ id: 'link', kind: 'custom-url', label: '网页', url: `  ${url}  ` }];
+      component = () => CanvasRadialMenu({ position: { x: 400, y: 300 }, onClose: driver.close });
+    });
+
+    it('accepts a null window handle when noopener opens the page', async () => {
+      render(); await click(button('网页'));
+      await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
+      expect(openBrowser).toHaveBeenCalledOnce();
+      expect(driver.toast).not.toHaveBeenCalled();
+    });
+
+    it('does not open a second tab after native success', async () => {
+      driver.openNative.mockResolvedValueOnce(undefined);
+      render(); await click(button('网页'));
+      await vi.waitFor(() => expect(driver.openNative).toHaveBeenCalledWith(url));
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(driver.toast).not.toHaveBeenCalled();
+    });
+
+    it('reports a browser exception without exposing its message', async () => {
+      openBrowser.mockImplementationOnce(() => { throw new Error('fixture-private'); });
+      render(); await click(button('网页'));
+      await vi.waitFor(() => expect(driver.toast).toHaveBeenCalledWith('无法打开网页', 'error'));
+    });
+
+    it('rejects non-web protocols before calling either opener', async () => {
+      driver.state.config.canvasQuickActions![0].url = 'ftp://example.test/file';
+      render(); await click(button('网页'));
+      await vi.waitFor(() => expect(driver.toast).toHaveBeenCalledWith('仅支持 http/https 网页地址', 'error'));
+      expect(driver.openNative).not.toHaveBeenCalled();
+      expect(openBrowser).not.toHaveBeenCalled();
+    });
   });
 
   it('keeps radial edits open after failure and closes only on successful retry', async () => {
