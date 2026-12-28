@@ -268,7 +268,8 @@ export async function searchWeb(
   }
   const sources = assignWebSourceCitations(
     taskId,
-    parseWebSearchResponse(provider.providerId, payload, response.fetchedAt),
+    // 厂商可能多返回结果，过滤和去重后只为本轮可见来源分配引用和读取权限。
+    parseWebSearchResponse(provider.providerId, payload, response.fetchedAt).slice(0, maxResults),
   );
   if (sources.length === 0) throw new Error('搜索没有返回可用的公网来源');
   rememberWebSources(taskId, sources);

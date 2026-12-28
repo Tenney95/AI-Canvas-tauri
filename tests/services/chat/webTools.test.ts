@@ -330,6 +330,41 @@ describe('web agent tools', () => {
     });
   });
 
+  it.each(['tavily', 'bocha', 'zhipu-search', 'exa'] as const)(
+    '%s 先过滤无效和重复来源，再按 maxResults 分配引用与读取范围',
+    async (provider) => {
+      useAppStore.getState().setProviderKey(provider, 'search-key');
+      useAppStore.getState().updateConfig({ webSearchProviderId: provider });
+      const search = getAgentTool('web_search')!;
+      const extract = getAgentTool('web_extract')!;
+      const link = (id: number) => `http://example.com/news/${id}`;
+      const reply = (ids: number[]) => {
+        const entries = ids.map((id) => ({ title: `News ${id}`, name: `News ${id}`, url: link(id), link: link(id) }));
+        const results = [{ title: 'Missing URL' }, ...entries];
+        const payload = provider === 'bocha' ? { data: { webPages: { value: results } } }
+          : provider === 'zhipu-search' ? { search_result: results } : { results };
+        invokeMock.mockResolvedValueOnce({ fetchedAt: 10, body: JSON.stringify(payload) });
+      };
+      reply([1, 1, 2, 3, 4]);
+      const result = await search.execute(context, { query: '今日影讯', topic: 'news', maxResults: 2 });
+      expect(invokeMock).toHaveBeenCalledExactlyOnceWith('assistant_web_search', {
+        request: { provider, query: '今日影讯', topic: 'news', maxResults: 2, apiKey: 'search-key' },
+      });
+      expect(result.sources).toMatchObject([
+        { citationId: 'S1', url: link(1) },
+        { citationId: 'S2', url: link(2) },
+      ]);
+      expect(result.modelContent).not.toContain(link(3));
+      expect(extract.authorize?.(context, { url: link(2) })).toEqual({ allowed: true });
+      expect(extract.authorize?.(context, { url: link(3) })).toMatchObject({ allowed: false });
+
+      reply([2, 5, 6, 7, 8, 9]);
+      const next = await search.execute(context, { query: '更多影讯' });
+      expect(next.sources?.map((source) => source.citationId)).toEqual(['S2', 'S3', 'S4', 'S5', 'S6']);
+      expect(next.modelContent).not.toContain(link(9));
+    },
+  );
+
   it('grants extraction only to search results in the current task', async () => {
     useAppStore.getState().setProviderKey('tavily', 'test-key');
     invokeMock.mockResolvedValue({
