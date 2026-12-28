@@ -22,6 +22,7 @@ import {
   getMediaModelOptions,
   type MediaModelOption,
 } from '../ai/modelCatalog';
+import { resolveGeneralModelEndpoint } from '../ai/helpers';
 import {
   cancelScheduledAgentExecution,
 } from './agentScheduler';
@@ -205,7 +206,7 @@ export function getMediaModelAvailability(
         (model) => `general/${model.id}` === option.value,
       );
       const provider = generalModel ? providers[generalModel.providerConfigId] : undefined;
-      return [option.value, !!provider?.baseUrl && !!generalModel?.modelId];
+      return [option.value, !!generalModel?.modelId && !!resolveGeneralModelEndpoint(generalModel.providerConfigId, provider)?.baseUrl];
     }
     if (option.provider === 'dreamina') {
       return [option.value, dreaminaLoggedIn];

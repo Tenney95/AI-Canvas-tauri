@@ -31,6 +31,7 @@ import {
   findMediaModelOption,
   getMediaModelOptions,
 } from '../../ai/modelCatalog';
+import { resolveGeneralModelEndpoint } from '../../ai/helpers';
 import {
   extractModelMention,
   MEDIA_PERSIST_FAILED_MESSAGE,
@@ -747,7 +748,7 @@ export function registerMediaAgentTools(): Array<() => void> {
             const provider = generalModel
               ? store.config.providers[generalModel.providerConfigId]
               : undefined;
-            if (!generalModel?.modelId || !provider?.baseUrl) {
+            if (!generalModel?.modelId || !resolveGeneralModelEndpoint(generalModel.providerConfigId, provider)?.baseUrl) {
               return { allowed: false, reason: `模型“${option.label}”的接口配置不完整` };
             }
           } else if (option.provider === 'dreamina') {

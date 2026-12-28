@@ -588,9 +588,28 @@ describe('原生媒体阶段恢复的effect边界', () => {
 });
 
 describe('media_generate display parameters', () => {
+  it.each(['image', 'video', 'audio'] as const)('按选中的 %s 连接和厂商默认地址审批，拒绝无地址的自定义连接', (kind) => {
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: {
+      imported: { name: '导入', catalogId: 'google', apiKey: 'selected', baseUrl: '   ' },
+      other: { name: '其他', catalogId: 'google', apiKey: 'another', baseUrl: 'https://other.example' },
+    }, generalModels: [{ id: 'imported', name: '模型', modelId: 'test', category: kind, providerConfigId: 'imported' }] } }));
+    const tool = getAgentTool('media_generate')!;
+    const input = { kind, prompt: '山谷', deliveryMode: 'chat', modelRef: 'general/imported',
+      ...(kind === 'audio' ? { audioPurpose: 'speech' } : {}) };
+    const setAddress = (catalogId: string, baseUrl: string) => useAppStore.setState((state) => ({
+      config: { ...state.config, providers: { ...state.config.providers,
+        imported: { ...state.config.providers.imported, catalogId, baseUrl },
+      } },
+    }));
+    expect(tool.authorize?.(context, input).allowed).toBe(true);
+    setAddress('custom-openai', '   ');
+    expect(tool.authorize?.(context, input).allowed).toBe(false);
+    setAddress('custom-openai', ' https://gateway.example/v1 ');
+    expect(tool.authorize?.(context, input).allowed).toBe(true);
+  });
+
   it('同型号的万象分组以独立模型引用选择各自连接', async () => {
     useAppStore.setState((state) => ({ config: { ...state.config, providers: {
-      'relay-a': { name: 'A 组', catalogId: 'relayonapi', relayonGroup: 'image', apiKey: 'group-a-key', baseUrl: '' },
       'relay-b': { name: 'B 组', catalogId: 'relayonapi', relayonGroup: 'default', apiKey: 'group-b-key', baseUrl: 'https://relayonapi.com/v1' },
     }, generalModels: [
       { id: 'relay-a-image', name: 'Image', modelId: 'image-2.5-flare', category: 'image', providerConfigId: 'relay-a' },
@@ -602,7 +621,7 @@ describe('media_generate display parameters', () => {
     expect(tool.authorize?.(context, { ...common, modelRef: 'general/relay-a-image' }).allowed).toBe(false);
     expect(tool.authorize?.(context, { ...common, modelRef: 'general/relay-b-image' }).allowed).toBe(true);
     useAppStore.setState((state) => ({ config: { ...state.config, providers: { ...state.config.providers,
-      'relay-a': { ...state.config.providers['relay-a'], baseUrl: 'https://relayonapi.com/v1' },
+      'relay-a': { name: 'A 组', catalogId: 'relayonapi', relayonGroup: 'image', apiKey: 'group-a-key', baseUrl: '' },
     } } }));
     useAppStore.setState({ messages: [{ id: 'relay-message', conversationId: context.conversationId,
       role: 'assistant', content: '', timestamp: 1, status: 'executing', agentTaskId: context.taskId }] });

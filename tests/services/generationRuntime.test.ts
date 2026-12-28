@@ -98,6 +98,7 @@ vi.mock('../../src/services/ai/nativeMedia/nativeMediaOriginPersistence', () => 
 
 import {
   MEDIA_PERSIST_FAILED_MESSAGE,
+  resolveMediaModel,
   retryMediaArtifactPersist,
   runMediaGeneration,
   retryMediaMessageTask,
@@ -150,6 +151,27 @@ beforeEach(() => {
     assetUrl: 'asset://对话图片.png',
     mediaUrl: 'asset://对话图片.png',
     sourceUrl: 'https://cdn.example/image.png',
+  });
+});
+
+describe('general media connection resolution', () => {
+  it.each(['image', 'video', 'audio'] as const)('uses the selected connection and its catalog address for %s', (kind) => {
+    const config = mocks.storeState.config;
+    const id = `imported-${kind}`;
+    const ref = `general/${id}`;
+    config.generalModels = [{ id, name: 'Imported', modelId: 'test', category: kind, providerConfigId: 'imported' }];
+    config.providers.google = { name: 'Other', apiKey: 'other-key', baseUrl: 'https://example.invalid' };
+    expect(() => resolveMediaModel(kind, ref)).toThrow('接口配置不完整');
+    config.providers.imported = { name: 'Selected', catalogId: 'google', apiKey: 'selected-key' };
+    expect(resolveMediaModel(kind, ref)).toMatchObject({ configId: ref, requestModel: ref, provider: 'general' });
+    config.providers.imported.baseUrl = '   ';
+    expect(resolveMediaModel(kind, ref).requestModel).toBe(ref);
+    config.providers.imported.catalogId = 'custom-openai';
+    expect(() => resolveMediaModel(kind, ref)).toThrow('接口配置不完整');
+    config.providers.imported.baseUrl = ' https://local.example/v1 ';
+    expect(resolveMediaModel(kind, ref).requestModel).toBe(ref);
+    config.providers.imported.catalogId = 'sora2u';
+    expect(() => resolveMediaModel(kind, ref)).toThrow('接口配置不完整');
   });
 });
 

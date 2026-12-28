@@ -41,6 +41,7 @@ import { assertSafeMediaParameterStrings, resolveConfiguredImageBackground, reso
 import { resolveVideoModelCapability } from './videoModelCapabilityResolver';
 import { generateAudio, persistAudioGenerationResult } from './generateAudio';
 import { findMediaModelOption } from './modelCatalog';
+import { resolveGeneralModelEndpoint } from './helpers';
 import { videoLongSideFromLabel } from '../aiDimensions';
 import { resolveImageGenerationParameters, resolveProjectGenerationPrompt } from '../projectSettingsService';
 import type { BaseNodeData, NodeType } from '../../types';
@@ -128,7 +129,7 @@ export function resolveMediaModel(kind: MediaKind, modelRef?: string): ResolvedM
     const generalModel = (config.generalModels ?? []).find((model) => model.id === generalId);
     if (!generalModel) throw new Error('未找到 @ 引用的通用模型配置');
     const provider = config.providers[generalModel.providerConfigId];
-    if (!provider?.baseUrl || !generalModel.modelId) {
+    if (!resolveGeneralModelEndpoint(generalModel.providerConfigId, provider)?.baseUrl || !generalModel.modelId) {
       throw new Error(`模型“${generalModel.name}”的接口配置不完整`);
     }
     return {

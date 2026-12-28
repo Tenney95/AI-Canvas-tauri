@@ -764,6 +764,20 @@ describe('detached chat sync controller', () => {
     } finally { controller.dispose(); }
   });
 
+  it.each(['image', 'video', 'audio'] as const)('uses the selected provider default for imported %s models without syncing connection data', (category) => {
+    useAppStore.setState((state) => ({
+      config: { ...state.config, providers: {
+        imported: { name: '导入', catalogId: 'google', apiKey: 'do-not-sync-key' },
+        custom: { name: '自定义', catalogId: 'custom-openai', apiKey: '', baseUrl: '   ' },
+      }, generalModels: ['imported', 'custom'].map((id) => ({
+        id, name: id, modelId: 'test', category, providerConfigId: id,
+      })) },
+    }));
+    const snapshot = buildDetachedChatSnapshot(useAppStore.getState());
+    expect(snapshot.mediaModelAvailability).toMatchObject({ 'general/imported': true, 'general/custom': false });
+    expect(JSON.stringify(snapshot)).not.toContain('do-not-sync-key');
+  });
+
   it('uses the same branded and visible model options as the embedded chat, including workflows', () => {
     useAppStore.setState((state) => ({
       config: { ...state.config, providers: {
