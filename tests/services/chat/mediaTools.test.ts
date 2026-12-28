@@ -1041,6 +1041,20 @@ describe('media_generate display parameters', () => {
     if (prepared.ok) expect(prepared.prepared.input).toMatchObject({ modelRef: 'general/video-anime' });
   });
 
+  it.each([
+    [undefined, {}],
+    [{ videoAspectRatio: '16:9' }, { aspectRatio: '16:9' }],
+    [{ videoResolution: '720p' }, { resolution: '720p' }],
+    [{ videoDuration: 6 }, { duration: 6 }],
+  ] as const)('omits unset video defaults before schema validation for %j', (generation, expected) => {
+    useAppStore.setState((state) => ({
+      projects: state.projects.map((project) => ({ ...project, settings: { generation } })),
+    }));
+    const input = { kind: 'video', prompt: '生成视频', deliveryMode: 'chat' };
+    const prepared = prepareAgentToolCall({ callId: 'partial-video', toolId: 'media_generate', input }, context);
+    expect(prepared.ok && prepared.prepared.input).toStrictEqual({ ...input, ...expected });
+  });
+
   it('locks project video defaults before approval and exposes them in the display', () => {
     const prepared = prepareAgentToolCall({
       callId: 'call-1',

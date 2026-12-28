@@ -248,14 +248,12 @@ function resolveMediaToolInput(
   // 保存的 16:9、1080p、10 秒等偏好。用户本轮显式传入的值已经保留在 resolved 中。
   if (selectedModel?.provider === 'general' && !selectedModel.workflowId) return resolved;
   if (selectedModel && ['runninghubwf', 'runninghub', 'workflow-api'].includes(selectedModel.provider)) return resolved;
-  const withProjectDefaults = {
-    ...resolved,
-    aspectRatio: input.aspectRatio ?? projectSettings?.generation?.videoAspectRatio,
-    resolution: input.resolution ?? projectSettings?.generation?.videoResolution,
-    duration: input.duration ?? projectSettings?.generation?.videoDuration,
-  };
-  assertSafeMediaParameterStrings(withProjectDefaults);
-  return withProjectDefaults;
+  const defaults = projectSettings?.generation;
+  if (defaults?.videoAspectRatio !== undefined) resolved.aspectRatio ??= defaults.videoAspectRatio;
+  if (defaults?.videoResolution !== undefined) resolved.resolution ??= defaults.videoResolution;
+  if (defaults?.videoDuration !== undefined) resolved.duration ??= defaults.videoDuration;
+  assertSafeMediaParameterStrings(resolved);
+  return resolved;
 }
 
 function nodeMediaKind(nodeId: string): MediaKind | undefined {
