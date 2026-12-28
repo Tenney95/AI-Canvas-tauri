@@ -86,4 +86,23 @@ describe('方舟用量账本日期筛选', () => {
     expect(view.start.value).toBe(day);
     expect(view.end.value).toBe(day);
   });
+
+  it.each([
+    ['start', 'from', '1970-01-01'],
+    ['end', 'to', '1969-12-31'],
+  ] as const)('保留 %s 的零时间戳，清空时取消对应筛选', (field, bound, day) => {
+    vi.stubEnv('TZ', 'UTC');
+    controls()[field].onChange!({ target: { value: day } });
+    const filled = controls();
+    filled.refresh();
+    expect(driver.query).toHaveBeenLastCalledWith(expect.objectContaining({ [bound]: 0 }), 1, 30);
+    expect(filled[field].value).toBe(day);
+
+    filled[field].onChange!({ target: { value: '' } });
+    const empty = controls();
+    empty.refresh();
+    expect(empty[field].value).toBe('');
+    expect(driver.query).toHaveBeenLastCalledWith(expect.objectContaining({ [bound]: undefined }), 1, 30);
+    expect(driver.preview).toHaveBeenLastCalledWith(expect.objectContaining({ [bound]: undefined }));
+  });
 });
