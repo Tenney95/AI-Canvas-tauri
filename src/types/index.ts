@@ -1199,7 +1199,7 @@ export interface PresetSequenceStep {
   referenceSource?: 'source' | 'previous';
   model?: string;
   provider?: string;
-  /** provider=comfyui 时指定本地工作流；缺省则沿用触发节点的工作流 */
+  /** 显式选择的工作流优先。沿用同类型模型时一并继承对应工作流，首步从触发节点继承。 */
   workflowId?: string;
   imageSize?: string;
   aspectRatio?: string;

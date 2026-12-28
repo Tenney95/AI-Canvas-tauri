@@ -124,6 +124,11 @@ export function buildPresetSequencePlan({
     const modelType = previousType === 'ai-markdown' ? getGenerationNodeType(previousType) : previousType;
     const canInheritModel = modelType === step.nodeType;
     const provider = step.provider || (canInheritModel ? previousNode.data.provider : undefined);
+    const model = step.model || (canInheritModel ? previousNode.data.model : undefined);
+    // 引用来源只影响提示词和连线，工作流与模型从同一个步骤继承。
+    const inheritedWorkflowId = canInheritModel && provider === previousNode.data.provider && model === previousNode.data.model
+      ? previousNode.data.workflowId : undefined;
+    const workflowId = provider === 'comfyui' ? step.workflowId || inheritedWorkflowId : undefined;
 
     const data: BaseNodeData = {
       type: step.nodeType,
@@ -131,12 +136,9 @@ export function buildPresetSequencePlan({
       prompt,
       role: 'generator',
       status: 'idle',
-      model: step.model || (canInheritModel ? previousNode.data.model : undefined),
+      model,
       provider,
-      // ComfyUI 靠 workflowId 走本地执行路径，只带 provider 会在生成时找不到工作流（同 createPresetNode）
-      ...(provider === 'comfyui' && (step.workflowId || sourceNode.data.workflowId)
-        ? { workflowId: step.workflowId || sourceNode.data.workflowId }
-        : {}),
+      ...(workflowId ? { workflowId } : {}),
       imageSize: step.imageSize || (canInheritModel ? previousNode.data.imageSize : undefined),
       aspectRatio: step.aspectRatio || (canInheritModel ? previousNode.data.aspectRatio : undefined),
       ...dimensions,

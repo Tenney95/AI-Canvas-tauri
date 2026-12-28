@@ -126,6 +126,33 @@ describe('buildPresetSequencePlan', () => {
     expect(nodes[0].data.prompt).toBe('@{node-src:源图}\n一只猫 放大');
   });
 
+  it.each(['source', 'previous'] as const)('参考来源为 %s 时工作流跟随同类型模型逐步切换', (referenceSource) => {
+    const selection = { provider: 'comfyui', model: 'comfyui/workflow' };
+    const steps = ['wf-a', undefined, 'wf-b', undefined].map((workflowId, index): PresetSequenceStep => ({
+      id: String(index), name: '测试', promptTemplate: '生成', nodeType: 'ai-image', referenceSource,
+      ...(workflowId ? { ...selection, workflowId } : {}),
+    }));
+    const { nodes } = buildPresetSequencePlan({
+      preset: { ...preset, advanced: { parameters: [], steps } },
+      sourceNode: source({ ...selection, workflowId: 'wf-src', workflowInputs: { '1': '旧输入' } }),
+      values: {},
+    });
+    expect(nodes.map(n => n.data.workflowId)).toEqual(['wf-a', 'wf-a', 'wf-b', 'wf-b']);
+    expect(nodes.every(n => n.data.workflowInputs === undefined)).toBe(true);
+  });
+
+  it('前一步改变节点类型后，不按触发节点的工作流补全缺失的绑定', () => {
+    const { nodes } = buildPresetSequencePlan({
+      preset: { ...preset, advanced: { parameters: [], steps: [
+        { ...preset.advanced!.steps[0], nodeType: 'ai-text' },
+        { ...preset.advanced!.steps[1], provider: 'comfyui', model: 'comfyui/workflow' },
+      ] } },
+      sourceNode: source({ provider: 'comfyui', model: 'comfyui/workflow', workflowId: 'wf-src' }),
+      values: {},
+    });
+    expect(nodes[1].data.workflowId).toBeUndefined();
+  });
+
   it('provider=comfyui 时继承源节点 workflowId，步骤自带的优先', () => {
     const withWorkflow: UserPreset = {
       ...preset,

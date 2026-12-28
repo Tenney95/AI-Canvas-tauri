@@ -67,7 +67,7 @@ function arrange(
   });
 
   return {
-    state, planned, calls, started, responses, executions,
+    state, planned, calls, started, responses, executions, preset,
     peakActive: () => peak,
     run: () => runPresetSequence({ preset, sourceNodeId: 'source', values: {} }),
   };
@@ -76,6 +76,18 @@ function arrange(
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('runPresetSequence 调度', () => {
+  it('并发步骤都引用原始输入时仍携带上一同类型步骤选中的工作流', async () => {
+    const task = arrange(['source', 'source'], 'parallel');
+    Object.assign(task.preset.advanced!.steps[0], {
+      provider: 'comfyui', model: 'comfyui/workflow', workflowId: 'wf-picked',
+    });
+    const result = task.run();
+    expect(task.calls).toEqual([0, 1]);
+    task.responses.forEach(response => response.resolve({ success: true }));
+    await expect(result).resolves.toMatchObject({ success: true, completedSteps: 2 });
+    expect(task.planned.map(({ data }) => data.workflowId)).toEqual(['wf-picked', 'wf-picked']);
+  });
+
   it('未选择执行模式时，同源独立步骤仍逐个生成', async () => {
     const task = arrange(['source', 'source', 'source']);
     const result = task.run();
