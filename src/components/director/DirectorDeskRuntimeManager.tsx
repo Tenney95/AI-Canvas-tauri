@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { t } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { resolveAppearanceMode } from '../../services/appearance/appearanceRuntime';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
 import {
   cancelDirectorDeskInstall,
@@ -56,7 +57,6 @@ function DirectorDeskRuntimeRequestController({
   request: { instanceId: string; openAfterInstall: boolean };
 }) {
   const clearRequest = useAppStore((state) => state.clearDirectorDeskRuntimeRequest);
-  const theme = useAppStore((state) => state.config.theme);
   const showToast = useAppStore((state) => state.showToast);
   const runtimeAvailable = isDirectorDeskRuntimeAvailable();
   const [requestedContext] = useState(() => captureLegacyCanvasContext(useAppStore.getState()));
@@ -161,9 +161,10 @@ function DirectorDeskRuntimeRequestController({
         && runtimeResolution?.supported
         && runtimeResolution.kind === 'lightweight-web'
       ) {
+        const { config } = useAppStore.getState();
         await openDirectorRuntime(matchingNode.data.directorRuntimeKind, {
           instanceId: request.instanceId,
-          theme: theme === 'light' ? 'light' : 'dark',
+          theme: resolveAppearanceMode(config.appearance?.mode ?? config.theme),
           expectedContext: requestedContext,
         });
       }
@@ -183,7 +184,7 @@ function DirectorDeskRuntimeRequestController({
       installStartedRef.current = false;
       if (mountedRef.current) setCancelling(false);
     }
-  }, [clearRequest, request, requestedContext, theme]);
+  }, [clearRequest, request, requestedContext]);
 
   const handleSelectArchive = useCallback(async () => {
     try {

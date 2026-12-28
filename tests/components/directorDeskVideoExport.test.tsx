@@ -33,9 +33,11 @@ vi.mock('react', async (importOriginal) => {
       hooks.values[index] ??= { current: value };
       return hooks.values[index];
     },
-    useState: <T,>(initialValue: T) => {
+    useState: <T,>(initialValue: T | (() => T)) => {
       const index = hooks.index++;
-      if (!(index in hooks.values)) hooks.values[index] = initialValue;
+      if (!(index in hooks.values)) {
+        hooks.values[index] = typeof initialValue === 'function' ? (initialValue as () => T)() : initialValue;
+      }
       return [hooks.values[index], (value: T) => { hooks.values[index] = value; }];
     },
   };
@@ -68,6 +70,7 @@ vi.mock('../../src/services/director/directorRuntimeRegistry', async (importOrig
   ...await importOriginal<typeof import('../../src/services/director/directorRuntimeRegistry')>(),
   exportDirectorRuntimeVideo: vi.fn(),
   getDirectorRuntimeAvailability: vi.fn(),
+  openDirectorRuntime: vi.fn(),
 }));
 vi.mock('../../src/services/fileService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/services/fileService')>(),
@@ -82,11 +85,14 @@ vi.mock('../../src/services/director/directorPrevisRenderer', () => ({ createDir
 
 import DirectorDeskNode from '../../src/components/nodes/DirectorDeskNode';
 import { useAppStore } from '../../src/store/useAppStore';
+import DirectorDeskRuntimeManager from '../../src/components/director/DirectorDeskRuntimeManager';
+import * as runtime from '../../src/services/director/directorDeskRuntimeService';
 import { createDefaultDirectorScene } from '../../src/services/director/directorBlenderRuntimeService';
 import { loadDirectorScene } from '../../src/services/director/directorSceneService';
 import {
   exportDirectorRuntimeVideo,
   getDirectorRuntimeAvailability,
+  openDirectorRuntime,
   type DirectorRuntimeVideoResult,
 } from '../../src/services/director/directorRuntimeRegistry';
 import {
@@ -218,6 +224,62 @@ beforeEach(() => {
 afterEach(() => {
   hooks.effects.forEach((effect) => effect?.cleanup?.());
   resetDirectorNodeOperationsForTests();
+});
+
+describe('lightweight director window appearance', () => {
+  function setMode(mode: 'system' | 'dark' | 'light') {
+    const { config } = useAppStore.getState();
+    useAppStore.setState({ config: { ...config, theme: mode, appearance: { ...config.appearance!, mode } } });
+  }
+
+  beforeEach(() => {
+    useAppStore.getState().updateNodeDataTransient('director-1', { directorRuntimeKind: 'lightweight-web' });
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    setMode('system');
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([true, false])('resolves the appearance after the availability check (changed: %s)', async (changed) => {
+    if (changed) setMode('dark');
+    button('打开导演台').onClick();
+    if (changed) setMode('light');
+    await vi.waitFor(() => expect(openDirectorRuntime).toHaveBeenCalledOnce());
+    expect(openDirectorRuntime).toHaveBeenCalledWith('lightweight-web', expect.objectContaining({
+      instanceId: 'director-1', theme: 'light', expectedContext: expect.objectContaining({ canvasId: 'project-a' }),
+    }));
+  });
+
+  it.each([true, false])('resolves the appearance after installation (changed: %s)', async (changed) => {
+    const initial = { installed: false, installing: false, installedBytes: 0, downloadBytes: 0, version: '0.3.1' };
+    vi.spyOn(runtime, 'isDirectorDeskRuntimeAvailable').mockReturnValue(true);
+    vi.spyOn(runtime, 'getDirectorDeskRuntimeStatus').mockResolvedValue(initial);
+    vi.spyOn(runtime, 'subscribeDirectorDeskInstallProgress').mockResolvedValue(vi.fn());
+    vi.spyOn(runtime, 'installDirectorDeskRuntime').mockImplementation(async () => {
+      if (changed) setMode('light');
+      return { ...initial, installed: true };
+    });
+    if (changed) setMode('dark');
+    useAppStore.getState().requestDirectorDeskRuntime('director-1', true);
+    hooks.runEffects = true;
+    const view = DirectorDeskRuntimeManager()!;
+    const controller = view.type as (props: typeof view.props) => ReactElement<{ onConfirm: () => void }> | null;
+    const render = () => {
+      hooks.index = 0;
+      const dialog = controller(view.props);
+      hooks.pending.splice(0).forEach((effect) => effect());
+      return dialog;
+    };
+    expect(render()).toBeNull();
+    await vi.waitFor(() => expect(render()).not.toBeNull());
+    render()!.props.onConfirm();
+    await vi.waitFor(() => expect(openDirectorRuntime).toHaveBeenCalledOnce());
+    expect(openDirectorRuntime).toHaveBeenCalledWith('lightweight-web', expect.objectContaining({
+      instanceId: 'director-1', theme: 'light', expectedContext: expect.objectContaining({ canvasId: 'project-a' }),
+    }));
+  });
 });
 
 describe('Blender director video export', () => {

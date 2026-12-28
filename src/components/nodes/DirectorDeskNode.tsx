@@ -28,6 +28,7 @@ import GooeyBtn from './shared/GooeyBtn';
 import ResizeHandle from './shared/ResizeHandle';
 import { useNodeRename } from './shared/useNodeRename';
 import { useAppStore } from '../../store/useAppStore';
+import { resolveAppearanceMode } from '../../services/appearance/appearanceRuntime';
 import { saveDataUrlToProjectData, buildNodeFileName, isTauriEnv } from '../../services/fileService';
 import { collectDirectorImageUrls } from '../../services/director/directorDeskService';
 import {
@@ -104,7 +105,6 @@ function DirectorDeskNode({
   const updateNodeDataTransient = useAppStore((s) => s.updateNodeDataTransient);
   const commitToHistory = useAppStore((s) => s.commitToHistory);
   const showToast = useAppStore((s) => s.showToast);
-  const theme = useAppStore((s) => s.config.theme);
   const { displayLabel, handleRename } = useNodeRename(id, data, t('3D 导演台'));
 
   const [ready, setReady] = useState(false);
@@ -152,7 +152,6 @@ function DirectorDeskNode({
 
   const width = (data.nodeWidth as number) || DEFAULT_W;
   const height = (data.nodeHeight as number) || DEFAULT_H;
-  const deskTheme: 'dark' | 'light' = theme === 'light' ? 'light' : 'dark';
   const projectId = useAppStore((s) => s.currentProjectId);
   const previsReference = data.directorPrevisScene;
   const capturedPrevis = useRef(captureUrls.length ? previsReference?.sha256 : undefined);
@@ -406,7 +405,12 @@ function DirectorDeskNode({
         return;
       }
       if (availability.state === 'unavailable') throw new Error(availability.reason);
-      await openDirectorRuntime('lightweight-web', { instanceId, theme: deskTheme, expectedContext: guard.expectedContext });
+      const { config } = useAppStore.getState();
+      await openDirectorRuntime('lightweight-web', {
+        instanceId,
+        theme: resolveAppearanceMode(config.appearance?.mode ?? config.theme),
+        expectedContext: guard.expectedContext,
+      });
     } catch (error) {
       if (!isCanvasDerivationFresh(guard, useAppStore.getState())) return;
       if (isAbortError(error)) {
@@ -421,7 +425,7 @@ function DirectorDeskNode({
       completeCanvasDerivation(guard);
       setBusy(null);
     }
-  }, [busy, captureUrls.length, data.directorRuntimeKind, deskTheme, id, instanceId, runBlenderOperation, runtimeKind, showToast, updateNodeDataTransient]);
+  }, [busy, captureUrls.length, data.directorRuntimeKind, id, instanceId, runBlenderOperation, runtimeKind, showToast, updateNodeDataTransient]);
 
   const handleExportFrame = useCallback(async () => {
     if (busy) return;
