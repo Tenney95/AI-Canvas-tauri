@@ -1158,6 +1158,22 @@ describe('buildAssistantSystemPrompt 的厂商配置审批时序', () => {
     ]);
   });
 
+  it.each([
+    ['apimart/deepseek-flash', 'deepseek-flash', false],
+    ['apimart/gemini-3.8-flash', 'gemini-3.8-flash', false],
+    ['GEMINI-3.8-FLASH', 'gemini-3.8-flash', false],
+    ['gemini_3.8_flash', 'gemini-3.8-flash', false],
+    ['apimart/added-text', 'added-text', true],
+  ] as const)('uses image input settings from the selected built-in model %s', (id, modelId, enabled) => {
+    useAppStore.setState((state) => ({ config: {
+      ...state.config, assistantModelId: `apimart/${modelId}`,
+      providers: { apimart: { name: 'APIMart', apiKey: 'fixture', selectedModels: [{
+        id, name: id, category: 'text', provider: 'apimart', inputModalities: enabled ? ['text', 'image'] : ['text'],
+      }] } },
+    } }));
+    expect(resolveAssistantModel()?.supportsVision).toBe(enabled);
+  });
+
   it.each([false, true])('keeps explicit DeepSeek text-only input when builtin=%s', (builtin) => {
     configureAssistant();
     useAppStore.setState((state) => ({ config: {

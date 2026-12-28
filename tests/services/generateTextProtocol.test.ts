@@ -148,9 +148,16 @@ it('sends all five reference images through the native Responses text-node path'
 });
 
 describe('文本模型显式关闭图片输入', () => {
-  it.each(['general', 'apimart', 'muse'] as const)('%s 不上传或发送直接附图和提示词引用的图片', async (provider) => {
+  it.each([
+    ['general', 'deepseek-flash', 'deepseek-flash'],
+    ['apimart', 'deepseek-flash', 'deepseek-flash'],
+    ['muse', 'muse-chat', 'muse-chat'],
+    ['muse', 'muse-chat', 'muse/muse-chat'],
+    ['apimart', 'deepseek-flash', 'apimart/deepseek-flash'],
+    ['apimart', 'gemini-3.8-flash', 'GEMINI-3.8-FLASH'],
+    ['apimart', 'gemini-3.8-flash', 'gemini_3.8_flash'],
+  ] as const)('%s 的 %s 按已选 ID %s 拦截直接附图和提示词引用', async (provider, id, selectedId) => {
     const connectionId = provider === 'general' ? 'vision-connection' : provider;
-    const id = provider === 'muse' ? 'muse-chat' : 'deepseek-flash';
     const model = provider === 'general' ? 'general/saved' : `${provider}/${id}`;
     const imageUrl = 'data:image/png;base64,AQID';
     useAppStore.setState((state) => ({
@@ -159,7 +166,7 @@ describe('文本模型显式关闭图片输入', () => {
       config: { ...state.config,
         providers: { [connectionId]: { name: '测试', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1',
           catalogId: provider === 'general' ? 'volcengine' : provider,
-          selectedModels: [{ id, name: id, category: 'text', provider: connectionId, inputModalities: ['text'] }] } },
+          selectedModels: [{ id: selectedId, name: id, category: 'text', provider: connectionId, inputModalities: ['text'] }] } },
         generalModels: [{ id: 'saved', name: id, modelId: id, category: 'text',
           providerConfigId: connectionId, inputModalities: ['text'] }],
       },

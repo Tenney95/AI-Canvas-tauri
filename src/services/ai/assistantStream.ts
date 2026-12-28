@@ -19,6 +19,7 @@ import { resolvePluginModelProtocol } from './pluginModelProtocol';
 import {
   findMediaModelOption,
   getConfiguredModelGroups,
+  selectedTextInputModalities,
 } from './modelCatalog';
 import {
   hasVisionInputCapability,
@@ -182,9 +183,8 @@ function resolveAssistantModelById(assistantModelId: string): ResolvedModelConfi
     usesChatApiProtocol: true,
     contextSpec: resolveTextModelContextSpec({ modelId: builtInModel.value }),
     connectionBaseUrl: provider.baseUrl, connectionCatalogId: provider.catalogId,
-    supportsVision: provider.selectedModels?.find((model) => (
-      `${builtInModel.provider}/${model.id}` === assistantModelId || model.id === modelName
-    ))?.inputModalities?.includes('image') ?? isVisionCapableTextModel(assistantModelId),
+    supportsVision: selectedTextInputModalities(provider.selectedModels, builtInModel.provider, modelName)
+      ?.includes('image') ?? isVisionCapableTextModel(assistantModelId),
   };
 }
 

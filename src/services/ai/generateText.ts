@@ -20,6 +20,7 @@ import { resolvePromptToChatContent, resolvePromptWithMediaRefs } from './prompt
 import { parseWorkflowInputMentions } from './providers/runninghubWorkflowInputs';
 import { resolveChatContentImageDataUrls, resolveContentImageUrls, VLM_MAX_IMAGES } from './imageUtils';
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
+import { selectedTextInputModalities } from './modelCatalog';
 import { redactVolcengineError } from './providers/volcengineError';
 import { collectConnectedReferenceMedia, getMediaReferenceUrls, mergeMediaReferences } from './connectedReferenceMedia';
 import { executeModelProtocol, resolveModelExecutionProfile } from './modelProtocol';
@@ -133,7 +134,7 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
       videoInput ? connected.filter((reference) => reference.kind === 'image') : connected);
     if (references.some((reference) => reference.kind !== 'image')) throw new Error('Muse 文本问答仅支持文本与图片，不支持视频或音频引用');
     if (references.length || params.imageUrls?.length || videoInput) {
-      assertImageInputEnabled(config.providers.muse.selectedModels?.find((item) => item.id === MUSE_TEXT_MODEL)?.inputModalities, videoInput);
+      assertImageInputEnabled(selectedTextInputModalities(config.providers.muse.selectedModels, provider, MUSE_TEXT_MODEL), videoInput);
     }
     const frames = await videoInput?.prepareFrameFallback(params.signal ?? new AbortController().signal);
     const images = [...new Set([...getMediaReferenceUrls(references, 'image', 'local'), ...(params.imageUrls ?? []), ...(frames ? [frames.imageUrl] : [])])];
@@ -273,7 +274,7 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     }
     const inputModalities = generalModel ? generalModel.inputModalities
-      : config.providers[providerConfigId]?.selectedModels?.find((item) => item.id === modelName)?.inputModalities;
+      : selectedTextInputModalities(config.providers[providerConfigId]?.selectedModels, providerConfigId, modelName);
     if (videoInput && !nativeVideo && !hasVisionInputCapability({ modelId: modelName, inputModalities })) {
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     }
