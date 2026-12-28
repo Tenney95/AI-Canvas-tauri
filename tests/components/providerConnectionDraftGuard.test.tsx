@@ -20,6 +20,7 @@ vi.mock('react', async () => ({
   },
   useRef: <T,>(value: T) => { const scope = driver.scope!; return scope.values[scope.index++] ??= { current: value }; },
   useMemo: <T,>(factory: () => T) => factory(),
+  useCallback: <T,>(callback: T) => callback,
   useId: () => 'tos-field',
   useEffect: () => {},
 }));
@@ -117,6 +118,23 @@ beforeEach(() => {
   render();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  ['gpt-4o', undefined, true],
+  ['gpt-4o', ['text'], false],
+  ['unknown-alias', undefined, false],
+  ['unknown-alias', ['text', 'image'], true],
+] satisfies Array<[string, ProviderModelSelection['inputModalities'], boolean]>)(
+  '图片输入复选框按 %s 的显式能力或旧型号推断显示', (id, inputModalities, expected) => {
+    const model: ProviderModelSelection = { id, inputModalities, category: 'text', name: id, provider: 'custom-user' };
+    const content = ProviderModelSection({ ...section(), models: [model], filteredModels: [model],
+      selectedModels: [model], selectedIds: new Set([id]), categoryEditModelId: id, protocolModel: undefined });
+    const label = elements(content).find((item) => item.props.className === 'provider-model-capability-toggle');
+    const checkbox = elements(label).find((item) => item.type === 'input' && item.props.type === 'checkbox');
+    expect(checkbox?.props.checked).toBe(expected);
+    expect(model.inputModalities).toBe(inputModalities);
+  },
+);
 
 it('新建连接厂商列表用秘塔标识替代 MS', () => {
   driver.scope = { values: [], index: 0 };

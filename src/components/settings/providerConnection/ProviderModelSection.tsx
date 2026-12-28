@@ -19,6 +19,7 @@ import { resolveEffectivePromptLimits } from '../../../services/ai/imagePromptLi
 import { resolveConfiguredVideoCapability } from '../../../services/ai/videoModelCapabilityResolver';
 import { normalizeBaseUrl, normalizeMagpieBaseUrl } from '../../../services/ai/providerBaseUrl';
 import { isMagpieRoutingGroup, resolveMagpieContextWindow } from '../../../services/ai/providerPolicies';
+import { hasVisionInputCapability } from '../../../services/ai/textModelCapabilities';
 import { useT } from '../../../i18n';
 import AnimatedButton from '../../shared/AnimatedButton';
 import PopupCloseButton from '../../shared/PopupCloseButton';
@@ -497,7 +498,7 @@ export default function ProviderModelSection({
                         <label className="provider-model-capability-toggle">
                           <input
                             type="checkbox"
-                            checked={model.inputModalities?.includes('image') ?? false}
+                            checked={hasVisionInputCapability({ modelId: model.id, inputModalities: model.inputModalities })}
                             onChange={(event) => onUpdateModelVisionCapability(
                               model.id,
                               event.target.checked,
