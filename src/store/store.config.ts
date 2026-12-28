@@ -204,7 +204,7 @@ function syncProviderModels(
       imageReferenceRequestMode: Object.hasOwn(model, 'imageReferenceRequestMode')
         ? model.imageReferenceRequestMode : existing?.imageReferenceRequestMode,
       videoCapability: model.videoCapability,
-      imageCapability: model.imageCapability ?? existing?.imageCapability,
+      imageCapability: Object.hasOwn(model, 'imageCapability') ? model.imageCapability : existing?.imageCapability,
     } satisfies GeneralModelConfig;
   });
   return [...otherModels, ...selectedModels];
