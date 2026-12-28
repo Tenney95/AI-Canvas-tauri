@@ -1,6 +1,7 @@
 /** 文件夹项目的会话元数据读写须服从用户操作顺序。 */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatConversationRecord } from '../../src/services/indexedDb/chatConversationRepository';
+import { runFolderMediaMessages } from '../../src/services/chat/folderMediaMessages';
 import {
   folderPutChatConversation,
   folderSetConversationCreationProfileCAS,
@@ -13,6 +14,8 @@ vi.mock('../../src/services/projectStore/client', async (original) => ({
 }));
 vi.mock('../../src/services/projectStore/registryCache', async (original) => ({
   ...await original<typeof import('../../src/services/projectStore/registryCache')>(),
+  isRegisteredFolderProject: (owner: string) => owner === 'project',
+  getActiveFolderProjectId: () => 'project',
   rememberFolderConversationOwner: vi.fn(),
 }));
 
@@ -36,6 +39,50 @@ beforeEach(() => {
 });
 
 describe('文件夹工程会话设置', () => {
+  it('用户消息在读写快照期间，同一会话的统计不能先提交并使消息版本过期', async () => {
+    const order: string[] = [];
+    let revision = 0;
+    let ready!: () => void;
+    let release!: () => void;
+    const snapshot = new Promise<void>((resolve) => { ready = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ipc.read.mockImplementation(async (owner: string, query: { op: string }) => {
+      if (query.op === 'projectOverview') return {
+        project: { id: owner, epoch: 1 }, meta: { projectId: owner, changeRevision: revision }, canvases: [],
+      };
+      if (query.op === 'chatMediaSnapshot') return {
+        changeRevision: revision, conversation: initial, messages: [], messageCount: 0, maxSequence: -1,
+      };
+      return owner === 'project' ? [initial] : [];
+    });
+    ipc.commit.mockImplementation(async (owner: string, batch: { expectedChangeRevision?: number; operations: { op: string }[] }) => {
+      if (owner !== 'project') return;
+      if (batch.expectedChangeRevision !== undefined && batch.expectedChangeRevision !== revision) {
+        throw Object.assign(new Error('项目版本冲突'), { code: 'versionConflict' });
+      }
+      order.push(batch.operations[0].op);
+      return { projectId: owner, projectEpoch: 1, changeRevision: ++revision };
+    });
+    const work = vi.fn();
+    const message = runFolderMediaMessages('project', initial.id, ['question'], async (tx) => {
+      work();
+      ready();
+      await gate;
+      tx.putMessage({ id: 'question', projectId: 'project', conversationId: initial.id, role: 'user',
+        content: '当前输入', sequence: tx.maxSequence + 1, createdAt: 2, updatedAt: 2, status: 'done' });
+    });
+    await snapshot;
+    const summary = folderPutChatConversation('project', { ...initial, messageCount: 1 });
+    try {
+      await folderPutChatConversation('second', { ...initial, projectId: 'second' });
+    } finally {
+      release();
+    }
+    await Promise.all([message, summary]);
+    expect(order).toEqual(['putChatMessage', 'putChatConversation']);
+    expect(work).toHaveBeenCalledTimes(1);
+  });
+
   it('同一毫秒内新建、切换模式和改标题时，慢写不能覆盖后续设置或阻塞其他会话', async () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });

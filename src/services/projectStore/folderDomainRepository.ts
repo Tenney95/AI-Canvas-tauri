@@ -78,7 +78,7 @@ export async function folderGetAllProjectConversations(
 // 读旧记录和提交必须一起排队。新建后立即切换模式时，两次操作可能具有相同的时间戳。
 const conversationWrites = new Map<string, Promise<void>>();
 
-async function writeConversationInOrder<T>(owner: string, id: string, write: () => Promise<T>): Promise<T> {
+export async function writeConversationInOrder<T>(owner: string, id: string, write: () => Promise<T>): Promise<T> {
   const key = JSON.stringify([owner, id]);
   const previous = conversationWrites.get(key);
   const result = previous ? previous.then(write) : write();

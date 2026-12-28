@@ -3,6 +3,7 @@ import type { ChatConversationRecord, ChatMessageRecord } from '../indexedDb/cha
 import { openDB, STORE_METADATA } from '../indexedDb/schema';
 import { mediaUpgradeForScope } from '../projectStore/mediaMigration';
 import { projectStoreCommit, projectStoreRead } from '../projectStore/client';
+import { writeConversationInOrder } from '../projectStore/folderDomainRepository';
 import type { FolderProjectOverview } from '../projectStore/folderProjectRepository';
 import { ensureFolderRegistryLoaded, getActiveFolderProjectId, isFolderStoreEnabled, isRegisteredFolderProject,
   rememberFolderConversationOwner, resolveFolderOwnerByConversation, resolveFolderProjectOwner } from '../projectStore/registryCache';
@@ -76,7 +77,9 @@ export async function runFolderMediaMessages<T>(owner: string, conversationId: s
   if (readonly) return transact(owner, conversationId, messageIds, work, isCurrent, true);
   // 对话的并发落盘共用项目 changeRevision，按接收顺序排队，避免流式更新相互覆盖。
   const previous = queues.get(owner) ?? Promise.resolve();
-  const current = previous.then(() => transact(owner, conversationId, messageIds, work, isCurrent, false));
+  // 同一会话的摘要写入也会推进版本，读取消息快照到提交期间须共用会话队列。
+  const current = previous.then(() => writeConversationInOrder(owner, conversationId,
+    () => transact(owner, conversationId, messageIds, work, isCurrent, false)));
   const tail = current.then(() => {}, () => {});
   queues.set(owner, tail);
   try { return await current; }
