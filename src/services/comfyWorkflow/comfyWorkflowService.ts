@@ -910,7 +910,7 @@ export async function promptComfyUIWorkflow(
 
 async function submitNativeComfyMedia(input: { nodeId?: string; category: 'image' | 'video' | 'audio'; workflow: WorkflowDefinition;
   baseUrl: string; workflowObj: Record<string, Record<string, unknown>>; signal?: AbortSignal; progress?: ComfyProgressSession;
-  beforeSubmit?: () => void | Promise<void>; refmods?: ComfyRefmodSelection[] }): Promise<never> {
+  beforeSubmit?: () => void | Promise<void>; onSubmitted: () => void; refmods?: ComfyRefmodSelection[] }): Promise<never> {
   let sending = false;
   let rejected = false;
   const { submitNativeWorkflowTask } = await import('../ai/nativeMedia/nativeWorkflowTasks');
@@ -929,6 +929,7 @@ async function submitNativeComfyMedia(input: { nodeId?: string; category: 'image
         if (!current || current.fileContent !== input.workflow.fileContent || current.serverId !== input.workflow.serverId
           || comfyBaseUrlFor(current.id) !== input.baseUrl) throw new Error('原 ComfyUI 工作流或服务在提交前已变化');
       }, undefined, { sending: () => { sending = true; }, rejected: () => { rejected = true; }, received });
+      input.onSubmitted();
       return { taskId };
     } });
 }
@@ -1136,8 +1137,25 @@ async function executeComfyMedia(options: ComfyMediaExecution): Promise<ComfyMed
       progressSession = createComfyProgressSession({ baseUrl, projectId, nodeId: params.nodeId, signal, workflow: workflowObj });
     }
 
+    // 两条提交路径都在任务身份登记后回写，跳过已取消或输入已变化的节点。
+    const reportMemoryApplication = () => {
+      if (!params.nodeId || !memoryReportLease || signal?.aborted) return;
+      const current = useAppStore.getState();
+      const node = current.nodes.find((item) => item.id === params.nodeId);
+      const workflow = current.workflows.find((item) => item.id === capturedWorkflow.id);
+      if (current.currentProjectId === memoryReportLease.projectId
+        && current.getCurrentRevision() === memoryReportLease.revision && node?.type === 'ai-video'
+        && node.data.role !== 'source' && videoInputData(node, current).workflowId === capturedWorkflow.id
+        && workflow?.fileContent === capturedWorkflow.fileContent
+        && videoInputFingerprint(node, current) === memoryReportLease.fingerprint) {
+        current.updateNodeDataTransient(params.nodeId, {
+          comfyH3MemoryApplied: h3MemoryApplication ? { ...h3MemoryApplication, workflowId: capturedWorkflow.id } : undefined,
+        });
+      }
+    };
+
     if (nativeMode) return await submitNativeComfyMedia({ nodeId: params.nodeId, category, workflow: capturedWorkflow,
-      baseUrl, workflowObj, signal, progress: progressSession, beforeSubmit, refmods: video?.comfyRefmods });
+      baseUrl, workflowObj, signal, progress: progressSession, beforeSubmit, onSubmitted: reportMemoryApplication, refmods: video?.comfyRefmods });
 
     const refmodBeforeSubmit = video?.comfyRefmods?.length ? async () => {
       await beforeSubmit?.();
@@ -1151,22 +1169,7 @@ async function executeComfyMedia(options: ComfyMediaExecution): Promise<ComfyMed
     } : undefined;
     const promptId = await promptComfyUIWorkflow(baseUrl, workflowObj, signal, progressSession, refmodBeforeSubmit, finalCheck, pendingReceipt);
     submittedTaskId = promptId;
-
-    // 回执只描述已真实提交的执行副本；不让过期提交覆盖另一个项目或新参数的说明。
-    if (params.nodeId && memoryReportLease && !signal?.aborted) {
-      const current = useAppStore.getState();
-      const node = current.nodes.find((item) => item.id === params.nodeId);
-      const workflow = current.workflows.find((item) => item.id === capturedWorkflow.id);
-      if (current.currentProjectId === memoryReportLease.projectId
-        && current.getCurrentRevision() === memoryReportLease.revision && node?.type === 'ai-video'
-        && node.data.role !== 'source' && videoInputData(node, current).workflowId === capturedWorkflow.id
-        && workflow?.fileContent === capturedWorkflow.fileContent
-        && videoInputFingerprint(node, current) === memoryReportLease.fingerprint) {
-        current.updateNodeDataTransient(params.nodeId, {
-          comfyH3MemoryApplied: h3MemoryApplication ? { ...h3MemoryApplication, workflowId: capturedWorkflow.id } : undefined,
-        });
-      }
-    }
+    reportMemoryApplication();
 
     // 视频只接实际成片，音频可回退到视频容器。
     const outputKinds = category === 'audio' ? COMFY_AUDIO_OUTPUT_KINDS : [category];
