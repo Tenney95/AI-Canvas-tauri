@@ -56,6 +56,7 @@ import { getGenerationNodeType, getMediaGenerationCategory, resolveGenerationNod
 import { hasScriptImageReference } from './ai/scriptImageReferences';
 import { applyGenerationCameraPrompt } from './shotlistPromptService';
 import { resolveImageOutputsPerJob, resolveImageParameterCapability } from './ai/mediaModelCapabilities';
+import { resolveCharacterDirection } from './ai/characterDirection';
 import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './ai/modelCapabilityValidation';
 import { historyMediaTaskReceipt, isHistoryMediaDownloadFailure, isHistoryMediaDownloadPending, sameHistoryMediaTask } from './historyMediaRecovery';
 import { configValuesEqual } from './configPatch';
@@ -81,6 +82,7 @@ async function addCharacterDirectionGrid(
   original: { filePath?: string } | { nativeOperationId: string },
   ownsGeneration: (state: AppState) => boolean,
   notify: AppState['showToast'],
+  requireAlpha: boolean,
 ): Promise<void> {
   const state = useAppStore.getState();
   if (!ownsGeneration(state)) return;
@@ -108,7 +110,7 @@ async function addCharacterDirectionGrid(
   try {
     const { createCharacterDirectionGrid } = await import('./onnxService');
     if (!currentSource()) return;
-    const grid = await createCharacterDirectionGrid(filePath);
+    const grid = requireAlpha ? await createCharacterDirectionGrid(filePath, true) : await createCharacterDirectionGrid(filePath);
     unusedPath = grid.grid_path;
     const target = currentSource();
     if (!target) return;
@@ -641,6 +643,7 @@ async function executeClaimedGeneration(
   const nativeMediaMaterial = ['ai-image', 'ai-audio', 'ai-animation', 'ai-panorama'].includes(nodeType) && store.projectExecutionContext?.modelGeneration === 1 && videoNode
     ? nativeMediaInputMaterial(videoNode, store, 'media-input-v3') : undefined;
   const directionReference = postProcess === 'character-8-direction-grid' ? videoNode?.data : undefined;
+  let requireDirectionAlpha = false;
   const hasShotReference = nodeType === 'ai-video'
     && `${rawPrompt}\n${JSON.stringify(data.workflowInputs ?? {})}`.includes('/shot/');
   const hasProtectedVideoInputs = hasShotReference || (nodeType === 'ai-video'
@@ -712,8 +715,26 @@ async function executeClaimedGeneration(
       const imageSize = (data.imageSize as string) || '2K';
       const imageCapability = isAnimation || workflowId ? undefined : resolveImageParameterCapability(nodeModel, nodeProvider, store.config);
       const imageQuality = resolveConfiguredImageQuality(imageCapability, data.imageQuality);
-      const imageBackground = resolveConfiguredImageBackground(imageCapability, data.imageBackground);
-      const imageOutput = isAnimation ? {} : resolveConfiguredImageOutput(imageCapability, data);
+      let requestedBackground = data.imageBackground;
+      if (!isAnimation && postProcess === 'character-8-direction-grid') {
+        const direction = resolveCharacterDirection({ model: nodeModel, provider: nodeProvider, config: store.config,
+          capability: imageCapability, workflowId, imageBackground: requestedBackground });
+        effectivePrompt = direction.applyPrompt(effectivePrompt);
+        requireDirectionAlpha = direction.requireAlpha;
+        requestedBackground = direction.imageBackground;
+        // 长提示核对发生在本次预设选择之前，原文与用户确认的缩写要使用同一句背景约束。
+        if (batchOptions?.imagePromptResolution) {
+          const { original, replacement } = batchOptions.imagePromptResolution;
+          batchOptions = { ...batchOptions, imagePromptResolution: {
+            original: direction.applyPrompt(original), replacement: direction.applyPrompt(replacement),
+          } };
+        }
+      }
+      const imageBackground = resolveConfiguredImageBackground(imageCapability, requestedBackground);
+      const requestBackground = requestedBackground === '' ? '' : imageBackground;
+      const outputParams = requireDirectionAlpha
+        ? (imageCapability?.outputFormats?.includes('png') ? { imageOutputFormat: 'png' as const } : {}) : data;
+      const imageOutput = isAnimation ? {} : resolveConfiguredImageOutput(imageCapability, outputParams);
       const animationAction = data.animationAction ?? 'idle';
       const animationFrames = data.animationFrames ?? 8;
       const aspectRatio = isAnimation ? resolveAnimationSheetAspectRatio(animationFrames, nodeProvider)
@@ -728,7 +749,7 @@ async function executeClaimedGeneration(
       if (nativeMediaGuard) {
         await generateImagesBatch({ prompt: effectivePrompt, model: nodeModel, provider: nodeProvider,
           ...(batchOptions?.imagePromptResolution ? { imagePromptResolution: batchOptions.imagePromptResolution } : {}),
-          imageSize, imageQuality, imageBackground: data.imageBackground === '' ? '' : imageBackground, ...imageOutput, aspectRatio, nodeId,
+          imageSize, imageQuality, imageBackground: requestBackground, ...imageOutput, aspectRatio, nodeId,
           workflowId, workflowInputs: data.workflowInputs, runninghubModelParameters: data.runninghubModelParameters,
           ...outpaintReferences,
           ...(outputsPerJob > 1 ? { collectCandidates: true } : {}) },
@@ -755,7 +776,7 @@ async function executeClaimedGeneration(
         const imageOptions = {
           ...(batchOptions?.imagePromptResolution ? { imagePromptResolution: batchOptions.imagePromptResolution } : {}),
           prompt: effectivePrompt, model: nodeModel, provider: nodeProvider,
-          imageSize, imageQuality, imageBackground: data.imageBackground === '' ? '' : imageBackground, ...imageOutput, aspectRatio, nodeId,
+          imageSize, imageQuality, imageBackground: requestBackground, ...imageOutput, aspectRatio, nodeId,
           workflowId, workflowInputs: data.workflowInputs, runninghubModelParameters: data.runninghubModelParameters,
           ...outpaintReferences,
           ...(outputsPerJob > 1 ? { collectCandidates: true } : {}),
@@ -798,7 +819,7 @@ async function executeClaimedGeneration(
       const imageOptions = {
         ...(batchOptions?.imagePromptResolution ? { imagePromptResolution: batchOptions.imagePromptResolution } : {}),
         prompt: effectivePrompt, model: nodeModel, provider: nodeProvider,
-        imageSize, imageQuality, imageBackground: data.imageBackground === '' ? '' : imageBackground, ...imageOutput, aspectRatio, nodeId,
+        imageSize, imageQuality, imageBackground: requestBackground, ...imageOutput, aspectRatio, nodeId,
         workflowId, workflowInputs: data.workflowInputs, runninghubModelParameters: data.runninghubModelParameters,
         ...outpaintReferences,
       };
@@ -838,7 +859,7 @@ async function executeClaimedGeneration(
       store.syncDramaAssetImageFromNode?.(nodeId, mediaUrl);
 
       if (postProcess === 'character-8-direction-grid' && persisted.filePath) {
-        await addCharacterDirectionGrid(nodeId, { filePath: persisted.filePath }, ownsGeneration, notify);
+        await addCharacterDirectionGrid(nodeId, { filePath: persisted.filePath }, ownsGeneration, notify, requireDirectionAlpha);
       } else {
         notify(isAnimation ? '帧动画生成完成' : '图片生成完成');
       }
@@ -1139,7 +1160,7 @@ async function executeClaimedGeneration(
         const ownsDeliveredImage = (state: AppState) => ownsGeneration(state)
           && isProjectExpectedContextCurrent(executionContext, state, { checkCanvasRevision: false });
         if (operationId) {
-          await addCharacterDirectionGrid(nodeId, { nativeOperationId: operationId }, ownsDeliveredImage, notify);
+          await addCharacterDirectionGrid(nodeId, { nativeOperationId: operationId }, ownsDeliveredImage, notify, requireDirectionAlpha);
         } else if (ownsDeliveredImage(useAppStore.getState())) {
           notify(t('原图已生成，8 向宫格处理失败'), 'error');
         }

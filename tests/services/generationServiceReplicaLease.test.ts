@@ -240,6 +240,85 @@ describe('原生角色八向宫格', () => {
     mocks.moveToTrash.mockReset().mockResolvedValue(undefined);
   });
 
+  it.each(['', 'opaque'])('八向临时选透明，原有背景选择 %j 和 GIF 设置不回写', async (imageBackground) => {
+    const capabilities = await import('../../src/services/ai/mediaModelCapabilities');
+    vi.spyOn(capabilities, 'resolveImageParameterCapability').mockReturnValue({
+      modelId: 'image', resolutionStyle: 'K', resolutions: ['2K'], ratios: ['9:16'], supportsBatch: false,
+      backgrounds: ['opaque', 'transparent'], defaultBackground: 'opaque',
+      outputFormats: ['png', 'gif'], defaultOutputFormat: 'gif', supportsGifTransparency: true,
+    });
+    const saved = { imageBackground, imageOutputFormat: 'gif' as const, imageTransparent: false };
+    Object.assign(mocks.store.nodes[0].data, saved);
+    mocks.imageBatch.mockImplementationOnce(async () => deliver());
+    const marker = process.env.GALLERY_CHECK || 'character';
+    expect(await executeGeneration(nodeId, prompt + marker, 'character-8-direction-grid')).toEqual({ success: true });
+    const request = mocks.imageBatch.mock.calls[0][0];
+    expect(request.imageBackground).toBe('transparent');
+    expect(request.imageOutputFormat).toBe('png');
+    expect(request.imageTransparent).toBeUndefined();
+    expect(request.prompt).toContain(marker);
+    expect(request.prompt).not.toContain('#00B140');
+    expect(mocks.createDirectionGrid.mock.calls).toEqual([[filePath, true]]);
+    expect(mocks.store.nodes[0].data).toMatchObject(saved);
+    expectNoCommit();
+    if (process.env.GALLERY_CHECK) console.info('AC-1 AC-2 native', request.prompt, request.imageBackground,
+      request.imageOutputFormat, mocks.createDirectionGrid.mock.calls[0]);
+  });
+
+  it('透明任务派生失败提示原片已保存，不自动重投或回落到绿幕', async () => {
+    const source = mocks.store.nodes[0];
+    Object.assign(source.data, { provider: 'apimart', model: 'apimart/seedream-5-5' });
+    mocks.imageBatch.mockImplementationOnce(async () => deliver());
+    mocks.createDirectionGrid.mockRejectedValueOnce(new Error('源图第 3 块缺少透明背景'));
+    expect(await generate()).toEqual({ success: true });
+    expect(mocks.imageBatch).toHaveBeenCalledOnce();
+    expect(mocks.imageBatch.mock.calls[0][0].imageBackground).toBe('transparent');
+    expect(mocks.createDirectionGrid.mock.calls).toEqual([[filePath, true]]);
+    expect(mocks.store.nodes[0].data).toMatchObject({ status: 'success', filePath, artifactId });
+    expect(mocks.store.showToast).toHaveBeenCalledWith('原图已生成，8 向宫格处理失败', 'error');
+    expect(mocks.store.addNode).not.toHaveBeenCalled();
+    expect(mocks.moveToTrash).not.toHaveBeenCalled();
+    expectNoCommit();
+  });
+
+  it('旧项目生图的原片和历史记录使用同一临时透明选项', async () => {
+    mocks.store.projectExecutionContext = undefined;
+    Object.assign(mocks.store.nodes[0].data, { provider: 'apimart', model: 'apimart/seedream-5-5', imageBackground: 'opaque' });
+    mocks.image.mockResolvedValueOnce({ url: 'generated.png' });
+    mocks.persist.mockResolvedValueOnce({ filePath, sourceUrl: 'generated.png', mediaUrl: 'saved.png' });
+    expect(await generate()).toEqual({ success: true });
+    expect(mocks.image.mock.calls[0][0].imageBackground).toBe('transparent');
+    expect(mocks.store.recordOutputHistory.mock.calls[0][1].params.imageBackground).toBe('transparent');
+    expect(mocks.createDirectionGrid.mock.calls).toEqual([[filePath, true]]);
+    expect(mocks.store.nodes[0].data.imageBackground).toBe('opaque');
+  });
+
+  it.each(['', 'opaque'])('普通生图保留节点选择 %j 和原提示，不触发八向处理', async (imageBackground) => {
+    Object.assign(mocks.store.nodes[0].data, { provider: 'apimart', model: 'apimart/seedream-5-5', imageBackground });
+    mocks.imageBatch.mockImplementationOnce(async () => deliver());
+    expect(await executeGeneration(nodeId, prompt)).toEqual({ success: true });
+    expect(mocks.imageBatch.mock.calls[0][0]).toMatchObject({ imageBackground, prompt });
+    expect(mocks.createDirectionGrid).not.toHaveBeenCalled();
+  });
+
+  it('切回不支持透明的模型后，长提示的原文核对和用户选定的缩写同时切回兼容背景', async () => {
+    const { getSlashCommands, fillTemplate } = await import('../../src/components/nodes/shared/slashCommands');
+    const preset = getSlashCommands('ai-image').flatMap((entry) => entry.children ?? [])
+      .find((entry) => entry.id === 'char-8dir-walk')!;
+    const original = fillTemplate(preset.promptTemplate!, '一件红色外套');
+    const replacement = fillTemplate(preset.promptTemplate!, '红外套');
+    mocks.imageBatch.mockImplementationOnce(async () => deliver());
+    expect(await executeGeneration(nodeId, original, preset.postProcess, undefined, undefined,
+      { imagePromptResolution: { original, replacement } })).toEqual({ success: true });
+    const request = mocks.imageBatch.mock.calls[0][0];
+    expect(request.imagePromptResolution.original).toBe(request.prompt);
+    expect(request.prompt).toContain('#00B140');
+    expect(request.imagePromptResolution.replacement).toContain('红外套');
+    expect(request.imagePromptResolution.replacement).toContain('#00B140');
+    expect(request.imagePromptResolution.replacement).not.toContain('transparent');
+    expect(mocks.createDirectionGrid).toHaveBeenCalledExactlyOnceWith(filePath);
+  });
+
   it('沿用单个原生生成任务并从已落盘的本轮原图派生一个 3×3 分镜节点', async () => {
     mocks.imageBatch.mockImplementationOnce(async () => deliver());
 
