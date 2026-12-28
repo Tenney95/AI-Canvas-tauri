@@ -125,6 +125,18 @@ export function fitVideoNodeToShortSide(
   return { nodeWidth: Math.round(height * videoWidth / videoHeight), nodeHeight: height };
 }
 
+/** 限定同一视频首次读到宽高、按原短边自动适配的尺寸变化。 */
+export function isInitialVideoFit(before: BaseNodeData, after: BaseNodeData): boolean {
+  if ((before.type !== 'ai-video' && before.type !== 'source-video') || before.type !== after.type
+    || !before.videoUrl || before.videoUrl !== after.videoUrl || before.filePath !== after.filePath
+    || before.artifactId !== after.artifactId || before.videoWidth || before.videoHeight) return false;
+  const { videoWidth, videoHeight } = after;
+  if (!videoWidth || !videoHeight || videoWidth <= 0 || videoHeight <= 0
+    || !Number.isFinite(videoWidth) || !Number.isFinite(videoHeight)) return false;
+  const fitted = fitVideoNodeToShortSide(videoWidth, videoHeight, before.nodeWidth, before.nodeHeight);
+  return fitted.nodeWidth === after.nodeWidth && fitted.nodeHeight === after.nodeHeight;
+}
+
 /** 每个祖先只累加一次；遇到当前节点、重复祖先或缺失父级时停止，不修复原父链。 */
 export function getParentOffset(
   node: RFNode<BaseNodeData>,

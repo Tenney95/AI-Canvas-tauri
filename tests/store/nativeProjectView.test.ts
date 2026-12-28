@@ -658,6 +658,44 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     }
   });
 
+  it.each(['fit', 'portrait', 'manual', 'replace', 'prompt', 'known-size'] as const)(
+    '音频交付期间相邻视频首次读到尺寸，只放行同一视频的自动适配 %s', async change => {
+      const { store, context, receipt } = await fixture('ai-audio');
+      const sha256 = 'd'.repeat(64);
+      const file = { category: 'audio' as const, relativePath: `media/${sha256}.wav`, sha256, bytes: 10 };
+      const retained = await retainNativeMediaOutputs(receipt, [file]);
+      const other = { ...sourceNode(), id: 'neighbor', data: { ...sourceNode().data,
+        status: 'success' as const, videoUrl: mediaUrl, relativePath: mediaPath, nodeWidth: 280, nodeHeight: 180, generationStartedAt: 100,
+        ...(change === 'known-size' ? { videoWidth: 640, videoHeight: 480 } : {}) } };
+      store.setState(({ nodes }) => ({ nodes: [...nodes, other] }));
+      const paused = pauseBeforeDatabaseCommit();
+      const delivery = store.getState().commitNativeMediaResult(retained, file.relativePath, context);
+      await Promise.race([paused.entered.promise, delivery.then(() => { throw new Error('expected pending delivery'); })]);
+      const size = change === 'portrait'
+        ? { videoWidth: 720, videoHeight: 1280, nodeWidth: 280, nodeHeight: 498 }
+        : { videoWidth: 1280, videoHeight: 720, nodeWidth: change === 'manual' ? 400 : 320, nodeHeight: 180 };
+      store.setState(({ nodes }) => ({ nodes: nodes.map(node => node.id !== other.id ? node : {
+        ...node, data: { ...node.data, ...size, generationStartedAt: undefined,
+          ...(change === 'replace' ? { videoUrl: 'other.mp4' } : change === 'prompt' ? { prompt: '修改视频输入' } : {}) },
+      }) }));
+      // React Flow 在预览按比例适配后单独上报一次测量值。
+      const measured = { width: size.nodeWidth, height: size.nodeHeight };
+      store.setState(({ nodes }) => ({ nodes: nodes.map(node => node.id === other.id ? { ...node, measured } : node) }));
+      paused.gate.resolve(undefined);
+      if (change === 'fit' || change === 'portrait') {
+        await delivery;
+        expect(store.getState().nodes).toMatchObject([
+          { data: { status: 'success', relativePath: file.relativePath } },
+          { measured, data: { ...size, videoUrl: mediaUrl, generationStartedAt: undefined } },
+        ]);
+        expect((await listNativeMediaTasks(projectId))[0].status).toBe('delivered');
+      } else {
+        await expect(delivery).rejects.toThrow();
+        expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ status: 'submitted', localResults: [file] });
+      }
+    },
+  );
+
   it('图片提交后和回填期间查看素材库，原图片仍会回到原节点', async () => {
     const { store, context, receipt } = await fixture('ai-image', false, 10);
     const sha256 = 'd'.repeat(64);

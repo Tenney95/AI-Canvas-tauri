@@ -10,6 +10,7 @@ import {
 } from '../../services/indexedDb/nativeProjectRepository';
 import { restoreProjectRecord } from '../../services/storageService';
 import { configValuesEqual } from '../../services/configPatch';
+import { isInitialVideoFit } from '../../utils/nodeBounds';
 import type { ProjectSlice, ProjectSliceGet, ProjectSliceSet, NativeMediaContext } from '../store.projects';
 
 /** complete事件前已经发生的编辑按字段保留；媒体只补原节点的未被改写结果及稳定候选。 */
@@ -36,15 +37,21 @@ const NORMALIZED_MEDIA_FIELDS = [
   'directorCaptureUrls', 'directorCaptureFilePaths', 'directorCaptureRelativePaths', '__nativeUnavailableMediaFields',
 ] as const satisfies readonly (keyof BaseNodeData)[];
 
-/** 其他节点的轮询状态不参与本次媒体回填。位置、输入、产物和节点增删仍须核对。 */
-function onlyOtherNodeProgressChanged(before: Node<BaseNodeData>[], current: Node<BaseNodeData>[], targetId: string): boolean {
+/** 其他节点的进度、视频首次适配和布局测量不参与回填。位置、输入、产物和节点增删仍须核对。 */
+function onlyOtherNodeDisplayChanged(before: Node<BaseNodeData>[], current: Node<BaseNodeData>[], targetId: string): boolean {
   return before.length === current.length && current.every((node, index) => {
     const previous = before[index];
     if (node === previous) return true;
     if (node.id === targetId || node.id !== previous.id) return false;
     const { status, error, mediaTaskStage, mediaTaskState, videoTaskState, runninghubStage } = node.data;
-    return configValuesEqual(node, { ...previous, data: { ...previous.data,
-      status, error, mediaTaskStage, mediaTaskState, videoTaskState, runninghubStage } });
+    const data = { ...previous.data, status, error, mediaTaskStage, mediaTaskState, videoTaskState, runninghubStage };
+    if (isInitialVideoFit(previous.data, node.data)) {
+      const { videoWidth, videoHeight, nodeWidth, nodeHeight } = node.data;
+      Object.assign(data, { videoWidth, videoHeight, nodeWidth, nodeHeight });
+      // 首次尺寸回写也会由 withGenerationTiming 清掉已完成视频的计时。
+      if (status === 'success' && node.data.generationStartedAt === undefined) data.generationStartedAt = undefined;
+    }
+    return configValuesEqual(node, { ...previous, data, measured: node.measured });
   });
 }
 
@@ -236,7 +243,7 @@ export function createNativeMediaActions(
           controller.signal.throwIfAborted();
           const current = get(), node = current.nodes.find((item) => item.id === record.nodeId);
           if (nativeRuntime.get(get) !== runtime || !node || current.nodes !== acceptedNodes
-            && !onlyOtherNodeProgressChanged(acceptedNodes, current.nodes, record.nodeId) || current.edges !== before.edges
+            && !onlyOtherNodeDisplayChanged(acceptedNodes, current.nodes, record.nodeId) || current.edges !== before.edges
             || current.groups !== before.groups || (scheme !== 'media-input-v3' && current.dramaAssets !== before.dramaAssets)
             || nativeCanvasMediaInputMaterial(node, current, scheme) !== material
             || !isProjectExpectedContextCurrent(expected, current, { checkCanvasRevision: false })) throw new Error('原画布在媒体交付期间变化，产物已保留');

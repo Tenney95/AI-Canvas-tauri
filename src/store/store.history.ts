@@ -9,7 +9,7 @@ import type { AppState } from './useAppStore';
 import type { BaseNodeData, NodeGroup } from '../types';
 import * as fileService from '../services/fileService';
 import { waitForPendingNodeExits } from '../utils/nodeAnimations';
-import { fitVideoNodeToShortSide } from '../utils/nodeBounds';
+import { isInitialVideoFit } from '../utils/nodeBounds';
 import { hasPendingCanvasMediaImport, pendingNodeMediaImports } from '../services/canvasDerivationGuard';
 import { getHistoryGroupSize } from '../utils/historyOperationLabels';
 import { getGroupLayoutComparisonPosition, getGroupLayoutOffsetX, getGroupLayoutOffsetY,
@@ -254,17 +254,6 @@ function getStructuralSnapshot(entry: HistoryEntry, includeLayout = true): unkno
   };
   cache.set(entry, projection);
   return projection;
-}
-
-function isInitialVideoFit(before: BaseNodeData, after: BaseNodeData): boolean {
-  if ((before.type !== 'ai-video' && before.type !== 'source-video') || before.type !== after.type
-    || !before.videoUrl || before.videoUrl !== after.videoUrl || before.filePath !== after.filePath
-    || before.artifactId !== after.artifactId || before.videoWidth || before.videoHeight) return false;
-  const { videoWidth, videoHeight } = after;
-  if (!videoWidth || !videoHeight || videoWidth <= 0 || videoHeight <= 0
-    || !Number.isFinite(videoWidth) || !Number.isFinite(videoHeight)) return false;
-  const fitted = fitVideoNodeToShortSide(videoWidth, videoHeight, before.nodeWidth, before.nodeHeight);
-  return fitted.nodeWidth === after.nodeWidth && fitted.nodeHeight === after.nodeHeight;
 }
 
 /** 第一个参数是检查点或等待前的状态。只容许同一视频初次加载时按原短边自动适配。 */
