@@ -618,6 +618,7 @@ export default function PromptPanel({
   const batchLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressSubmitClickRef = useRef(false);
   const [batchMenuOpen, setBatchMenuOpen] = useState(false);
+  const batchFocusRef = useRef<'first' | 'last' | null>(null);
   const [workflowEditorTarget, setWorkflowEditorTarget] = useState<HTMLSpanElement | null>(null);
   const imageModelConfig = useAppStore((state) => state.config);
   const dreaminaImageModel = nodeType === 'ai-image' && selectedProvider === 'dreamina'
@@ -806,7 +807,29 @@ export default function PromptPanel({
     void handleSubmit(count);
   }, [handleSubmit]);
 
-  useEffect(() => clearBatchLongPress, [clearBatchLongPress]);
+  useEffect(() => clearBatchLongPress, [clearBatchLongPress, batchSupported, canGenerate, hasGenerationInput, nodeId, selectedModel, selectedProvider]);
+
+  const handleBatchKeys = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!batchSupported || !canGenerate || !hasGenerationInput) return;
+    const { key } = event;
+    if (!batchMenuOpen && key !== 'ArrowDown' && key !== 'ArrowUp') return;
+    if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'Home', 'End'].includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const backward = key === 'ArrowUp' || key === 'ArrowLeft';
+    if (!batchMenuOpen) {
+      batchFocusRef.current = backward ? 'last' : 'first';
+      setBatchMenuOpen(true);
+      return;
+    }
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    const current = items.indexOf(event.target as HTMLButtonElement);
+    if (!items.length) return;
+    const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
+      : current < 0 ? (backward ? items.length - 1 : 0)
+      : (current + (backward ? -1 : 1) + items.length) % items.length;
+    items[next].focus();
+  };
 
   const openShortcutMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -824,13 +847,28 @@ export default function PromptPanel({
 
   useEffect(() => {
     if (!batchMenuOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!batchTriggerRef.current?.contains(event.target as globalThis.Node)) {
-        setBatchMenuOpen(false);
-      }
+    if (batchFocusRef.current) {
+      batchTriggerRef.current?.querySelector<HTMLButtonElement>(`[role="menuitem"]:${batchFocusRef.current}-child`)?.focus();
+      batchFocusRef.current = null;
+    }
+    const closeOutside = (event: Event) => {
+      if (!batchTriggerRef.current?.contains(event.target as globalThis.Node)) setBatchMenuOpen(false);
     };
-    document.addEventListener('pointerdown', handlePointerDown, true);
-    return () => document.removeEventListener('pointerdown', handlePointerDown, true);
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setBatchMenuOpen(false);
+      batchTriggerRef.current?.querySelector<HTMLButtonElement>('.prompt-submit-btn')?.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', closeOutside, true);
+    document.addEventListener('focusin', closeOutside, true);
+    document.addEventListener('keydown', handleEscape, true);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside, true);
+      document.removeEventListener('focusin', closeOutside, true);
+      document.removeEventListener('keydown', handleEscape, true);
+    };
   }, [batchMenuOpen]);
 
   const handleSlashSelect = useCallback((filledPrompt: string, shouldTrigger: boolean, preset?: PresetOverride) => {
@@ -1371,6 +1409,8 @@ export default function PromptPanel({
             ) : (
               <div
                 ref={batchTriggerRef}
+                data-submit-menu-open={batchMenuOpen || shortcutMenuAnchor ? '' : undefined}
+                onKeyDown={handleBatchKeys}
                 className={`prompt-submit-wrap${batchMenuOpen ? ' batch-open' : ''}`}
                 onContextMenu={openShortcutMenu}
               >
@@ -1393,7 +1433,7 @@ export default function PromptPanel({
                   </LazyLoadBoundary>
                 )}
                 {batchSupported && (
-                  <div className="image-batch-clip">
+                  <div className="image-batch-clip" inert={!batchMenuOpen}>
                     <div
                       className="image-batch-menu"
                       role="menu"

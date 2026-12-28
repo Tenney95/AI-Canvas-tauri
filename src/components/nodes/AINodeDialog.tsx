@@ -369,7 +369,7 @@ function AINodeDialog() {
         }
         // 先让顶层 UI Kit 下拉处理 Escape，保留当前节点参数弹窗。
         if (document.querySelector('[data-ui-select-portal]')) return;
-        if (document.querySelector('[data-mention-picker-open]')) return;
+        if (document.querySelector('[data-mention-picker-open], [data-submit-menu-open]')) return;
         if (document.querySelector('[data-cloud-workflow-parameters]')) return;
         // 引用扇形和芯片预览先处理 Escape，再关闭节点对话框。
         if (document.querySelector('[data-reference-preview-open]')) return;

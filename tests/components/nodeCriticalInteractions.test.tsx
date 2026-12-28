@@ -1022,6 +1022,17 @@ describe('MJ generation job controls', () => {
     const submit = findElement(tree, (element) => element.type === 'button' && element.props['aria-label'] === '调用模型生成');
     expect(submit.props['data-tooltip']).toContain(outputsPerJob === 4
       ? '点击生成 4 张候选图，长按选择作业次数' : '点击生成 1 张，长按选择数量');
+    vi.useFakeTimers();
+    try {
+      (submit.props.onPointerDown as (event: { button: number }) => void)({ button: 0 });
+      vi.advanceTimersByTime(450);
+      (submit.props.onPointerUp as () => void)();
+      (submit.props.onClick as (event: { stopPropagation: () => void }) => void)({ stopPropagation: vi.fn() });
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(onChangeBatchCount).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
     const item = findElement(tree, (element) => element.props.role === 'menuitem'
       && element.props['aria-label'] === (outputsPerJob === 4 ? '生成 3 次作业，共 12 张候选图' : '生成 3 张图片'));
     expect(item.props.title).toBe(outputsPerJob === 4 ? '生成 3 次作业，共 12 张候选图' : '生成 3 张');
