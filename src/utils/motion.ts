@@ -23,7 +23,8 @@ const systemPreference = () => typeof window === 'undefined'
   ? undefined
   : window.matchMedia?.('(prefers-reduced-motion: reduce)');
 
-function readMotionLevel(): MotionLevel {
+/** 事件和原生动画在启动当下读取，不给每个画布节点挂订阅。 */
+export function readMotionLevel(): MotionLevel {
   const dataset = typeof document === 'undefined' ? undefined : document.documentElement?.dataset;
   if (dataset?.performanceMode !== undefined) return 'off';
   if (dataset?.appearanceMotion === 'reduced' || (systemMotion ?? systemPreference())?.matches) return 'reduced';
@@ -37,8 +38,8 @@ function notifyMotionChange() {
 function subscribeMotion(listener: () => void) {
   if (!motionListeners.size) {
     systemMotion = systemPreference();
-    systemMotion?.addEventListener('change', notifyMotionChange);
-    if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    systemMotion?.addEventListener?.('change', notifyMotionChange);
+    if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
       motionObserver = new MutationObserver(notifyMotionChange);
       motionObserver.observe(document.documentElement, { attributeFilter: ['data-performance-mode', 'data-appearance-motion'] });
     }
@@ -47,7 +48,7 @@ function subscribeMotion(listener: () => void) {
   return () => {
     motionListeners.delete(listener);
     if (motionListeners.size) return;
-    systemMotion?.removeEventListener('change', notifyMotionChange);
+    systemMotion?.removeEventListener?.('change', notifyMotionChange);
     systemMotion = undefined;
     motionObserver?.disconnect();
     motionObserver = undefined;
@@ -84,6 +85,14 @@ const surfaceEnter: Transition = {
 const surfaceExit: Transition = { duration: 0.13, ease: EASE_OUT_STRONG };
 const reducedFade: Transition = { duration: 0.1, ease: EASE_OUT_STRONG };
 const instant: Transition = { duration: 0 };
+const drawerSlide: Transition = { type: 'spring', visualDuration: 0.35, bounce: 0 };
+const drawerSwitch: Transition = { type: 'spring', visualDuration: 0.24, bounce: 0 };
+const drawerFade: Transition = { duration: 0.12 };
+
+export function drawerTiming(level: MotionLevel, switching = false): Transition {
+  if (level === 'full') return switching ? drawerSwitch : drawerSlide;
+  return level === 'off' ? instant : drawerFade;
+}
 
 export function surfaceTiming(level: MotionLevel, quick = false) {
   if (level === 'full') return { enter: quick ? surfaceFade : surfaceEnter, fade: surfaceFade, exit: surfaceExit };

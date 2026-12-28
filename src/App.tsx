@@ -4,7 +4,8 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
-import { MotionConfig, motion, useReducedMotion } from 'framer-motion';
+import { MotionConfig, motion } from 'framer-motion';
+import { useMotionLevel } from './utils/motion';
 import { Bot, Check, Download, Ellipsis, TriangleAlert } from 'lucide-react';
 import Header from './components/Header';
 import Titlebar from './components/Titlebar';
@@ -158,7 +159,7 @@ function MainWindowResizeHandles() {
 
 export default function App() {
   useT();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMotionLevel() !== 'full';
   useKeyboardShortcuts();
   useAutoSave();
   useReferencedImageWatcher();
@@ -1123,7 +1124,7 @@ export default function App() {
 
   return (
     <MotionConfig
-      reducedMotion={performanceMode ? 'always' : 'user'}
+      reducedMotion={performanceMode || reduceMotion ? 'always' : 'user'}
       transition={performanceMode ? { duration: 0 } : undefined}
     >
       <>

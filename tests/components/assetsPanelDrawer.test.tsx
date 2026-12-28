@@ -124,7 +124,6 @@ vi.mock('../../src/store/useAppStore', () => ({
 }));
 vi.mock('framer-motion', () => ({
   motion: { div: 'div', button: 'button' }, AnimatePresence: 'presence', MotionConfig: 'motion-config',
-  useReducedMotion: () => driver.reduceMotion,
 }));
 vi.mock('../../src/services/fileService', async () => ({
   listProjectFiles: driver.listProject, listGlobalFiles: driver.listGlobal,
@@ -211,6 +210,7 @@ vi.mock('../../src/components/assets/AssetImagePreview', () => ({ default: 'asse
 
 
 class Target {
+  dataset: Record<string, string> = {};
   tagName = 'DIV'; isContentEditable = false; canvas = true; control = false; drawer = false;
   closest(selector: string) {
     if (selector === '.react-flow') return this.canvas ? this : null;
@@ -329,7 +329,7 @@ beforeEach(() => {
     querySelector: (selector: string) => selector === '.react-flow' || blockingModal ? doc.body : null,
     elementFromPoint: () => driver.hitFolder ? { closest: () => ({ getAttribute: () => driver.hitFolder }) } : null,
   });
-  win = new EventTarget();
+  win = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: driver.reduceMotion }) });
   vi.stubGlobal('document', doc); vi.stubGlobal('window', win);
   setLocale('zh-CN');
   vi.stubGlobal('requestAnimationFrame', () => 1);
@@ -794,9 +794,26 @@ describe('资产库 Tab 抽屉', () => {
     expect(variants.hidden).toEqual({ x: 0, opacity: 0 });
     expect(variants.exit).toEqual({ x: 0, opacity: 0, transition: { duration: 0.12 } });
     expect(find((el) => el.type === 'motion-config').props.transition).toEqual({ duration: 0.12 });
+    expect(find((el) => el.type === 'motion-config').props.reducedMotion).toBe('always');
 
     driver.store!.getState().setAssetsPanelOpen(true); render();
     expect(all(tree, (el) => el.type === 'motion-config')).toHaveLength(0);
+  });
+
+  it('应用偏好可动态关闭位移和回弹，性能模式直接显示', () => {
+    driver.reduceMotion = false;
+    doc.documentElement.dataset.appearanceMotion = 'reduced';
+    key(); render();
+    const panel = () => find((el) => el.props.role === 'region').props;
+    expect(panel().variants).toMatchObject({ hidden: { x: 0 }, visible: { transition: { duration: 0.12 } } });
+    doc.documentElement.dataset.performanceMode = '';
+    render();
+    expect(panel().initial).toBe(false);
+    expect(panel().variants).toMatchObject({ exit: { x: 0, transition: { duration: 0 } } });
+    delete doc.documentElement.dataset.performanceMode;
+    delete doc.documentElement.dataset.appearanceMotion;
+    render();
+    expect(panel().variants).toMatchObject({ hidden: { x: '-100%' } });
   });
 
   it('抽屉固定三列且隐藏列数、批量反推与提示，不改写大弹窗设置', async () => {

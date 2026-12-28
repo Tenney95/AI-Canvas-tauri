@@ -61,8 +61,7 @@
   max-width: none;
   transform: translate(-50%, -50%);
   overflow: visible;
-  animation: aiDialogExpandIn 0.28s var(--ease-spring);
-  transition: width 220ms var(--ease-out-expo);
+  animation: aiDialogExpandIn var(--dur-slow) var(--ease-spring);
 }
 .ai-dialog-float .ai-dialog-expand-btn {
   position: absolute;
@@ -173,12 +172,6 @@
     height: calc(100vh - 24px);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .ai-dialog-expanded-backdrop,
-  .ai-dialog-float.is-expanded {
-    animation: none;
-  }
-}
 @media (prefers-reduced-transparency: reduce) {
   .ai-dialog-expanded-backdrop {
     backdrop-filter: none;
@@ -269,10 +262,19 @@
   }
   .prompt-polish-panel { position: static; width: auto; border-left: 0; border-top: 1px solid var(--theme-border); padding: 14px; }
 }
+/* 在最终宽度排版，润色栏单独入场，避免编辑器逐帧换行。 */
 @media (prefers-reduced-motion: reduce) {
-  .prompt-polish-panel { animation: none; }
-  .prompt-polish-button { transition: none; }
-  .ai-dialog-float.is-expanded { transition: none; }
+  :is(.ai-dialog-float, .ai-dialog-float.is-expanded, .ai-dialog-preview-float,
+      .ai-dialog-expanded-backdrop, .prompt-polish-panel) { animation: none; }
+  .prompt-polish-button,
+  .ai-dialog-float .ai-dialog-expand-btn { transition: none; }
+}
+html:is([data-appearance-motion='reduced'], [data-performance-mode])
+  :is(.ai-dialog-float, .ai-dialog-preview-float, .ai-dialog-expanded-backdrop, .prompt-polish-panel) {
+  animation: none;
+}
+html[data-appearance-motion='reduced'] :is(.prompt-polish-button, .ai-dialog-expand-btn) {
+  transition: none;
 }
 
 /* ============================================

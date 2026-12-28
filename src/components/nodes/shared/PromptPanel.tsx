@@ -8,7 +8,7 @@ import { Sparkles } from 'lucide-react';
 import LazyLoadBoundary from '../../shared/LazyLoadBoundary';
 import SendShortcutMenu from '../../shared/SendShortcutMenu';
 import { lazy, Suspense, useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
-import { useReducedMotion } from 'framer-motion';
+import { useMotionLevel } from '../../../utils/motion';
 const MetalFx = lazy(() => import('./PolishMetalFx'));
 const CinematographyDialog = lazy(() => import('../ShotlistCinematographyDialog'));
 // 生成中的思考球：仅在生成时按需加载
@@ -567,7 +567,7 @@ export default function PromptPanel({
     () => imageSubmissions.has(imageSubmissionKey), () => false);
   const canGenerate = nodeCanGenerate && !imageSubmissionPending;
   const submitBusy = isGenerating || imageSubmissionPending;
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMotionLevel() !== 'full';
   const polishIconPathRef = useRef<Path2D | null>(null);
   const capturePolishIcon = useCallback((icon: SVGSVGElement | null) => {
     if (!icon) { polishIconPathRef.current = null; return; }

@@ -16,6 +16,7 @@ const driver = vi.hoisted(() => ({
 vi.mock('react', async () => ({
   ...await vi.importActual<typeof import('react')>('react'),
   useCallback: <T,>(callback: T) => callback,
+  useSyncExternalStore: <T,>(_subscribe: unknown, getSnapshot: () => T) => getSnapshot(),
   useState: <T,>(initial: T | (() => T)) => [
     typeof initial === 'function' ? (initial as () => T)() : initial,
     vi.fn(),
@@ -31,7 +32,6 @@ vi.mock('../../src/components/shared/AnimatedButton', () => ({ default: 'animate
 vi.mock('framer-motion', () => ({
   AnimatePresence: 'animate-presence',
   motion: { div: 'motion-div' },
-  useReducedMotion: () => false,
 }));
 
 import ConversationList from '../../src/components/chat/ConversationList';
@@ -69,6 +69,23 @@ function conversation(id: string, pinned: boolean): ChatConversation {
 }
 
 describe('ConversationList presence 身份', () => {
+  it.each([
+    [{}, 'position', 0.18],
+    [{ appearanceMotion: 'reduced' }, false, 0.1],
+    [{ performanceMode: '' }, false, 0],
+  ] as const)('列表条目按偏好控制布局动画 %j', (dataset, layout, duration) => {
+    vi.stubGlobal('document', { documentElement: { dataset } });
+    try {
+      const item = elements(renderChildren([conversation('a', false)])).find((child) => child.props.conv);
+      const renderItem = item!.type as (props: unknown) => Element;
+      const row = renderItem(item!.props);
+      expect(row.props.layout).toBe(layout);
+      expect(row.props.transition).toMatchObject({ duration });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     { name: '置顶与普通同时存在', conversations: [conversation('normal', false), conversation('pinned', true)] },
     { name: '仅置顶', conversations: [conversation('pinned', true)] },

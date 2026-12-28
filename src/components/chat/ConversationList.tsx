@@ -3,8 +3,8 @@
  * 展示当前项目的全部会话，支持新建、切换、搜索、置顶、归档、重命名、删除
  */
 import { Fragment, useState, useCallback } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { fadeFast } from '../../utils/motion';
+import { AnimatePresence, motion } from 'framer-motion';
+import { fadeFast, surfaceTiming, useMotionLevel, type MotionLevel } from '../../utils/motion';
 import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
@@ -44,7 +44,7 @@ export default function ConversationList({
 }: ConversationListProps) {
   const t = useT();
   const isExternal = !!extConversations; // 独立窗口模式判断
-  const reduceMotion = useReducedMotion();
+  const motionLevel = useMotionLevel();
 
   const store = useAppStore(
     useShallow((s) => ({
@@ -150,7 +150,7 @@ export default function ConversationList({
       key={conv.id}
       conv={conv}
       agentTaskStatus={latestTaskByConversation.get(conv.id)?.status}
-      reduceMotion={reduceMotion}
+      motionLevel={motionLevel}
       active={conv.id === activeConversationId}
       renaming={renamingId === conv.id}
       renameValue={renameValue}
@@ -218,7 +218,7 @@ export default function ConversationList({
               key="empty"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              transition={{ duration: reduceMotion ? 0.1 : 0.18 }}
+              transition={motionLevel === 'full' ? fadeFast : surfaceTiming(motionLevel).fade}
               className="flex flex-col items-center justify-center py-8 text-xs text-canvas-text-muted"
             >
               <Icon icon="mdi:chat-outline" width="28" height="28" className="mb-2 opacity-40" />
@@ -259,7 +259,7 @@ export default function ConversationList({
 function ConversationItem({
   conv,
   agentTaskStatus,
-  reduceMotion,
+  motionLevel,
   active,
   renaming,
   renameValue,
@@ -273,7 +273,7 @@ function ConversationItem({
 }: {
   conv: ChatConversation;
   agentTaskStatus?: AgentTaskStatus;
-  reduceMotion: boolean | null;
+  motionLevel: MotionLevel;
   active: boolean;
   renaming: boolean;
   renameValue: string;
@@ -287,16 +287,15 @@ function ConversationItem({
 }) {
   const t = useT();
   const [menuOpen, setMenuOpen] = useState(false);
+  const reduceMotion = motionLevel !== 'full';
 
   return (
     <motion.div
-      layout="position"
+      layout={reduceMotion ? false : 'position'}
       initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-      transition={reduceMotion
-        ? { duration: 0.1 }
-        : fadeFast}
+      transition={reduceMotion ? surfaceTiming(motionLevel).fade : fadeFast}
       className={`group relative flex items-center gap-2 px-2.5 py-2 rounded-lg
                   transition-colors text-[13px]
                   ${active
@@ -382,7 +381,7 @@ function ConversationItem({
               initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.95 }}
-              transition={{ duration: reduceMotion ? 0.1 : 0.12 }}
+              transition={reduceMotion ? surfaceTiming(motionLevel).fade : { duration: 0.12 }}
               className="absolute right-0 top-full mt-1 w-36 bg-canvas-card border border-canvas-border
                          rounded-lg shadow-xl z-50 overflow-hidden"
               role="menu"

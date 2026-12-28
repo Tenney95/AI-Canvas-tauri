@@ -1,6 +1,6 @@
 /** Exit cleanup belongs to captured DOM elements, including cancelled canvas deletions. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { playNodeExit, waitForPendingNodeExits } from '../../src/utils/nodeAnimations';
+import { playNodeExit, playNodeFocusPulse, waitForPendingNodeExits } from '../../src/utils/nodeAnimations';
 
 function inner() {
   const classes = new Set<string>();
@@ -77,6 +77,15 @@ describe('node exit element lifecycle', () => {
     expect(oldElement.classes.has('node-exiting')).toBe(false);
     expect(replacement.classes.has('node-exiting')).toBe(false);
     expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([{ appearanceMotion: 'reduced' }, { performanceMode: '' }])('skips focus and exit work for %j', async (dataset) => {
+    const querySelector = vi.fn();
+    vi.stubGlobal('document', { documentElement: { dataset }, querySelector });
+    playNodeFocusPulse('a');
+    await playNodeExit(['a']);
+    expect(querySelector).not.toHaveBeenCalled();
+    expect(timers).toEqual([]);
   });
 
   it.each(['no-document', 'missing-element', 'reduced-motion', 'empty-ids'])('resolves immediately without exit work for %s', async (mode) => {
