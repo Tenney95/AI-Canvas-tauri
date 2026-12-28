@@ -6,6 +6,7 @@ import { createPresetNode, executeToolbarPreset, resolveEffectiveModel, resolveP
 import type { BaseNodeData, UserPreset } from '../../src/types';
 import { useAppStore } from '../../src/store/useAppStore';
 import * as generationService from '../../src/services/generationService';
+import { saveModelPreference } from '../../src/services/modelPreferenceService';
 import { createAutodlH3WorkflowManifest } from '../../src/services/workflowApi/autodlWorkflowManifest';
 
 const source = (data: Partial<BaseNodeData>) => ({
@@ -60,6 +61,47 @@ it('双面部特写预设沿用原快捷指令 ID，并将横版源图切换为 
   });
   expect(edge.source).toBe('node-src');
   expect(edge.target).toBe(node.id);
+});
+
+describe('基本指令读取通用模型偏好', () => {
+  const original = useAppStore.getState();
+  afterEach(() => {
+    localStorage.removeItem('canvas-model-prefs');
+    useAppStore.setState(original, true);
+  });
+
+  it.each([
+    ['source-text', 'ai-text', 'text'],
+    ['source-image', 'ai-image', 'image'],
+    ['source-video', 'ai-video', 'video'],
+    ['source-audio', 'ai-audio', 'audio'],
+  ] as const)('%s 以完整引用区分同名型号和不同连接', (type, generationType, category) => {
+    const providers = { a: { name: '甲', apiKey: 'a', baseUrl: 'https://a.test' },
+      b: { name: '乙', apiKey: 'b', baseUrl: 'https://b.test' } };
+    const generalModels = ['a', 'b'].map((id) => ({ id, providerConfigId: id, category, name: '同名', modelId: 'vendor/model' }));
+    useAppStore.setState({ config: { ...original.config, providers, generalModels } });
+    saveModelPreference(generationType, 'general/b');
+    const first = { model: 'general/a', provider: 'general' };
+    const second = { model: 'general/b', provider: 'general' };
+    expect(createPresetNode(source({ type }), resolved).node.data).toMatchObject(second);
+    expect(createPresetNode(source({ type, ...first }), resolved).node.data).toMatchObject(first);
+    expect(createPresetNode(source({ type }), { ...resolved, override: first }).node.data).toMatchObject(first);
+    expect(JSON.parse(localStorage.getItem('canvas-model-prefs')!)[generationType]).toBe(second.model);
+  });
+
+  it.each(['missing', 'wrong-kind', 'hidden', 'removed'] as const)('%s 偏好不可用时保留原有回退', (reason) => {
+    const provider = { name: '连接', apiKey: 'test', baseUrl: 'https://provider.test' };
+    const first = { id: 'a', providerConfigId: 'a', name: '默认', modelId: 'first', category: 'text' as const };
+    useAppStore.setState({ config: {
+      ...original.config,
+      providers: { a: provider, ...(reason !== 'removed' && { b: {
+        ...provider, visibleModelCategories: reason === 'hidden' ? [] : undefined,
+      } }) },
+      generalModels: [first, { ...first, id: 'b', providerConfigId: 'b', category: reason === 'wrong-kind' ? 'image' : 'text' }],
+    } });
+    saveModelPreference('ai-text', reason === 'missing' ? 'general/missing' : 'general/b');
+    expect(resolveEffectiveModel('ai-text')).toEqual({ model: 'general/a', provider: 'general' });
+  });
 });
 
 describe('基本指令沿用已选择的云工作流', () => {

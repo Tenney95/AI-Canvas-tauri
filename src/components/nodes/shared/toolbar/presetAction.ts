@@ -8,22 +8,14 @@ import type { Node, Edge } from '@xyflow/react';
 import { getSlashCommands, fillTemplate } from '../slashCommands';
 import { generateId, useAppStore } from '../../../../store/useAppStore';
 import { derivedNodePlacement } from '../../../../store/store.utils';
-import { defaultModelGroups } from '../../../../services/ai/modelCatalog';
+import { defaultModelGroups, isProviderCategoryVisible } from '../../../../services/ai/modelCatalog';
+import { getModelPreferenceType, readNodeModelPreference } from '../../../../services/modelPreferenceService';
 import { isCodexTextRef } from '../../../../services/ai/codexTextModel';
 import { CODEX_EXTERNAL_PROVIDER_ID } from '../../../../types/externalAgent';
 import { getGenerationNodeType } from '../../../../utils/nodeGeneration';
 import { executeGenerationWithImagePromptChoice as executeGeneration } from '../../../../services/imagePromptOverflowService';
 import { requestPresetSequence } from '../../../../services/presetSequenceService';
 import { presetCloudWorkflowId } from '../../../../services/workflowExecutionService';
-
-/** 从 localStorage 读取模型偏好（与 ModelSelector 逻辑一致） */
-const MODEL_PREF_KEY = 'canvas-model-prefs';
-function loadModelPrefs(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(MODEL_PREF_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch { return {}; }
-}
 
 /** 已绑定节点优先。项目指定的 Codex 不写入本机普通模型偏好。 */
 export function resolveEffectiveModel(nodeType: string, nodeData?: BaseNodeData): { model: string; provider: string } | null {
@@ -37,17 +29,22 @@ export function resolveEffectiveModel(nodeType: string, nodeData?: BaseNodeData)
     const model = nodeData?.model || store.projects?.find((item) => item.id === store.currentProjectId)?.settings?.defaultModels?.text;
     if (model && isCodexTextRef(model)) return { model, provider: CODEX_EXTERNAL_PROVIDER_ID };
   }
-  // 2) localStorage 偏好
-  const prefs = loadModelPrefs();
-  if (prefs[nodeType]) {
-    // 从 defaultModelGroups 查找 provider
+  // 2) 只按完整引用恢复通用模型，同名型号可能来自不同连接。
+  const generalModels = store.config?.generalModels || [];
+  const preferred = readNodeModelPreference(nodeType as NodeType);
+  if (preferred?.provider === 'general') {
+    const choice = generalModels.find((gm) => `general/${gm.id}` === preferred.model);
+    if (choice && CATEGORY_TO_NODE_TYPES[choice.category]?.includes(getModelPreferenceType(nodeType as NodeType))
+      && isProviderCategoryVisible(store.config, choice.providerConfigId, choice.category)) {
+      return preferred;
+    }
+  } else if (preferred) {
     for (const group of defaultModelGroups) {
-      const m = group.models.find((m) => m.value === prefs[nodeType] && m.nodeTypes.includes(nodeType as NodeType));
+      const m = group.models.find((m) => m.value === preferred.model && m.nodeTypes.includes(nodeType as NodeType));
       if (m) return { model: m.value, provider: m.provider };
     }
   }
   // 3) config generalModels
-  const generalModels = store.config?.generalModels || [];
   const matched = generalModels.find((gm) =>
     CATEGORY_TO_NODE_TYPES[gm.category as GeneralModelCategory]?.includes(nodeType as NodeType),
   );

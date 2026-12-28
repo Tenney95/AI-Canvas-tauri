@@ -232,6 +232,30 @@ describe('reversePromptDraft', () => {
 });
 
 describe('resolveVisionTextModel', () => {
+  it('两个通用模型都能看图时，按已保存的选择反推', async () => {
+    setupTextModelAndNode('ai-image');
+    useAppStore.setState(({ config }) => ({
+      config: {
+        ...config,
+        providers: {
+          ...config.providers,
+          second: { name: '第二个连接', apiKey: 'second', baseUrl: 'https://second.test/v1', catalogId: 'custom-openai' },
+        },
+        generalModels: ['vision-provider', 'second'].map((id) => ({
+          id, name: '同名', category: 'text', modelId: 'vendor/vision', providerConfigId: id, inputModalities: ['text', 'image'],
+        })),
+      },
+    }));
+    saveModelPreference('ai-text', 'general/second');
+    const model = resolveVisionTextModel();
+    expect(model).toEqual({ model: 'general/second', provider: 'general' });
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ choices: [{ message: { content: '画面' } }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await reversePrompt({ ...model!, kind: 'image', imageUrls: ['data:image/png;base64,Y2F0'] });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://second.test/v1/chat/completions');
+  });
+
   it('Muse 显式声明看图时保留用户偏好，不按名称误切到其它厂商', () => {
     setupTextModelAndNode('ai-image');
     useAppStore.setState((state) => ({ config: { ...state.config,
