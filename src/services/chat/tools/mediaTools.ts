@@ -177,7 +177,7 @@ function resolveMediaToolDimensions(input: GenerateMediaInput, projectId: string
 
 function resolveMediaToolInput(
   input: GenerateMediaInput,
-  context: { projectId: string; mode: string; conversationId: string },
+  context: Pick<AgentToolContext, 'projectId' | 'conversationId' | 'taskId' | 'mode'>,
 ): GenerateMediaInput {
   assertSafeMediaParameterStrings(input);
   let characterPreset: Pick<GenerateMediaInput, 'prompt' | 'aspectRatio'> | undefined;
@@ -197,8 +197,13 @@ function resolveMediaToolInput(
     (project) => project.id === context.projectId,
   )?.settings;
   const defaultModel = projectSettings?.defaultModels?.[input.kind];
-  let modelRef = input.modelRef ?? defaultModel;
-  if (!input.modelRef && context.mode === 'autonomous' && projectSettings?.modelAutoRouting) {
+  // 工具省略 modelRef 时先绑定本轮用户选择。显式冲突留给 authorize 拒绝。
+  const task = input.modelRef === undefined ? store.agentTasks.find((item) =>
+    item.id === context.taskId && item.projectId === context.projectId && item.conversationId === context.conversationId,
+  ) : undefined;
+  const requestedModel = input.modelRef ?? (task && extractModelMention(task.goal));
+  let modelRef = requestedModel ?? defaultModel;
+  if (!requestedModel && context.mode === 'autonomous' && projectSettings?.modelAutoRouting) {
     const terms = input.prompt.toLowerCase().split(/[\s,，。;；、/]+/).filter((term) => term.length >= 2);
     const options = getMediaModelOptions(
       store.config.generalModels ?? [],

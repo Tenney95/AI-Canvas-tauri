@@ -1219,6 +1219,69 @@ describe('agent round executor', () => {
     expect(onToolResult).toHaveBeenCalledWith(expect.objectContaining({ status: 'denied' }));
   });
 
+  it.each(['image', 'video', 'audio'] as const)('uses the user mention before the project %s default when the tool omits modelRef', async (kind) => {
+    const execute = arrangeMedia(kind);
+    useAppStore.getState().updateAgentTask('task-round', { goal: 'Generate @model{general/audit-style|Style}' });
+    arrangeCalls([{
+      callId: 'media-mentioned', toolId: 'media_generate',
+      input: { kind, prompt: 'a cat', deliveryMode: 'chat', ...(kind === 'audio' ? { audioPurpose: 'speech' } : {}) },
+    }]);
+    await runRound();
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'autonomous' }),
+      expect.objectContaining({ modelRef: 'general/audit-style', kind }));
+  });
+
+  it('does not auto-route an omitted modelRef away from the explicit model mention', async () => {
+    const execute = arrangeMedia();
+    useAppStore.getState().updateAgentTask('task-round', { goal: '@model{general/audit-image|Default} cinematic' });
+    useAppStore.setState((state) => ({
+      projects: state.projects.map((project) => ({ ...project, settings: { modelAutoRouting: true } })),
+    }));
+    arrangeCalls([{ callId: 'media-ranked', toolId: 'media_generate', input: { kind: 'image', prompt: 'cinematic', deliveryMode: 'chat' } }]);
+    await runRound();
+    expect(execute).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ modelRef: 'general/audit-image' }));
+  });
+
+  it('keeps collaborative approval for the mentioned model without asking for a replacement', async () => {
+    const execute = arrangeMedia('video');
+    useAppStore.getState().updateConversation('conversation-1', { agentMode: 'collaborative' });
+    useAppStore.getState().updateAgentTask('task-round', { goal: 'Generate @model{general/audit-style|Style}' });
+    arrangeCalls([{ callId: 'media-approval', toolId: 'media_generate', input: { kind: 'video', prompt: 'a cat', deliveryMode: 'chat' } }]);
+    const waitForApproval = vi.fn(async () => ({ approved: true }));
+    await runRound(undefined, {}, waitForApproval);
+    expect(waitForApproval).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'collaborative' }),
+      expect.objectContaining({ modelRef: 'general/audit-style' }));
+  });
+
+  it('resolves a mentioned custom video model before applying any built-in dimensions', () => {
+    arrangeMedia('video');
+    useAppStore.getState().updateAgentTask('task-round', { goal: 'Generate @model{general/audit-style|Style}' });
+    useAppStore.setState((state) => ({
+      projects: state.projects.map((project) => ({ ...project, settings: {
+        generation: { videoAspectRatio: '16:9', videoResolution: '1080p', videoDuration: 10 },
+      } })),
+    }));
+    const result = prepareAgentToolCall({
+      callId: 'custom-video', toolId: 'media_generate', input: { kind: 'video', prompt: 'a cat', deliveryMode: 'chat' },
+    }, { taskId: 'task-round', projectId: 'project-1', conversationId: 'conversation-1', mode: 'autonomous' });
+    expect(result.ok && result.prepared.input).toEqual({
+      kind: 'video', prompt: 'a cat', deliveryMode: 'chat', modelRef: 'general/audit-style',
+    });
+  });
+
+  it.each(['projectId', 'conversationId', 'taskId'] as const)('does not borrow a mention from another %s', (key) => {
+    arrangeMedia();
+    useAppStore.getState().updateAgentTask('task-round', { goal: 'Generate @model{general/audit-style|Style}' });
+    const context = { taskId: 'task-round', projectId: 'project-1', conversationId: 'conversation-1', mode: 'autonomous' as const };
+    const result = prepareAgentToolCall({
+      callId: 'media-scope', toolId: 'media_generate', input: { kind: 'image', prompt: 'a cat', deliveryMode: 'chat' },
+    }, { ...context, [key]: 'another' });
+    expect(result.ok && result.prepared.input).toEqual({
+      kind: 'image', prompt: 'a cat', deliveryMode: 'chat', ...(key === 'projectId' ? {} : { modelRef: 'general/audit-image' }),
+    });
+  });
+
   it('rejects a model that conflicts with the explicit model mention', async () => {
     const execute = arrangeMedia();
     useAppStore.getState().updateAgentTask('task-round', { goal: 'Generate @model{general/audit-style|Style}' });
