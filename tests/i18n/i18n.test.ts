@@ -72,6 +72,19 @@ describe('i18n runtime', () => {
     expect(t('北京（cn-beijing）')).toContain('cn-beijing');
   });
 
+  it.each(['en-US', 'ja-JP', 'ko-KR'])('存储检查的扫描状态和永久删除提示使用 %s', (locale) => {
+    setLocale(locale);
+    const keys = [
+      '项目回收站', '扫描未完成（{reason}），暂不提供清理操作。请重新扫描。',
+      '符号链接未纳入扫描', '文件在扫描时发生变化', '确认永久删除',
+      '文件将从磁盘永久删除，不进入回收站。执行前会再次核对引用，仍被引用或无法确认的文件会保留。',
+    ];
+    expect(keys.filter((key) => t(key) === key)).toEqual([]);
+    const preview = t('{count} 个文件 · 预计释放 {size}', { count: 3, size: '8 MiB' });
+    expect(preview).toContain('3');
+    expect(preview).toContain('8 MiB');
+  });
+
   it('keeps unknown placeholders literal instead of printing undefined', () => {
     setLocale('en-US');
     expect(t('资产 · 新增短剧资产 ({count})')).toBe('Assets · {count} new drama asset(s)');
