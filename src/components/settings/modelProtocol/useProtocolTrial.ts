@@ -32,7 +32,7 @@ import {
   parseChatApiResponse,
   resolveNativeTextChatProtocol,
 } from '../../../services/ai/chatApiProtocol';
-import { resolveTextModelContextSpec } from '../../../services/ai/textModelCapabilities';
+import { hasVisionInputCapability, resolveTextModelContextSpec } from '../../../services/ai/textModelCapabilities';
 import { resolveMagpieContextWindow } from '../../../services/ai/providerPolicies';
 import { resolveKlingModelContract } from '../../../services/ai/providerCatalogService';
 import { resolveEffectivePromptLimits } from '../../../services/ai/imagePromptLimits';
@@ -72,6 +72,11 @@ interface ProtocolTestRunState {
 interface ProtocolResponsePreviewState {
   entries?: ModelProtocolResponsePreviewEntry[];
   error?: string;
+}
+
+function trialMessagesIncludeImage(messages: ProtocolJsonValue | undefined): boolean {
+  return Array.isArray(messages) && messages.some((message) => isJsonObject(message)
+    && Array.isArray(message.content) && message.content.some((part) => isJsonObject(part) && part.type === 'image_url'));
 }
 
 export function createPreviewVariables(model: ProviderModelSelection, mode: 'preview' | 'trial' = 'preview'): ModelProtocolVariables {
@@ -314,6 +319,11 @@ export function useProtocolTrial({
       if (!isJsonObject(parsed)) throw new Error('试跑变量必须是 JSON 对象');
       delete parsed[PREPARED_MULTIPART_FILES];
       assertRealProtocolTestVariables(parsed);
+      if (!workflowMode && model.category === 'text' && model.inputModalities !== undefined
+        && !hasVisionInputCapability({ modelId: model.id, inputModalities: model.inputModalities })
+        && trialMessagesIncludeImage(parsed.messages)) {
+        throw new Error(t('当前模型未启用图片输入，请移除图片或选择支持图片输入的文本模型'));
+      }
       variables = workflowMode ? parsed : { ...parsed, model: model.id };
     } catch (parseError) {
       setTestRun({

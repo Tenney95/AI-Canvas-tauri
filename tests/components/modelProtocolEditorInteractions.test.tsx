@@ -374,6 +374,28 @@ describe('model protocol editor interactions', () => {
     expect(JSON.parse(protocolField().props.value as string).submit.path).toBeTruthy();
   });
 
+  it.each([
+    { mode: '仅文本', inputModalities: ['text'] as Array<'text' | 'image'>, allowed: false },
+    { mode: '已启用图片', inputModalities: ['text', 'image'] as Array<'text' | 'image'>, allowed: true },
+    { mode: '旧模型未声明', inputModalities: undefined, allowed: true },
+  ])('按文本模型的图片输入设置试跑多轮消息（$mode）', async ({ inputModalities, allowed }) => {
+    const messages = [
+      { role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } }] },
+      { role: 'assistant', content: '已收到' }, { role: 'user', content: '描述第一轮的图' },
+    ];
+    props.model = { id: 'gpt-4o', name: '图片测试', category: 'text', provider: 'custom', inputModalities,
+      executionProfile: { preset: 'custom', protocol: getDefaultCustomProtocol('text') } };
+    props.initialPreviewVariables = { messages, stream: false };
+    driver.execute.mockResolvedValue({ text: 'ok' });
+    render();
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    if (!allowed) {
+      expect(elements(tree).some((element) => typeof element.props.children === 'string'
+        && element.props.children.includes('当前模型未启用图片输入'))).toBe(true);
+    }
+  });
+
   it('uses the current connection draft for text previews and trials without rewriting the variables', async () => {
     const messages = [
       { role: 'system', content: 'first' }, { role: 'user', content: 'question' }, { role: 'system', content: 'second' },
