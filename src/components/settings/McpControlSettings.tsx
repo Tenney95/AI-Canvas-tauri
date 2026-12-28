@@ -15,6 +15,7 @@ import {
 import type { McpBridgeSessionInfo } from '../../types/mcp';
 import {
   buildMcpClientConfig,
+  getRunningMcpPortMode,
   readRunningMcpToken,
   getMcpTokenPersistence,
   type McpTokenPersistence,
@@ -198,7 +199,11 @@ export default function McpControlSettings() {
 
   const configuredPort = normalizeMcpPort(config.mcpPort);
   const configuredTransport = getConfiguredMcpTransport(config.mcpTransport);
-  const portChanged = session !== null && configuredPort !== undefined && configuredPort !== session.port;
+  const activePortMode = session && getRunningMcpPortMode(session.sessionId);
+  const portModeLabel = activePortMode === 'random' ? t('（随机）') : activePortMode === 'fixed' ? t('（固定）') : '';
+  const portChanged = session !== null && (configuredPort === undefined
+    ? activePortMode === 'fixed'
+    : activePortMode === 'random' || configuredPort !== session.port);
   const transportChanged = session !== null && configuredTransport !== session.transport;
   const connectionRequirements = getMcpConnectionRequirements(configuredTransport);
 
@@ -224,8 +229,8 @@ export default function McpControlSettings() {
           <p className="mt-1 text-xs text-canvas-text-muted">
             {session
               ? session.transport === 'streamable-http'
-                ? t('远程 HTTP 端口 {port}{mode}', { port: session.port, mode: configuredPort === undefined ? t('（随机）') : t('（固定）') })
-                : t('回环端口 {port}{mode}', { port: session.port, mode: configuredPort === undefined ? t('（随机）') : t('（固定）') })
+                ? t('远程 HTTP 端口 {port}{mode}', { port: session.port, mode: portModeLabel })
+                : t('回环端口 {port}{mode}', { port: session.port, mode: portModeLabel })
               : config.mcpAutoStart ? t('启动软件时自动开启') : t('默认关闭')}
           </p>
         </div>

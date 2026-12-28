@@ -20,7 +20,7 @@ interface SessionToken {
 // 降级令牌仅保留在当前主窗口内存；探测或重新打开设置页不能改变它。
 let sessionOnlyToken: SessionToken | null = null;
 let tokenInitialization: Promise<string> | null = null;
-let activeToken: (SessionToken & { sessionId: string }) | null = null;
+let activeToken: (SessionToken & { sessionId: string; portMode: 'fixed' | 'random' }) | null = null;
 let tokenPersistence: McpTokenPersistence | null = null;
 const startListeners = new Set<(session: McpBridgeSessionInfo) => void>();
 
@@ -32,6 +32,11 @@ export function subscribeMcpBridgeStarted(listener: (session: McpBridgeSessionIn
 
 export function getMcpTokenPersistence(): McpTokenPersistence | null {
   return tokenPersistence;
+}
+
+/** 系统分配的端口也可能恰好等于下次要用的固定值，只能依据本次启动参数判断。 */
+export function getRunningMcpPortMode(sessionId: string): 'fixed' | 'random' | undefined {
+  return activeToken?.sessionId === sessionId ? activeToken.portMode : undefined;
 }
 
 function validateStoredToken(stored: string | null): string | null {
@@ -142,7 +147,7 @@ export async function startConfiguredMcpBridge(): Promise<{
   const port = normalizeMcpPort(config.mcpPort);
   const transport = getConfiguredMcpTransport(config.mcpTransport);
   const session = await startMcpBridge(token, port, transport);
-  activeToken = { token, persistence, sessionId: session.sessionId };
+  activeToken = { token, persistence, sessionId: session.sessionId, portMode: port === undefined ? 'random' : 'fixed' };
   startListeners.forEach((listener) => {
     try {
       listener(session);

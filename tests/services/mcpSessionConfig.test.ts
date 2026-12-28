@@ -4,21 +4,41 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  config: {} as { mcpPort?: number },
   read: vi.fn(), write: vi.fn(), start: vi.fn(),
 }));
 vi.mock('../../src/services/providerSecretService', () => ({ readAppSecret: mocks.read, writeAppSecret: mocks.write }));
-vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => ({ config: {} }) } }));
+vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => ({ config: mocks.config }) } }));
 vi.mock('../../src/services/mcp/mcpBridgeService', () => ({ startMcpBridge: mocks.start }));
 
 const savedToken = 'ab'.repeat(32);
 beforeEach(() => {
   vi.resetModules();
+  mocks.config = {};
   mocks.read.mockReset().mockResolvedValue(null);
   mocks.write.mockReset().mockResolvedValue(true);
   mocks.start.mockReset().mockResolvedValue({ sessionId: 'running', port: 43123, transport: 'stdio' });
 });
 
 describe('MCP token persistence', () => {
+  it('remembers the port mode used for the active session across changes and failed restarts', async () => {
+    const service = await import('../../src/services/mcp/mcpSessionConfig');
+    mocks.read.mockResolvedValue(savedToken);
+    mocks.config.mcpPort = 43123;
+    await service.startConfiguredMcpBridge();
+    mocks.config.mcpPort = 0;
+    expect(service.getRunningMcpPortMode('running')).toBe('fixed');
+    expect(service.getRunningMcpPortMode('different')).toBeUndefined();
+    mocks.start.mockRejectedValueOnce(new Error('busy'));
+    await expect(service.startConfiguredMcpBridge()).rejects.toThrow('busy');
+    expect(service.getRunningMcpPortMode('running')).toBe('fixed');
+    mocks.start.mockResolvedValueOnce({ sessionId: 'next', port: 43123, transport: 'stdio' });
+    await service.startConfiguredMcpBridge();
+    mocks.config.mcpPort = 43123;
+    expect(service.getRunningMcpPortMode('next')).toBe('random');
+    expect(service.getRunningMcpPortMode('running')).toBeUndefined();
+  });
+
   it('notifies open panels only after a successful start and keeps the token out of the notification', async () => {
     const service = await import('../../src/services/mcp/mcpSessionConfig');
     mocks.read.mockResolvedValue(savedToken);
