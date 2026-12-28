@@ -355,9 +355,17 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
                 if let Ok((mut stream, _)) = listener.accept() {
+                    // macOS 上连接可能继承监听器的非阻塞模式，accept 时请求头也可能还没到齐。
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                     let mut request = [0_u8; 4096];
-                    let read = stream.read(&mut request).unwrap();
+                    let mut read = 0;
+                    while !request[..read].ends_with(b"\r\n\r\n") {
+                        assert!(read < request.len(), "local probe headers too large");
+                        let count = stream.read(&mut request[read..]).unwrap();
+                        assert_ne!(count, 0, "local probe closed before sending headers");
+                        read += count;
+                    }
                     assert!(String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
                         .contains(&format!("range: bytes=0-{}", PROBE_BYTES - 1)));
                     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n").unwrap();
