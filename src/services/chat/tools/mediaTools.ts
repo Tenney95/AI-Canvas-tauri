@@ -649,7 +649,10 @@ export function registerMediaAgentTools(): Array<() => void> {
       resolveInput: resolveMediaToolInput,
       authorize: (context, input) => {
         const store = useAppStore.getState();
-        if ((context.executionContext ?? context.projectScope)?.modelGeneration === 1) {
+        // 协作审批先让用户选模型，选定后 resolveApprovalSelection 会重新校验授权。
+        const awaitingSelection = context.mode === 'collaborative' && input.modelRef === undefined
+          && !context.mcpSessionId && context.conversationId !== `mcp-control-${context.projectId}`;
+        if (!awaitingSelection && (context.executionContext ?? context.projectScope)?.modelGeneration === 1) {
           const option = input.modelRef ? findMediaModelOption(input.modelRef, store.config.generalModels ?? [], store.config, store.workflows) : undefined;
           const generalModel = store.config.generalModels?.find((model) => model.id === input.modelRef?.replace(/^general\//, ''));
           const supported = !!option && supportsNativeMediaProtocol(input.kind, option.provider, option.workflowId, store.workflows);

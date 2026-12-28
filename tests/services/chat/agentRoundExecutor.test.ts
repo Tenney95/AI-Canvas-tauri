@@ -1207,6 +1207,34 @@ describe('agent round executor', () => {
     expect(execute).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ modelRef: 'general/audit-style' }));
   });
 
+  it.each(['selected', 'rejected', 'empty', 'unavailable'] as const)('rechecks the native model after approval: %s', async (choice) => {
+    const execute = arrangeMedia();
+    const state = useAppStore.getState();
+    state.updateConversation('conversation-1', { agentMode: 'collaborative' });
+    const projectScope = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'active-canvas',
+      projectId: 'owner', projectEpoch: 1, canvasId: 'project-1', episodeId: null, canvasEpoch: 1,
+      canvasRevision: state.getCurrentRevision() } as const;
+    useAppStore.setState({ projectExecutionContext: projectScope });
+    state.updateAgentTask('task-round', { projectScope });
+    arrangeCalls([{ callId: 'choose-native', toolId: 'media_generate',
+      input: { kind: 'image', prompt: 'a cat', deliveryMode: 'chat' } }]);
+    const waitForApproval = vi.fn(async () => {
+      expect(execute).not.toHaveBeenCalled();
+      return { approved: choice !== 'rejected',
+        inputValues: { modelRef: choice === 'empty' ? '' : choice === 'unavailable' ? 'general/missing' : 'general/audit-style' } };
+    });
+    const onApprovalRequired = vi.fn();
+    await runRound(undefined, { onApprovalRequired }, waitForApproval);
+    expect(onApprovalRequired).toHaveBeenCalledWith(expect.objectContaining({
+      approval: expect.objectContaining({ inputRequest: { kind: 'media_model', mediaKind: 'image' } }),
+    }));
+    expect(waitForApproval).toHaveBeenCalledTimes(1);
+    if (choice === 'selected') {
+      expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'collaborative' }),
+        expect.objectContaining({ modelRef: 'general/audit-style' }));
+    } else expect(execute).not.toHaveBeenCalled();
+  });
+
   it('still requires the user to choose a media model in collaborative mode', async () => {
     const execute = arrangeMedia();
     useAppStore.getState().updateConversation('conversation-1', { agentMode: 'collaborative' });

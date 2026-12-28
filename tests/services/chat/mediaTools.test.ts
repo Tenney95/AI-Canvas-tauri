@@ -64,6 +64,36 @@ beforeEach(() => {
   registerMediaAgentTools();
 });
 
+describe('native media model approval', () => {
+  const scope: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1,
+    projectId: 'owner', canvasId: context.projectId, episodeId: null, projectEpoch: 1, canvasEpoch: 1,
+    canvasRevision: 0, runtimeEpoch: 'qa-native' };
+
+  it.each(['image', 'video', 'audio'] as const)('waits for an explicit %s choice only in collaborative mode', (kind) => {
+    const definition = getAgentTool('media_generate')!;
+    const input = { kind, prompt: 'test', deliveryMode: 'chat', ...(kind === 'audio' ? { audioPurpose: 'speech' } : {}) };
+    for (const binding of [{ executionContext: scope }, { projectScope: scope }]) {
+      const native = { ...context, ...binding };
+      expect(evaluateAgentToolPolicy(definition, input, native)).toMatchObject({
+        outcome: 'require_approval', approvalKind: 'media_generation',
+      });
+      for (const mode of ['autonomous', 'plan'] as const) {
+        expect(evaluateAgentToolPolicy(definition, input, { ...native, mode }).outcome).toBe('deny');
+      }
+      const mcp = { ...native, conversationId: `mcp-control-${native.projectId}`, mcpSessionId: 'test' };
+      expect(evaluateAgentToolPolicy(definition, input, mcp).outcome).toBe('deny');
+      expect(evaluateAgentToolPolicy(definition, { ...input, modelRef: 'general/missing' }, native).outcome).toBe('deny');
+    }
+  });
+
+  it('still rejects incomplete audio inputs before asking for a model', () => {
+    const native = { ...context, projectScope: scope };
+    expect(evaluateAgentToolPolicy(getAgentTool('media_generate')!,
+      { kind: 'audio', prompt: 'test', deliveryMode: 'chat' }, native))
+      .toMatchObject({ outcome: 'deny', reason: expect.stringContaining('用途') });
+  });
+});
+
 describe('read-only pending task source', () => {
   it('does not migrate legacy storage during a query and refuses corrupted source without claiming no paid tasks', async () => {
     const query = getAgentTool('media_pending_tasks')!;
