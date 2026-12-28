@@ -43,6 +43,7 @@ export const PROJECT_VIDEO_ASPECT_RATIOS = [
   '16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive',
 ] as const;
 export const PROJECT_VIDEO_RESOLUTIONS = ['480p', '720p', '1080p', '4k'] as const;
+export const PROJECT_VIDEO_DURATION_RANGE = { minimum: 2, maximum: 15 } as const;
 
 const NODE_MODEL_KIND: Partial<Record<NodeType, ProjectModelKind>> = {
   'ai-text': 'text',
@@ -155,8 +156,8 @@ export function normalizeProjectSettings(settings: ProjectSettings): ProjectSett
     generation?.videoResolution as (typeof PROJECT_VIDEO_RESOLUTIONS)[number],
   ) ? generation?.videoResolution : undefined;
   const videoDuration = Number.isInteger(generation?.videoDuration)
-    && (generation?.videoDuration ?? 0) >= 2
-    && (generation?.videoDuration ?? 0) <= 15
+    && (generation?.videoDuration ?? 0) >= PROJECT_VIDEO_DURATION_RANGE.minimum
+    && (generation?.videoDuration ?? 0) <= PROJECT_VIDEO_DURATION_RANGE.maximum
     ? generation?.videoDuration
     : undefined;
 

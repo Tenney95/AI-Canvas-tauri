@@ -6,6 +6,10 @@ import { resolveOpenTargetId, seriesOwnerId } from '../../../store/store.utils';
 import { needsNativeEpisodeContent } from '../../../store/nativeProjectView';
 import type { CanvasProject, ProjectSettings } from '../../../types';
 import { isMcpGlobalToolContext } from '../../mcp/mcpSettingsScope';
+import {
+  PROJECT_IMAGE_ASPECT_RATIOS, PROJECT_IMAGE_SIZES, PROJECT_VIDEO_ASPECT_RATIOS,
+  PROJECT_VIDEO_DURATION_RANGE, PROJECT_VIDEO_RESOLUTIONS,
+} from '../../projectSettingsService';
 import type { AgentToolSchema } from '../agentToolSchemas';
 import {
   registerAgentTool,
@@ -115,11 +119,11 @@ const projectSettingsSchema: AgentToolSchema = {
       type: 'object',
       additionalProperties: false,
       properties: {
-        imageAspectRatio: { type: 'string', maxLength: 32 },
-        imageSize: { type: 'string', maxLength: 32 },
-        videoAspectRatio: { type: 'string', maxLength: 32 },
-        videoResolution: { type: 'string', enum: ['480p', '720p', '1080p', '4k'] },
-        videoDuration: { type: 'integer', minimum: 1, maximum: 600 },
+        imageAspectRatio: { type: 'string', enum: [...PROJECT_IMAGE_ASPECT_RATIOS, ''] },
+        imageSize: { type: 'string', enum: [...PROJECT_IMAGE_SIZES, ''] },
+        videoAspectRatio: { type: 'string', enum: [...PROJECT_VIDEO_ASPECT_RATIOS, ''] },
+        videoResolution: { type: 'string', enum: [...PROJECT_VIDEO_RESOLUTIONS] },
+        videoDuration: { type: 'integer', ...PROJECT_VIDEO_DURATION_RANGE },
       },
     },
   },

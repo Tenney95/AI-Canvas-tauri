@@ -12,6 +12,9 @@ import {
 import { useAppStore } from '../../../src/store/useAppStore';
 import { validateAgentToolInput } from '../../../src/services/chat/agentToolSchemas';
 import {
+  PROJECT_IMAGE_ASPECT_RATIOS, PROJECT_IMAGE_SIZES, PROJECT_VIDEO_ASPECT_RATIOS, PROJECT_VIDEO_RESOLUTIONS,
+} from '../../../src/services/projectSettingsService';
+import {
   MCP_GLOBAL_TOOL_NAMES,
   MCP_SETTINGS_CONVERSATION_ID,
   MCP_SETTINGS_SCOPE_ID,
@@ -110,6 +113,31 @@ describe('project tools registration', () => {
     expect(internalTools.some((tool) => tool.id === 'project_delete')).toBe(false);
     expect(mcpTools.some((tool) => tool.id === 'project_switch')).toBe(true);
     expect(mcpTools.some((tool) => tool.id === 'project_delete')).toBe(true);
+  });
+
+  it.each([
+    ['imageSize', '8K'], ['imageSize', '4k'], ['imageAspectRatio', '47:19'],
+    ['videoAspectRatio', '自适应'], ['videoResolution', '4K'],
+    ['videoDuration', 1], ['videoDuration', 16], ['videoDuration', 600], ['videoDuration', 2.5],
+  ] as const)('rejects invalid generation.%s = %s before applying any project settings', (key, value) => {
+    const schema = getAgentTool('project_update_settings')!.inputSchema;
+    expect(validateAgentToolInput(schema, {
+      settings: { defaultModels: { audio: 'general/other' }, generation: { [key]: value } },
+    }).valid).toBe(false);
+  });
+
+  it('accepts project generation choices and retains explicit clears for optional strings', () => {
+    const schema = getAgentTool('project_update_settings')!.inputSchema;
+    const choices = {
+      imageSize: [...PROJECT_IMAGE_SIZES, ''], imageAspectRatio: [...PROJECT_IMAGE_ASPECT_RATIOS, ''],
+      videoAspectRatio: [...PROJECT_VIDEO_ASPECT_RATIOS, ''], videoResolution: PROJECT_VIDEO_RESOLUTIONS,
+      videoDuration: [2, 15],
+    };
+    for (const [key, options] of Object.entries(choices)) {
+      for (const value of options) {
+        expect(validateAgentToolInput(schema, { settings: { generation: { [key]: value } } }).valid).toBe(true);
+      }
+    }
   });
 
   it('rejects local style-reference paths and arbitrary project setting fields', () => {
