@@ -39,4 +39,56 @@ describe('新项目单画布视图', () => {
     mocks.episode.mockResolvedValueOnce({ project, episode: { ...selectedEpisode, revision: 3 }, content: {}, changeRevision: 7 });
     await expect(readNativeProjectView('project')).rejects.toThrow('打开期间发生变化');
   });
+
+  it('目录分集打开期间输出历史推进版本时，重新读取完整视图且只返回同一个新版本', async () => {
+    const beforeRevisionRetry = vi.fn();
+    mocks.selection.mockResolvedValueOnce({ project, episode: selectedEpisode, canvas: { id: 'canvas' }, changeRevision: 6 });
+    mocks.shared.mockResolvedValueOnce({ project, content: { script: '首次读取' }, changeRevision: 7 });
+    mocks.episode.mockResolvedValueOnce({ project, episode: selectedEpisode, content: { script: '旧稿' }, changeRevision: 6 });
+    const view = await readNativeProjectView('project', 'canvas', { beforeRevisionRetry });
+    expect(view).toMatchObject({ selection: { changeRevision: 7 }, content: { script: '共享稿' }, episodeContent: { script: '本集稿' } });
+    expect(beforeRevisionRetry).toHaveBeenCalledOnce();
+    for (const reader of Object.values(mocks)) expect(reader).toHaveBeenCalledTimes(2);
+  });
+
+  it('目录分集持续有新写入时只重读一次，不返回跨版本内容', async () => {
+    mocks.selection.mockResolvedValue({ project, episode: selectedEpisode, canvas: { id: 'canvas' }, changeRevision: 6 });
+    await expect(readNativeProjectView('project', 'canvas', { beforeRevisionRetry: vi.fn() })).rejects.toThrow('打开期间发生变化');
+    expect(mocks.selection).toHaveBeenCalledTimes(2);
+  });
+
+  it('重读前已切走时不再访问原项目', async () => {
+    mocks.shared.mockResolvedValueOnce({ project, content: {}, changeRevision: 8 });
+    const beforeRevisionRetry = () => { throw new Error('项目切换已取消'); };
+    await expect(readNativeProjectView('project', 'canvas', { beforeRevisionRetry })).rejects.toThrow('项目切换已取消');
+    expect(mocks.selection).toHaveBeenCalledOnce();
+  });
+
+  it('即使新版本读取一致也不能换成另一个画布或接受版本倒退', async () => {
+    const options = { beforeRevisionRetry: vi.fn() };
+    mocks.selection.mockResolvedValueOnce({ project, episode: selectedEpisode, canvas: { id: 'old' }, changeRevision: 6 });
+    await expect(readNativeProjectView('project', 'old', options)).rejects.toThrow('打开期间发生变化');
+    mocks.shared.mockResolvedValueOnce({ project, content: {}, changeRevision: 8 });
+    await expect(readNativeProjectView('project', 'canvas', options)).rejects.toThrow('打开期间发生变化');
+  });
+
+  it('身份异常或非导航读取遇到冲突时仍立即拒绝', async () => {
+    const beforeRevisionRetry = vi.fn();
+    mocks.episode.mockResolvedValueOnce({ project, episode: { ...selectedEpisode, revision: 3 }, content: {}, changeRevision: 8 });
+    await expect(readNativeProjectView('project', 'canvas', { beforeRevisionRetry })).rejects.toThrow('打开期间发生变化');
+    mocks.shared.mockResolvedValueOnce({ project, content: {}, changeRevision: 8 });
+    await expect(readNativeProjectView('project', 'canvas')).rejects.toThrow('打开期间发生变化');
+    expect(beforeRevisionRetry).not.toHaveBeenCalled();
+    expect(mocks.selection).toHaveBeenCalledTimes(2);
+  });
+
+  it('重读时即使画布编号相同也不能接受已更新的画布版本', async () => {
+    const selection = { project, episode: selectedEpisode, canvas: { id: 'canvas' } };
+    mocks.selection
+      .mockResolvedValueOnce({ ...selection, context: { canvasEpoch: 1, canvasRevision: 3 }, changeRevision: 6 })
+      .mockResolvedValueOnce({ ...selection, context: { canvasEpoch: 1, canvasRevision: 4 }, changeRevision: 7 });
+    await expect(readNativeProjectView('project', 'canvas', { beforeRevisionRetry: vi.fn() })).rejects.toThrow('打开期间发生变化');
+    expect(mocks.selection).toHaveBeenCalledTimes(2);
+    expect(mocks.shared).toHaveBeenCalledOnce();
+  });
 });

@@ -189,15 +189,16 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
   if (!binding) throw new Error('新项目导航身份已变化');
   await waitForPendingNodeFileDeletions();
   assertCurrent();
+  const readOptions = isFolderProject ? { beforeRevisionRetry: assertCurrent } : undefined;
   const [initial, nativeProjectWriteBlock] = await Promise.all([
-    readNativeProjectView(entry.project.id, binding.canvasId ?? undefined), readNativeProjectWriteBlock(entry.project.id),
+    readNativeProjectView(entry.project.id, binding.canvasId ?? undefined, readOptions), readNativeProjectWriteBlock(entry.project.id),
   ]);
   assertCurrent();
   let loaded = initial;
   if (isFolderProject && loaded && !nativeProjectWriteBlock) {
     const { projectFolderRelocations } = await import('../services/projectStore/folderMediaRelocations');
     if (await projectFolderRelocations(entry.project.id, loaded.selection.canvas, undefined, assertCurrent)) {
-      loaded = await readNativeProjectView(entry.project.id, binding.canvasId ?? undefined);
+      loaded = await readNativeProjectView(entry.project.id, binding.canvasId ?? undefined, readOptions);
     }
     assertCurrent();
   }
