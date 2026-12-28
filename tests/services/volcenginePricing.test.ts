@@ -22,6 +22,31 @@ describe('Volcengine price catalog', () => {
     expect(quoteVolcengineVideo({ ...base, inputVideoSeconds: 1 }).amountMicros).toBe(420_000);
   });
 
+  it.each([
+    ['2-0-260128', '480p', '16:9', 864, 496, 46],
+    ['2-0-fast-260128', '480p', '9:16', 496, 864, 37],
+    ['2-0-mini-260615', '480p', '1:1', 640, 640, 23],
+    ['2-5-260628', '480p', '9:16', 480, 854, 70],
+    ['2-5-260628', '480p', '16:9', 854, 480, 70],
+    ['2-0-260128', '720p', '9:16', 720, 1280, 46],
+    ['2-0-260128', '720p', '4:3', 1112, 834, 46],
+    ['2-5-260628', '720p', '3:4', 834, 1112, 70],
+    ['2-5-260628', '1080p', '21:9', 2206, 946, 77],
+    ['2-0-260128', '4K', '1:1', 2880, 2880, 26],
+  ] as const)('按 Seedance %s 的 %s、%s 输出像素估价', (version, resolution, ratio, width, height, rate) => {
+    const quote = quoteVolcengineVideo({
+      modelId: `volcengine/doubao-seedance-${version}`, durationSeconds: 5, resolution, ratio, fps: 24,
+    });
+    expect(quote.amountMicros).toBe(Math.ceil(5 * 24 * width * height / 1024) * rate);
+    expect(quote.reason).toContain(`${width}×${height}`);
+  });
+
+  it('未收录的画幅不猜测尺寸，返回的用量仍可核算', () => {
+    const input = { modelId: 'doubao-seedance-2.0', resolution: '720p', ratio: '2:3', durationSeconds: 5 };
+    expect(quoteVolcengineVideo(input).amountMicros).toBeNull();
+    expect(quoteVolcengineVideo({ ...input, completionTokens: 1000 }).amountMicros).toBe(46_000);
+  });
+
   it('quotes the dated model ID shown in the video node', () => {
     const quote = quoteVolcengineVideo({ modelId: 'doubao-seedance-2-5-260628',
       durationSeconds: 5, resolution: '720p', ratio: '16:9', fps: 24 });

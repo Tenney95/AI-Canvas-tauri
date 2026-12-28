@@ -68,6 +68,33 @@ const VIDEO_INPUT_RATES: Record<string, Record<string, number>> = {
   'doubao-seedance-2-0-mini': { '480p': 14, '720p': 14 },
 };
 
+type FrameSizes = Record<string, [number, number]>;
+
+// 方舟按分辨率和画幅规定输出像素，不能从同档位的横屏尺寸等比裁切。
+// https://docs.volcengine.com/docs/ark/video-generation-tutorial?lang=zh
+const VIDEO_SIZES: Record<string, FrameSizes> = {
+  '480p': {
+    '16:9': [864, 496], '9:16': [496, 864], '1:1': [640, 640],
+    '4:3': [752, 560], '3:4': [560, 752], '21:9': [992, 432],
+  },
+  '720p': {
+    '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960],
+    '4:3': [1112, 834], '3:4': [834, 1112], '21:9': [1470, 630],
+  },
+  '1080p': {
+    '16:9': [1920, 1080], '9:16': [1080, 1920], '1:1': [1440, 1440],
+    '4:3': [1664, 1248], '3:4': [1248, 1664], '21:9': [2206, 946],
+  },
+  '4k': {
+    '16:9': [3840, 2160], '9:16': [2160, 3840], '1:1': [2880, 2880],
+    '4:3': [3326, 2494], '3:4': [2494, 3326], '21:9': [4398, 1886],
+  },
+};
+
+const SEEDANCE_25_480P: FrameSizes = {
+  ...VIDEO_SIZES['480p'], '16:9': [854, 480], '9:16': [480, 854],
+};
+
 export function quoteVolcengineVideo(input: {
   modelId: string;
   durationSeconds: number;
@@ -88,16 +115,11 @@ export function quoteVolcengineVideo(input: {
   };
   if (input.durationSeconds < 0) return { ...base, amountMicros: null, reason: '自动时长尚未确定' };
   if (input.inputVideoSeconds) return { ...base, amountMicros: null, reason: '包含视频输入，最低 Token 用量需按官方规则确认' };
-  const dimensions: Record<string, [number, number]> = {
-    '480p': [854, 480], '720p': [1280, 720], '1080p': [1920, 1080], '4k': [3840, 2160],
-  };
-  const size = dimensions[resolution];
-  if (!size || input.ratio === 'adaptive') return { ...base, amountMicros: null, reason: '输出画幅或尺寸尚未确定' };
-  const [ratioWidth, ratioHeight] = input.ratio.split(':').map(Number);
-  if (!ratioWidth || !ratioHeight) return { ...base, amountMicros: null, reason: '画幅比例无法解析' };
-  const [maxWidth, maxHeight] = size;
-  const width = ratioWidth >= ratioHeight ? maxWidth : Math.round(maxHeight * ratioWidth / ratioHeight);
-  const height = ratioWidth >= ratioHeight ? Math.round(maxWidth * ratioHeight / ratioWidth) : maxHeight;
+  const sizes = resolution === '480p' && family === 'doubao-seedance-2-5'
+    ? SEEDANCE_25_480P : VIDEO_SIZES[resolution];
+  if (!sizes || input.ratio === 'adaptive') return { ...base, amountMicros: null, reason: '输出画幅或尺寸尚未确定' };
+  if (!Object.hasOwn(sizes, input.ratio)) return { ...base, amountMicros: null, reason: '画幅比例无法解析' };
+  const [width, height] = sizes[input.ratio];
   const fps = input.fps ?? 24;
   const tokens = Math.ceil(input.durationSeconds * width * height * fps / 1024);
   return { ...base, amountMicros: Number(BigInt(tokens) * BigInt(rate)), reason: `按 ${width}×${height}、约 ${fps}fps 估算；实际以方舟 Usage 为准` };
