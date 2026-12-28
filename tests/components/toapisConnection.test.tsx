@@ -249,6 +249,25 @@ describe('Magpie 目录快照与手动配置', () => {
     }), undefined);
   });
 
+  it.each(['openai-compatible', 'openai-responses', 'anthropic-compatible'] as const)(
+    '保存 Magpie 的连接级协议 %s，重开时继续使用选择的协议', async (protocol) => {
+      setupMagpie();
+      render();
+      form().setChatApiProtocol(protocol);
+      render();
+      await click('保存更改');
+      expect(props.onSave).toHaveBeenCalledWith('magpie-user', expect.objectContaining({
+        chatApiProtocol: protocol,
+        selectedModels: [expect.objectContaining({ id: 'm', contextWindow: 64_000 })],
+      }), undefined);
+      const saved = vi.mocked(props.onSave).mock.calls[0][1];
+      props = { ...props, initialConfig: saved, providerConfigs: { 'magpie-user': saved } };
+      driver.scope = { values: [], index: 0 };
+      render();
+      expect(form().chatApiProtocol).toBe(protocol);
+    },
+  );
+
   it('编辑期间修改协议可取消查询，旧查询迟到时仍保留手动值', async () => {
     setupMagpie();
     let complete!: (value: unknown) => void;
