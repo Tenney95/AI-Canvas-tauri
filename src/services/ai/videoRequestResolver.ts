@@ -976,7 +976,7 @@ export function resolveVideoParameterOptions(
     ratios: ratioFromFirstFrame ? undefined : ratiosFor(input) ?? ratiosFor(action) ?? capability?.ratios,
     defaultRatio: ratioFromFirstFrame ? undefined : input?.defaultRatio ?? action?.defaultRatio ?? capability?.defaultRatio,
     ratioFromFirstFrame,
-    requiresRatio: input?.requiresRatio,
+    requiresRatio: input?.requiresRatio ?? action?.requiresRatio,
     automaticDurationOnly: input?.automaticDurationOnly === true || action?.automaticDurationOnly === true,
   };
 }

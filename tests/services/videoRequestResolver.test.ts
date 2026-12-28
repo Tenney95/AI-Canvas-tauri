@@ -365,6 +365,44 @@ describe('resolveCanonicalVideoRequest', () => {
     );
   });
 
+  it.each([
+    { operation: 'text-to-video', references: [] },
+    { operation: 'image-to-video', references: [reference('image', 'https://assets.example/ref.png')] },
+    { operation: 'video-to-video', references: [reference('video', 'https://assets.example/ref.mp4')] },
+  ])('未设置输入模式的比例要求时沿用 $operation 的必填规则', ({ operation, references }) => {
+    const capability: VideoModelCapability = {
+      operationCapabilities: { [operation]: { requiresRatio: true } },
+      inputModeCapabilities: { reference: { ratios: ['9:16'] } },
+    };
+    const options = { capability, references };
+
+    expectResolutionError(() => resolveCanonicalVideoRequest(params(), options), 'INVALID_PARAMETER');
+    expect(resolveCanonicalVideoRequest(params({ seedanceRatio: '9:16' }), options).output.aspectRatio).toBe('9:16');
+    expect(resolveCanonicalVideoRequest(params(), {
+      ...options, capability: { ...capability, defaultRatio: '9:16' },
+    }).output.aspectRatio).toBe('9:16');
+  });
+
+  it('输入模式的显式比例要求和首帧定比例优先于操作设置', () => {
+    const references = [reference('image', 'https://assets.example/first.png', 'first_frame')];
+    const capability: VideoModelCapability = {
+      operationCapabilities: { 'image-to-video': { requiresRatio: true } },
+      inputModeCapabilities: { keyframe: { requiresRatio: false } },
+    };
+    expect(resolveCanonicalVideoRequest(params(), { capability, references }).output.aspectRatio).toBeNull();
+    expect(resolveCanonicalVideoRequest(params({ seedanceRatio: '16:9' }), {
+      capability: { ...capability, inputModeCapabilities: { keyframe: { ratioFromFirstFrame: true } } },
+      references,
+    }).output.aspectRatio).toBeNull();
+    expectResolutionError(() => resolveCanonicalVideoRequest(params(), {
+      capability: {
+        operationCapabilities: { 'image-to-video': { requiresRatio: false } },
+        inputModeCapabilities: { keyframe: { requiresRatio: true } },
+      },
+      references,
+    }), 'INVALID_PARAMETER');
+  });
+
   it('uses the declared automatic duration sentinel as the model default', () => {
     const result = resolveCanonicalVideoRequest(params(), {
       capability: {
