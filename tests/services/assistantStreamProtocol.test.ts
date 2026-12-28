@@ -101,6 +101,52 @@ describe('内置文本模型的手动上下文窗口', () => {
   });
 });
 
+describe('Anthropic 兼容请求的输出预算', () => {
+  it.each([
+    ['连接协议', 2_048, 1_024],
+    ['模型预设', 12_576, 1_572],
+    ['连接协议', 65_536, 4_096],
+    ['连接协议', undefined, 4_096],
+  ] as const)('%s 的窗口 %s 最多输出 %s', async (origin, contextWindow, expected) => {
+    const preset = origin === '模型预设';
+    configureAssistant(preset ? { preset: 'anthropic-chat' } : undefined,
+      preset ? 'openai-compatible' : 'anthropic-compatible');
+    useAppStore.setState(({ config }) => ({ config: {
+      ...config, generalModels: config.generalModels?.map((model) => ({ ...model, contextWindow })),
+    } }));
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ content: [{ type: 'text', text: '完成' }] }),
+      { headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(streamAssistantReply({ systemPrompt: '', userMessage: '测试', nonStream: true, onEvent: vi.fn() }))
+      .resolves.toBe('完成');
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toMatchObject({ max_tokens: expected, model: 'vendor-chat' });
+  });
+
+  it('内置文本模型按所选窗口发送流式请求，无输出空间时不再发送', async () => {
+    const select = (contextWindow: number) => useAppStore.setState(({ config }) => ({ config: {
+      ...config, assistantModelId: 'apimart/claude-qa',
+      providers: { apimart: {
+        name: '测试', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1', chatApiProtocol: 'anthropic-compatible',
+        selectedModels: [{ id: 'claude-qa', name: '测试', provider: 'apimart', category: 'text', contextWindow }],
+      } },
+    } }));
+    const fetch = vi.fn().mockResolvedValue(new Response(
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"完成"}}\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    vi.stubGlobal('fetch', fetch);
+    const onEvent = vi.fn();
+    const call = () => streamAssistantReply({ systemPrompt: '', userMessage: '测试', onEvent });
+    select(12_576);
+    await expect(call()).resolves.toBe('完成');
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toMatchObject({ max_tokens: 1_572, stream: true });
+    select(1);
+    await expect(call()).rejects.toMatchObject({ code: 'CONTEXT_BUDGET_EXHAUSTED' });
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'error', retryable: false }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('按连接合并系统提示词', () => {
   it('自定义协议遇到模板错误也只发送一次', async () => {
     configureAssistant({ preset: 'openai-chat' });

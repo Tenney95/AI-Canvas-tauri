@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildChatApiRequest,
+  getChatBudgetOptions,
   getMagpieChatBudgetOptions,
   parseChatApiResponse,
   resolveChatApiProtocol,
@@ -22,6 +23,28 @@ describe('chat API protocol adapter', () => {
   const baseRequest = { apiKey: 'fixture', baseUrl: 'https://magpie.example/v1', model: 'upstream/model',
     messages: [{ role: 'user' as const, content: 'hello' }], stream: false };
   const budget = { contextWindow: 32_000, outputBudget: 1_024, source: 'declared' as const };
+
+  it('只按手填窗口压低 Anthropic 的输出上限，不向其它连接增加参数', () => {
+    const select = (outputBudget: number) => getChatBudgetOptions('anthropic-compatible', { ...budget, outputBudget });
+    expect(select(1_572)).toEqual({ maxOutputTokens: 1_572 });
+    expect(select(8_192)).toEqual({ maxOutputTokens: 4_096 });
+    expect(() => select(0)).toThrow('请增大上下文窗口');
+    for (const source of ['catalog', 'default'] as const) {
+      expect(getChatBudgetOptions('anthropic-compatible', { ...budget, source })).toEqual({});
+    }
+    expect(getChatBudgetOptions('anthropic-compatible', undefined)).toEqual({});
+    for (const protocol of ['gemini-native', 'openai-compatible', 'openai-responses'] as const) {
+      expect(getChatBudgetOptions(protocol, budget)).toEqual({});
+    }
+  });
+
+  it('保留 Magpie 目录上限及输入预算', () => {
+    for (const outputDeclared of [true, false]) {
+      const large = { ...budget, outputBudget: 8_192 };
+      expect(getChatBudgetOptions('anthropic-compatible', large, { outputDeclared }))
+        .toEqual(getMagpieChatBudgetOptions('anthropic-compatible', large, outputDeclared));
+    }
+  });
 
   it('合并系统提示词时将单条移到首位，不凭空添加，其他角色与图片保持原样', () => {
     const user = { role: 'user' as const, content: [{ type: 'image_url', image_url: { url: 'https://example.test/a.jpg' } }] };

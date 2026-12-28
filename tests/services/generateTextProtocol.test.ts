@@ -33,6 +33,32 @@ beforeEach(() => {
   protocolNative.desktop = false; protocolNative.invoke.mockReset(); revokePluginProtocolPresets();
 });
 
+describe('文本节点的 Anthropic 兼容输出预算', () => {
+  it.each([
+    ['general', 'general/bound', 'claude-qa', 2_048, 1_024],
+    ['apimart', 'apimart/claude-qa', 'apimart/claude-qa', 12_576, 1_572],
+    ['apimart', 'apimart/claude-qa', 'CLAUDE_QA', 8_192, 1_024],
+    ['apimart', 'apimart/claude-qa', 'another', 2_048, 4_096],
+    ['apimart', 'apimart/claude-qa', 'claude-qa', undefined, 4_096],
+  ] as const)('%s 按当前型号 %s 对应的选择 %s 和窗口 %s 设置上限', async (provider, model, id, contextWindow, limit) => {
+    const key = provider === 'general' ? 'custom-text' : provider;
+    useAppStore.setState(({ config }) => ({ config: {
+      ...config,
+      providers: { [key]: {
+        name: '测试', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1',
+        catalogId: provider === 'general' ? 'custom-openai' : 'apimart', chatApiProtocol: 'anthropic-compatible',
+        selectedModels: [{ id, name: '同名', category: 'text', provider: key, contextWindow }],
+      } },
+      generalModels: [{ id: 'bound', name: '同名', category: 'text', modelId: 'claude-qa',
+        providerConfigId: 'custom-text', contextWindow: provider === 'general' ? contextWindow : 64_000 }],
+    } }));
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ content: [{ type: 'text', text: '完成' }] }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(generateText({ provider, model, prompt: '测试' })).resolves.toBe('完成');
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toMatchObject({ model: 'claude-qa', max_tokens: limit });
+  });
+});
+
 it('rejects a saved direct text submission from a retired built-in connection before fetching', async () => {
   useAppStore.setState((state) => ({ config: { ...state.config, providers: {
     ...state.config.providers, 'old-sora': { name: 'Sora2U', catalogId: 'sora2u', apiKey: 'synthetic-key', baseUrl: 'https://sora2u.com' },

@@ -396,6 +396,41 @@ describe('model protocol editor interactions', () => {
     }
   });
 
+  it.each([
+    ['custom-openai', 2_048, 1_024],
+    ['custom-openai', 12_576, 1_572],
+    ['custom-openai', 64_000, 4_096],
+    ['custom-openai', undefined, 4_096],
+    ['custom-openai', 1, 0],
+    ['magpie', 12_576, 671],
+  ] as const)('%s 试跑 Anthropic 时窗口 %s 对应输出上限 %s', async (catalogId, contextWindow, limit) => {
+    props.catalogId = catalogId;
+    props.model = {
+      id: 'qa-claude', name: '测试', category: 'text', provider: 'custom', contextWindow,
+      executionProfile: { preset: 'anthropic-chat' },
+      ...(catalogId === 'magpie' ? {
+        catalogTextLimits: { source: 'magpie' as const, contextWindow: 64_000, maxOutputTokens: 671 },
+      } : {}),
+    };
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ content: [{ type: 'text', text: '完成' }] }),
+      { headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      render();
+      await click(button('试跑'));
+      if (!limit) {
+        expect(fetch).not.toHaveBeenCalled();
+        expect(elements(tree).some((item) => String(item.props.children).includes('请增大上下文窗口'))).toBe(true);
+        return;
+      }
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0][0]).toBe('https://gateway.example/v1/messages');
+      expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toMatchObject({ model: 'qa-claude', max_tokens: limit });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('uses the edited trial prompt as a single user message unless messages are explicitly supplied', async () => {
     props.model = { id: 'local', name: 'Local', category: 'text', provider: 'custom',
       executionProfile: { preset: 'openai-chat' } };

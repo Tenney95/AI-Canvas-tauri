@@ -20,13 +20,13 @@ import { resolvePromptToChatContent, resolvePromptWithMediaRefs } from './prompt
 import { parseWorkflowInputMentions } from './providers/runninghubWorkflowInputs';
 import { resolveChatContentImageDataUrls, resolveContentImageUrls, VLM_MAX_IMAGES } from './imageUtils';
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
-import { selectedTextInputModalities } from './modelCatalog';
+import { findSelectedTextModel, selectedTextInputModalities } from './modelCatalog';
 import { redactVolcengineError } from './providers/volcengineError';
 import { collectConnectedReferenceMedia, getMediaReferenceUrls, mergeMediaReferences } from './connectedReferenceMedia';
 import { executeModelProtocol, resolveModelExecutionProfile } from './modelProtocol';
 import {
   buildChatApiRequest,
-  getMagpieChatBudgetOptions,
+  getChatBudgetOptions,
   parseChatApiResponse,
   resolveChatApiProtocol,
   resolveNativeTextChatProtocol,
@@ -273,8 +273,9 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
     if (videoInput && !nativeVideo && profile?.preset === 'custom') {
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     }
-    const inputModalities = generalModel ? generalModel.inputModalities
-      : selectedTextInputModalities(config.providers[providerConfigId]?.selectedModels, providerConfigId, modelName);
+    const selected = generalModel ? undefined
+      : findSelectedTextModel(config.providers[providerConfigId]?.selectedModels, providerConfigId, modelName);
+    const inputModalities = generalModel ? generalModel.inputModalities : selected?.inputModalities;
     if (videoInput && !nativeVideo && !hasVisionInputCapability({ modelId: modelName, inputModalities })) {
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     }
@@ -348,9 +349,12 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
     }
 
     // 未配置模型级协议时按连接协议执行；旧连接缺省仍是 OpenAI Chat Completions。
-    const budget = generalModel && !lease && catalogId === 'magpie'
-      ? resolveTextModelContextSpec(generalModel) : undefined;
-    const catalogOutputDeclared = generalModel?.catalogMaxOutputTokens !== undefined;
+    const magpie = generalModel && catalogId === 'magpie' && !lease
+      ? { outputDeclared: generalModel.catalogMaxOutputTokens !== undefined } : undefined;
+    const budget = !lease && (magpie || chatApiProtocol === 'anthropic-compatible')
+      ? resolveTextModelContextSpec(generalModel ?? {
+        modelId: modelName, contextWindow: selected?.category === 'text' ? selected.contextWindow : undefined,
+      }) : undefined;
     const request = buildChatApiRequest({
       protocol: chatApiProtocol,
       apiKey,
@@ -359,7 +363,7 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
       messages,
       mergeSystemMessages,
       stream: false,
-      ...getMagpieChatBudgetOptions(chatApiProtocol, budget, catalogOutputDeclared),
+      ...getChatBudgetOptions(chatApiProtocol, budget, magpie),
       signal,
     });
     if (nativeVideo === 'gemini' && typeof request.init.body === 'string'

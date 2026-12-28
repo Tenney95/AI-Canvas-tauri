@@ -42,7 +42,7 @@ import {
 import { getAssistantTextModelCandidates } from '../projectSettingsService';
 import { isGeneralAssistantScope } from '../chat/assistantScope';
 import { prepareAssistantVisualMessages } from '../chat/assistantVisualContext';
-import { buildChatApiRequest, ChatRequestBudgetError, getMagpieChatBudgetOptions, resolveChatApiProtocol, resolveNativeTextChatProtocol } from './chatApiProtocol';
+import { buildChatApiRequest, ChatRequestBudgetError, getChatBudgetOptions, resolveChatApiProtocol, resolveNativeTextChatProtocol } from './chatApiProtocol';
 import { MUSE_BASE_URL, MUSE_TEXT_MODEL } from './museModels';
 import { CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
 import { isCodexTextRef, parseCodexTextRef, type CodexTextScope } from './codexTextModel';
@@ -472,7 +472,11 @@ export async function streamAssistantReply(options: StreamingCallOptions): Promi
           mergeSystemMessages,
           tools,
           stream: !nonStream,
-          ...getMagpieChatBudgetOptions(modelConfig.chatApiProtocol, modelConfig.budget, modelConfig.catalogOutputDeclared === true),
+          ...getChatBudgetOptions(
+            modelConfig.chatApiProtocol,
+            pluginLease ? undefined : modelConfig.budget ?? modelConfig.contextSpec,
+            modelConfig.budget ? { outputDeclared: modelConfig.catalogOutputDeclared === true } : undefined,
+          ),
           signal: controller.signal,
         })
       : buildModelProtocolRequest({

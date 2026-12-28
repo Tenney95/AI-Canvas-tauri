@@ -27,7 +27,7 @@ import { prepareProtocolMediaFileRequest } from '../../../services/ai/modelProto
 import { PREPARED_MULTIPART_FILES } from '../../../services/ai/modelProtocolTemplate';
 import {
   buildChatApiRequest,
-  getMagpieChatBudgetOptions,
+  getChatBudgetOptions,
   isNativeTextProtocolPreset,
   parseChatApiResponse,
   resolveNativeTextChatProtocol,
@@ -359,10 +359,13 @@ export function useProtocolTrial({
         : undefined);
       let result: { urls?: string[]; text?: string; taskId?: string };
       if (nativeChatProtocol) {
-        const outputLimit = model.catalogTextLimits?.maxOutputTokens;
-        const budget = catalogId === 'magpie' && model.category === 'text' && !lease
-          ? resolveTextModelContextSpec({ modelId: model.id, contextWindow: resolveMagpieContextWindow(model),
-            catalogMaxOutputTokens: outputLimit }) : undefined;
+        const magpie = catalogId === 'magpie' && model.category === 'text' && !lease
+          ? { outputDeclared: model.catalogTextLimits?.maxOutputTokens !== undefined } : undefined;
+        const budget = !lease && model.category === 'text' && (magpie || nativeChatProtocol === 'anthropic-compatible')
+          ? resolveTextModelContextSpec({
+            modelId: model.id, contextWindow: magpie ? resolveMagpieContextWindow(model) : model.contextWindow,
+            catalogMaxOutputTokens: magpie ? model.catalogTextLimits?.maxOutputTokens : undefined,
+          }) : undefined;
         const request = buildChatApiRequest({
           protocol: nativeChatProtocol,
           apiKey,
@@ -371,7 +374,7 @@ export function useProtocolTrial({
           messages: nativeProtocolTestMessages(variables),
           ...(mergeSystem ? { mergeSystemMessages: true } : {}),
           stream: false,
-          ...getMagpieChatBudgetOptions(nativeChatProtocol, budget, outputLimit !== undefined),
+          ...getChatBudgetOptions(nativeChatProtocol, budget, magpie),
           signal: controller.signal,
         });
         await lease?.assertCurrent();

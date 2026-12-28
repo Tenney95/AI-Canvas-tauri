@@ -107,6 +107,22 @@ export class ChatRequestBudgetError extends Error {
   }
 }
 
+function chatOutputReserve(protocol: ChatApiProtocol, budget: TextModelContextSpec, outputDeclared: boolean): number {
+  if (budget.outputBudget <= 0) throw new ChatRequestBudgetError('本轮上下文预算无法容纳输入和输出，请增大上下文窗口。');
+  return protocol === 'anthropic-compatible' && !outputDeclared ? Math.min(4096, budget.outputBudget) : budget.outputBudget;
+}
+
+/** 仅对手填窗口收紧 Anthropic 必填的 max_tokens。输入估算仍限于 Magpie。 */
+export function getChatBudgetOptions(
+  protocol: ChatApiProtocol,
+  budget: TextModelContextSpec | undefined,
+  magpie?: { outputDeclared: boolean },
+): Pick<BuildChatApiRequestOptions, 'maxOutputTokens' | 'estimatedInputTokenLimit'> {
+  if (magpie) return getMagpieChatBudgetOptions(protocol, budget, magpie.outputDeclared);
+  if (protocol !== 'anthropic-compatible' || budget?.source !== 'declared') return {};
+  return { maxOutputTokens: chatOutputReserve(protocol, budget, false) };
+}
+
 /** Magpie 的已验证文本端点按同一预算估算输入和限制输出。 */
 export function getMagpieChatBudgetOptions(
   protocol: ChatApiProtocol,
@@ -114,9 +130,8 @@ export function getMagpieChatBudgetOptions(
   outputDeclared: boolean,
 ): Pick<BuildChatApiRequestOptions, 'maxOutputTokens' | 'estimatedInputTokenLimit'> {
   if (!budget || protocol === 'gemini-native') return {};
-  if (budget.outputBudget <= 0) throw new ChatRequestBudgetError('本轮上下文预算无法容纳输入和输出，请增大上下文窗口。');
   const requiresOutputLimit = protocol === 'anthropic-compatible';
-  const outputReserve = requiresOutputLimit && !outputDeclared ? Math.min(4096, budget.outputBudget) : budget.outputBudget;
+  const outputReserve = chatOutputReserve(protocol, budget, outputDeclared);
   return {
     ...(requiresOutputLimit || outputDeclared ? { maxOutputTokens: outputReserve } : {}),
     estimatedInputTokenLimit: budget.contextWindow - outputReserve,

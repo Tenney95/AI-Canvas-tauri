@@ -747,19 +747,27 @@ function normalizedCatalogModelId(value: string, provider: string): string {
 }
 
 /** 节点和助手拿到的是去掉厂商前缀的请求 ID。手填 ID 还可能保留前缀或使用目录别名。 */
+export function findSelectedTextModel(
+  models: readonly ProviderModelSelection[] | undefined,
+  provider: string,
+  modelId: string,
+): ProviderModelSelection | undefined {
+  if (!models?.length) return undefined;
+  const exact = models.find((item) => item.id === modelId)
+    ?? models.find((item) => item.id === `${provider}/${modelId}`);
+  if (exact) return exact;
+  const normalized = normalizedCatalogModelId(modelId, provider);
+  if (!normalized) return undefined;
+  return models.find((item) => item.category === 'text'
+    && normalizedCatalogModelId(item.id, provider) === normalized);
+}
+
 export function selectedTextInputModalities(
   models: readonly ProviderModelSelection[] | undefined,
   provider: string,
   modelId: string,
 ): ProviderModelSelection['inputModalities'] {
-  if (!models?.length) return undefined;
-  const exact = models.find((item) => item.id === modelId)
-    ?? models.find((item) => item.id === `${provider}/${modelId}`);
-  if (exact) return exact.inputModalities;
-  const normalized = normalizedCatalogModelId(modelId, provider);
-  if (!normalized) return undefined;
-  return models.find((item) => item.category === 'text'
-    && normalizedCatalogModelId(item.id, provider) === normalized)?.inputModalities;
+  return findSelectedTextModel(models, provider, modelId)?.inputModalities;
 }
 
 function providerConfigIdForGroup(groupId: string): string {
