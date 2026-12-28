@@ -32,6 +32,36 @@ it('round trips Responses connection and native model settings without credentia
   }] });
 });
 
+it('导入时保留手动用途说明、主动清空和仅文本输入，普通目录值不标记为手动', () => {
+  const models: ProviderModelSelection[] = [
+    { id: 'a', name: 'A', provider: 'old', category: 'text', description: '校对字幕', descriptionManual: true,
+      inputModalities: ['text'], inputModalitiesManual: true },
+    { id: 'b', name: 'B', provider: 'old', category: 'text', description: '', descriptionManual: true,
+      inputModalities: ['text', 'image'], inputModalitiesManual: true },
+    { id: 'c', name: 'C', provider: 'old', category: 'text', description: '目录说明', inputModalities: ['text'] },
+  ];
+  const shared = serializeConnection({ name: '导入', catalogId: 'custom-openai', apiKey: 'private-fixture',
+    selectedModels: models, catalogModels: models });
+  const { config, diagnostics } = parseConnectionShare(shared)!;
+  expect(diagnostics).toEqual([]);
+  const expected = models.map((model) => ({ ...model, categoryManual: false, provider: '' }));
+  expect(config.selectedModels).toEqual(expected);
+  expect(config.catalogModels).toEqual(expected);
+  expect(config.apiKey).toBe('');
+});
+
+it('只有显式布尔值和对应的有效内容才能锁定导入模型的手动设置', () => {
+  const shared = JSON.parse(serializeConnection({ name: '导入', catalogId: 'custom-openai', apiKey: '' }));
+  shared.connection.selectedModels = [
+    { id: 'a', description: '目录', descriptionManual: 'true', inputModalities: ['text'], inputModalitiesManual: 1 },
+    { id: 'b', descriptionManual: true, inputModalities: ['unsupported'], inputModalitiesManual: true },
+  ];
+  for (const item of parseConnectionShare(JSON.stringify(shared))!.config.selectedModels!) {
+    expect(item.descriptionManual).toBeUndefined();
+    expect(item.inputModalitiesManual).toBeUndefined();
+  }
+});
+
 it('keeps the connection system-message merge setting only for an explicit boolean opt-in', () => {
   const connection = { name: 'Ollama', catalogId: 'custom-openai', apiKey: 'private-fixture',
     baseUrl: 'http://localhost:11434/v1' };

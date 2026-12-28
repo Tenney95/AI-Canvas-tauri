@@ -140,6 +140,10 @@ function parseModel(value: unknown, path: string, diagnostics: ConnectionImportD
   };
   const description = asString(value.description);
   if (description) model.description = description.slice(0, 500);
+  if (value.descriptionManual === true && typeof value.description === 'string') {
+    model.descriptionManual = true;
+    model.description ??= '';
+  }
   if (typeof value.contextWindow === 'number' && Number.isFinite(value.contextWindow)) {
     model.contextWindow = Math.max(0, Math.floor(value.contextWindow));
   }
@@ -147,6 +151,7 @@ function parseModel(value: unknown, path: string, diagnostics: ConnectionImportD
     model.inputModalities = value.inputModalities.filter(
       (item): item is 'text' | 'image' => item === 'text' || item === 'image',
     );
+    if (value.inputModalitiesManual === true && model.inputModalities.length > 0) model.inputModalitiesManual = true;
   }
   if (value.videoCapability !== undefined && !isRecord(value.videoCapability)) {
     diagnose('videoCapability', '视频能力必须是 JSON 对象，未确认的可选参数可以不声明');

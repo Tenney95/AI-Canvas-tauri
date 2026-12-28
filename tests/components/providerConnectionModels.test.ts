@@ -8,6 +8,18 @@ import type { ModelExecutionProtocol, ModelProtocolPresetId } from '../../src/ty
 import type { GeneralModelCategory, ProviderModelSelection } from '../../src/types';
 import { getProviderDefinition } from '../../src/services/ai/providerCatalogService';
 
+it('初始化和刷新目录时保留手动清空的说明与关闭的视觉输入', () => {
+  const catalog: ProviderModelSelection = { id: 'gpt-4o', name: '模型', provider: 'custom', category: 'text',
+    description: '厂商说明', descriptionManual: false, inputModalities: ['text', 'image'], inputModalitiesManual: false };
+  const saved: ProviderModelSelection = { ...catalog, description: '', descriptionManual: true,
+    inputModalities: ['text'], inputModalitiesManual: true };
+  for (const initial of [[], [catalog]]) {
+    const loaded = mergeModels(initial, [saved]);
+    expect(loaded[0]).toMatchObject(saved);
+    expect(mergeModels(loaded, [catalog])[0]).toMatchObject(saved);
+  }
+});
+
 it('preserves configured image tiers and video limits when refreshing a raw catalog', () => {
   const configured = [
     { id: 'image', name: 'Image', category: 'image' as const, provider: 'custom', imageCapability: { resolutions: ['1K'], maxBatchCount: 2 } },

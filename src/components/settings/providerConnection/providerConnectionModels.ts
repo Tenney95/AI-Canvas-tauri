@@ -57,12 +57,12 @@ export function mergeModels(
       category,
       description: existing?.descriptionManual
         ? existing.description
-        : model.description || existing?.description,
-      descriptionManual: existing?.descriptionManual ?? model.descriptionManual,
+        : model.descriptionManual ? model.description : model.description || existing?.description,
+      descriptionManual: existing?.descriptionManual || model.descriptionManual,
       inputModalities: existing?.inputModalitiesManual
         ? existing.inputModalities
         : incomingContract?.inputModalities ?? currentContract?.inputModalities,
-      inputModalitiesManual: existing?.inputModalitiesManual ?? model.inputModalitiesManual,
+      inputModalitiesManual: existing?.inputModalitiesManual || incomingContract?.inputModalitiesManual,
       categoryManual: existing?.categoryManual ?? model.categoryManual,
       imageCapability: category === 'image' ? configuration?.imageCapability ?? fallback?.imageCapability : undefined,
       videoCapability: category === 'video' ? configuration?.videoCapability ?? fallback?.videoCapability : undefined,
