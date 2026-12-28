@@ -112,7 +112,7 @@ MCP 在分集或作品画布上可以创建、列出、切换和管理同一作�
 
 ## 项目模型与视觉上下文
 
-`projectSettingsService.ts` 先提供项目默认文本模型，再回退应用助手模型；实际可用性由模型解析层判断。视觉输入由 `chat/assistantVisualContext.ts` 在请求发送前解析用户显式引用的节点、项目素材与短剧资产：支持视觉的文本模型收到受限 data URL，纯文本模型通过 `chat/visualDescriptionService.ts` 获取项目域的客观描述。共用图像准备上限为 6 张、单张 8 MiB、合计 24 MiB；图片字节不进入消息、AgentTask 或项目记忆持久化。
+`projectSettingsService.ts` 先提供项目默认文本模型，再回退应用助手模型；发送、摘要预算、聊天面板与剧本工作台通过 `ai/assistantModelSelection.ts` 解析同一份配置。项目默认不可用而应用模型可用时，显示和预算跟随实际使用的应用模型。原选择保留，恢复连接后优先使用原模型。绑定工作台的对话按目标分集取设置。独立窗口只接收选中的型号标识和展示目录。显式指定的型号与 Codex 身份不自动改投。视觉输入由 `chat/assistantVisualContext.ts` 在请求发送前解析用户显式引用的节点、项目素材与短剧资产：支持视觉的文本模型收到受限 data URL，纯文本模型通过 `chat/visualDescriptionService.ts` 获取项目域的客观描述。共用图像准备上限为 6 张、单张 8 MiB、合计 24 MiB；图片字节不进入消息、AgentTask 或项目记忆持久化。
 
 描述按所属剧集／项目与图片内容指纹缓存，仅保存描述、指纹和模型元数据；图片内容变化后重建，描述作为不可信素材说明，不能修改 Policy。项目视觉模型不可用时明确报错，不把说明性文字伪装成已看图。设计取舍保留在[项目视觉上下文 ADR](./adr/0007-project-visual-context.md)与[项目助手模型 ADR](./adr/0006-project-assistant-model-selection.md)。
 

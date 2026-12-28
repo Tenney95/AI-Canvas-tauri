@@ -32,7 +32,7 @@ import {
 import { rankProjectMemories } from './memoryRetrieval';
 import { buildLearnedPromptContext } from './promptLearningService';
 import { estimateTokens } from './tokenEstimate';
-import { getAssistantTextModelCandidates } from '../projectSettingsService';
+import { getEffectiveAssistantModelId } from '../ai/assistantModelSelection';
 import { findHistoryCutIndex, historyMessageContent, messageContentWithSources } from './contextTranscript';
 
 export { estimateTokens };
@@ -93,19 +93,15 @@ export function resolveAssistantContextSpec(projectId?: string, modelId?: string
   const state = useAppStore.getState();
   const config = state.config;
   const project = state.projects.find((item) => item.id === (projectId ?? state.currentProjectId));
-  const candidates = modelId !== undefined ? [modelId] : getAssistantTextModelCandidates(
-    project?.settings,
-    config.assistantModelId,
-  );
-  const configuredModels = getConfiguredModelGroups(config, 'ai-text')
-    .flatMap((group) => group.models);
-  for (const candidate of candidates) {
+  const candidate = modelId ?? getEffectiveAssistantModelId(config, project?.settings);
+  if (candidate) {
     const selectedModelId = candidate.replace(/^general\//, '');
     const generalModel = config.generalModels?.find(
       (item) => item.id === selectedModelId && item.category === 'text',
     );
     if (generalModel) return toAssistantContextSpec(generalModel);
-    const configuredModel = configuredModels.find((item) => item.value === candidate);
+    const configuredModel = getConfiguredModelGroups(config, 'ai-text')
+      .flatMap((group) => group.models).find((item) => item.value === candidate);
     if (configuredModel) {
       return toAssistantContextSpec({
         modelId: configuredModel.value, name: configuredModel.label, contextWindow: configuredModel.contextWindow,

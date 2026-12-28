@@ -315,6 +315,29 @@ describe('conversation summary input budget', () => {
     } }));
   }
 
+  it('项目连接失效时以应用模型预算拦截过长摘要，不更新原会话', async () => {
+    const update = vi.fn();
+    useAppStore.setState(({ projects, config }) => ({
+      projects: projects.map((project) => ({ ...project, settings: { defaultModels: { text: 'general/old' } } })),
+      config: { ...config, providers: { 'test-provider': { name: '应用连接', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1' } },
+        generalModels: [
+          { ...config.generalModels![0], contextWindow: 2_048 },
+          { id: 'old', name: '不可用', modelId: 'previous', category: 'text', providerConfigId: 'missing', contextWindow: 6_000 },
+        ] },
+      updateConversation: update,
+    }));
+    const messages = Array.from({ length: 16 }, (_, i) => chat(i + 1, i % 2 ? 'assistant' : 'user', '文'.repeat(421)));
+    loadMessages.mockResolvedValue({ messages, total: messages.length });
+    await expect(compressConversationContext('conversation-1')).rejects.toMatchObject({ code: 'CONTEXT_INPUT_TOO_LARGE' });
+    expect(stream).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(resolveAssistantContextSpec('project-1').inputBudget).toBe(1_024);
+    setWindow(8_192);
+    await compressConversationContext('conversation-1');
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
   it('counts the prompt, previous summary and task state, allowing an exact fit after increasing the window', async () => {
     const previous: ConversationContextSummary = {
       text: summary(), coveredUntilMessageId: 'message-0', coveredUntilTimestamp: 0,

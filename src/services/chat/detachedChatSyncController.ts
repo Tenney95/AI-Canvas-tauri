@@ -66,7 +66,7 @@ import {
   type ChatManagedOperation,
   type ChatManagedResponse,
 } from './chatWindowService';
-import { getAssistantTextModelCandidates } from '../projectSettingsService';
+import { getEffectiveAssistantModelId } from '../ai/assistantModelSelection';
 import { projectSkillPickerOptions } from './skillCatalog';
 import { normalizePromptSubmitShortcut, PROMPT_SUBMIT_SHORTCUT_OPTIONS } from '../../utils/promptSubmitShortcut';
 import {
@@ -281,6 +281,17 @@ export function projectChatNodes(nodes: AppState['nodes']): Node<BaseNodeData>[]
   return cachedNodeProjection;
 }
 
+// 文字增量也会触发快照，同一配置和项目默认值只解析一次模型协议。
+let cachedSelection: { config: AppState['config']; preferred?: string; effective?: string } | undefined;
+
+function snapshotAssistantModelId(config: AppState['config'], settings: AppState['projects'][number]['settings']) {
+  const preferred = settings?.defaultModels?.text;
+  if (cachedSelection?.config !== config || cachedSelection.preferred !== preferred) {
+    cachedSelection = { config, preferred, effective: getEffectiveAssistantModelId(config, settings) };
+  }
+  return cachedSelection.effective;
+}
+
 let cachedModelConfig: AppState['config'] | null = null;
 let cachedWorkflows: AppState['workflows'] | null = null;
 let cachedModelCatalog: Pick<ChatStateSnapshot, 'assistantModelGroups' | 'mediaModelOptions' | 'mediaModelAvailability'>;
@@ -415,10 +426,7 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
     isEpisodeProject: !!project?.parentId,
     generalModels: state.config.generalModels ?? [],
     ...buildChatModelCatalog(state),
-    assistantModelId: getAssistantTextModelCandidates(
-      modelProject?.settings,
-      state.config.assistantModelId,
-    )[0],
+    assistantModelId: snapshotAssistantModelId(state.config, modelProject?.settings),
     agentTeamProfile: detachedTeamProfile(state.config, selectedConversation),
     creationProfiles: creationProfileOptions(state.config),
     externalAgents: readExternalAgentCatalog(),

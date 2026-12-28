@@ -70,6 +70,43 @@ beforeEach(() => {
   revokePluginProtocolPresets();
 });
 
+describe('项目助手回退时的模型预算', () => {
+  it.each(['连接移除', '地址空白', '厂商停用', '协议缺失', '连接正常'])('%s 时按实际发送连接计算，显式指定严格匹配', (mode) => {
+    configureAssistant();
+    const projectId = 'fallback-project';
+    const ref = 'general/project-text';
+    const valid = mode === '连接正常';
+    useAppStore.setState(({ config }) => ({
+      currentProjectId: projectId,
+      projects: [{ id: projectId, name: '项目', createdAt: 1, updatedAt: 1, settings: { defaultModels: { text: ref } } }],
+      config: { ...config, providers: { ...config.providers, ...(mode === '连接移除' ? {} : {
+        project: { name: '项目连接', apiKey: 'fixture', baseUrl: mode === '地址空白' ? '   ' : 'https://project.example/v1',
+          catalogId: mode === '厂商停用' ? 'sora2u' : 'custom-openai' },
+      }) }, generalModels: [
+        { ...config.generalModels![0], contextWindow: 2_048 },
+        { id: 'project-text', modelId: 'vendor-chat', name: '项目文本', category: 'text', contextWindow: 42_113,
+          providerConfigId: 'project', ...(mode === '协议缺失' ? { executionProfile: { preset: 'custom' as const } } : {}) },
+      ] },
+    }));
+    const resolved = resolveAssistantModel();
+    expect(resolved?.selectionId).toBe(valid ? ref : 'assistant-model');
+    expect(resolveAssistantModel(projectId, ref)?.selectionId).toBe(valid ? ref : undefined);
+    expect(resolveAssistantContextSpec(projectId)).toMatchObject({
+      contextWindow: valid ? 42_113 : 2_048, modelName: valid ? '项目文本' : '自定义助手',
+    });
+    expect(resolveAssistantContextSpec().inputBudget).toBe(resolved!.contextSpec!.contextWindow - resolved!.contextSpec!.outputBudget);
+    expect(resolveAssistantContextSpec(projectId, ref).contextWindow).toBe(42_113);
+  });
+
+  it('项目保留无法解析的 Codex 身份时不改用应用模型', () => {
+    configureAssistant();
+    useAppStore.setState({ currentProjectId: 'p', projects: [{ id: 'p', name: '项目', createdAt: 1, updatedAt: 1,
+      settings: { defaultModels: { text: 'codex-app-server/invalid' } } }] });
+    expect(resolveAssistantModel()).toBeNull();
+    expect(resolveAssistantContextSpec().modelName).not.toBe('自定义助手');
+  });
+});
+
 describe('内置文本模型的手动上下文窗口', () => {
   it.each([
     ['apimart', 'apimart/GEMINI_3.8_FLASH', 'gemini-3.8-flash'],

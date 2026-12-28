@@ -63,7 +63,7 @@ import { getSeriesSplitSkillOptions, getSeriesSplitSkillPrompt } from '../servic
 import type { ScriptWorkbenchAction, ScriptWorkbenchDispatch, ScriptWorkbenchRequest, ScriptWorkbenchSnapshot,
   WorkbenchCreativeDraft, WorkbenchDraft, WorkbenchEditorTab, WorkbenchPendingAction, WorkbenchSplitRequest } from '../types/scriptWorkbench';
 import { resolveAssistantModel } from '../services/ai/assistantStream';
-import { getAssistantTextModelCandidates } from '../services/projectSettingsService';
+import { getEffectiveAssistantModelId } from '../services/ai/assistantModelSelection';
 import { sanitizeDomainText } from '../services/chat/subAgentMaterials';
 import { needsEpisodeScriptFileSync } from '../utils/manuscriptFileReference';
 import ScriptWorkbenchView, { type WorkbenchPresentation } from './workbench/ScriptWorkbenchView';
@@ -311,7 +311,7 @@ export default function ScriptWorkbench({
     state.updateConversation(conversationId, { executionSelection: normalizeExecutionSelection(value) });
   };
   const assistantModelProject = projects.find((project) => project.id === (assistantConversation?.workbenchTarget?.episodeId ?? currentProjectId));
-  const assistantModelId = getAssistantTextModelCandidates(assistantModelProject?.settings, config.assistantModelId)[0];
+  const assistantModelId = getEffectiveAssistantModelId(config, assistantModelProject?.settings);
   const assistantTeamProfile = useMemo(() => {
     const selection = assistantConversation?.creationProfile;
     if (selection && !config.creationProfiles?.some((profile) => profile.id === selection.id && profile.version === selection.version)) {

@@ -100,7 +100,7 @@ import {
   attachConversationFiles, getChatImagePreviews, getChatImagePreviewVersion, parseChatImageReferences,
   prepareChatImagePreviews, subscribeChatImagePreviews,
 } from '../../services/chat/chatImageReferenceService';
-import { getAssistantTextModelCandidates } from '../../services/projectSettingsService';
+import { getEffectiveAssistantModelId } from '../../services/ai/assistantModelSelection';
 import { useT } from '../../i18n';
 import type { PromptSubmitShortcut } from '../../types';
 import { normalizePromptSubmitShortcut } from '../../utils/promptSubmitShortcut';
@@ -172,7 +172,6 @@ export default function ChatPanel({
     chatHistoryPage,
     loadOlderConversationMessages,
     showToast,
-    assistantModelId,
     generalModels,
     config,
     configHydrated,
@@ -208,7 +207,6 @@ export default function ChatPanel({
       chatHistoryPage: s.chatHistoryPage,
       loadOlderConversationMessages: s.loadOlderConversationMessages,
       showToast: s.showToast,
-      assistantModelId: s.config.assistantModelId,
       generalModels: s.config.generalModels ?? [],
       config: s.config,
       configHydrated: s.configHydrated,
@@ -253,13 +251,10 @@ export default function ChatPanel({
   }, [detached, currentProjectId]);
   const currentProject = projects.find((item) => item.id === currentProjectId);
   const modelProject = projects.find((item) => item.id === modelProjectId);
-  const projectAssistantModelId = getAssistantTextModelCandidates(
-    modelProject?.settings,
-    assistantModelId,
-  )[0];
-  const effectiveAssistantModelId = detached
-    ? detachedSnapshot?.assistantModelId
-    : projectAssistantModelId;
+  const effectiveAssistantModelId = useMemo(
+    () => detached ? detachedSnapshot?.assistantModelId : getEffectiveAssistantModelId(config, modelProject?.settings),
+    [detached, detachedSnapshot?.assistantModelId, config, modelProject?.settings],
+  );
   const effectiveGeneralModels = useMemo(
     () => detached ? (detachedSnapshot?.generalModels ?? []) : generalModels,
     [detached, detachedSnapshot?.generalModels, generalModels],

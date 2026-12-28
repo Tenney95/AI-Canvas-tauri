@@ -732,6 +732,24 @@ describe('ChatMessages', () => {
     expect(updateProjectSettings).toHaveBeenCalledWith({ defaultModels: { text: 'ordinary' } });
   });
 
+  it('内嵌模型和占用跟随可用的回退连接，恢复原连接后仍使用项目选择', () => {
+    preparePanel([createMessage('m1', 'user', '检查回退')]);
+    hooks.effectsEnabled = false;
+    const app = { id: 'app', name: '同名', category: 'text' as const, modelId: 'm', providerConfigId: 'app', contextWindow: 2_048 };
+    const preferred = { ...app, id: 'preferred', providerConfigId: 'original', contextWindow: 42_113 };
+    const provider = { name: '应用', baseUrl: 'https://app.example/v1', apiKey: 'fixture' };
+    const settings = { defaultModels: { text: 'general/preferred' } };
+    for (const available of [false, true, false]) {
+      hooks.panelState = { ...hooks.panelState, projects: [{ ...hooks.panelState.projects[0], settings }],
+        config: { ...hooks.panelState.config, assistantModelId: 'app', generalModels: [preferred, app],
+          providers: { app: provider, ...(available ? { original: provider } : {}) } } };
+      const input = panelChild<{ assistantModelId: string }>(renderPanel(), 'chat-input');
+      expect(input.assistantModelId).toBe(available ? 'general/preferred' : 'app');
+      expect(hooks.estimateUsage).toHaveBeenLastCalledWith(expect.any(Array), undefined, available ? preferred : app);
+      expect(settings.defaultModels.text).toBe('general/preferred');
+    }
+  });
+
   it.each([false, true])('内置模型的占用估算跟随当前窗口的目录，修改和清空后立即重算 (detached: %s)', (detached) => {
     preparePanel([createMessage('m1', 'user', '检查占用')]);
     hooks.effectsEnabled = false;

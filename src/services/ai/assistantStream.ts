@@ -12,183 +12,29 @@ import { t } from '../../i18n';
 import { parseStream, parseNonStream } from './streamParsers';
 import type { AssistantStreamEvent } from '../../types/chat';
 import type { ChatApiMessage } from './chatApiProtocol';
-import type { ChatApiProtocol } from '../../types';
-import type { ModelExecutionProfile, ModelExecutionProtocol, ProtocolJsonValue } from '../../types/aiTypes';
+import type { ProtocolJsonValue } from '../../types/aiTypes';
+import { resolveConfiguredAssistantModel, type ResolvedModelConfig } from './assistantModelSelection';
 import type { PluginProtocolLease } from '../plugins/pluginProtocolPresetService';
 import { resolvePluginModelProtocol } from './pluginModelProtocol';
-import {
-  findMediaModelOption,
-  getConfiguredModelGroups,
-  selectedTextInputModalities,
-} from './modelCatalog';
-import {
-  hasVisionInputCapability,
-  isVisionCapableTextModel,
-  resolveTextModelContextSpec,
-} from './textModelCapabilities';
-import { DEFAULT_BASE_URLS } from '../../constants/api';
-import { extractModelName, resolveGeneralModelConnection } from './helpers';
+import { findMediaModelOption } from './modelCatalog';
 import { corsSafeFetch } from './httpTransport';
 import { redactModelProtocolError, redactModelProtocolErrorText } from './modelProtocolHttp';
 import { redactVolcengineError, redactVolcengineErrorText } from './providers/volcengineError';
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
 import { resolveContentImageUrls } from './imageUtils';
 import { buildAssistantToolGuidance, buildMediaPrompt } from '../chat/agentPromptGuidance';
-import {
-  buildModelProtocolRequest,
-  getModelProtocolPreset,
-  resolveModelExecutionProfile,
-} from './modelProtocol';
-import { getAssistantTextModelCandidates } from '../projectSettingsService';
+import { buildModelProtocolRequest } from './modelProtocol';
 import { isGeneralAssistantScope } from '../chat/assistantScope';
 import { prepareAssistantVisualMessages } from '../chat/assistantVisualContext';
-import { buildChatApiRequest, ChatRequestBudgetError, getChatBudgetOptions, resolveChatApiProtocol, resolveNativeTextChatProtocol } from './chatApiProtocol';
-import { MUSE_BASE_URL, MUSE_TEXT_MODEL } from './museModels';
-import { CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
-import { isCodexTextRef, parseCodexTextRef, type CodexTextScope } from './codexTextModel';
+import { buildChatApiRequest, ChatRequestBudgetError, getChatBudgetOptions } from './chatApiProtocol';
+import type { CodexTextScope } from './codexTextModel';
 
-// ============================================
-// Config resolution
-// ============================================
-
-interface ResolvedModelConfig {
-  selectionId: string;
-  providerConfigId: string;
-  baseUrl: string;
-  apiKey: string;
-  modelName: string;
-  protocol: ModelExecutionProtocol;
-  chatApiProtocol: ChatApiProtocol;
-  usesChatApiProtocol: boolean;
-  supportsVision: boolean;
-  /** 网页问答没有原生 function calling；省略时沿用既有模型工具能力。 */
-  supportsTools?: boolean;
-  transport?: 'muse-webview' | 'codex';
-  pluginProfile?: ModelExecutionProfile;
-  budget?: ReturnType<typeof resolveTextModelContextSpec>;
-  catalogOutputDeclared?: boolean;
-  contextSpec?: ReturnType<typeof resolveTextModelContextSpec>;
-  connectionBaseUrl?: string;
-  connectionCatalogId?: string;
-}
-
-/**
- * 查找已配置的助手模型，返回 API 连接参数。
- * 返回 null 表示未配置助手模型，应回退到本地规则引擎。
- */
+/** 返回 null 表示未配置可用的助手模型，应回退到本地规则引擎。 */
 export function resolveAssistantModel(projectId?: string | null, modelId?: string): ResolvedModelConfig | null {
-  if (modelId !== undefined) return resolveAssistantModelById(modelId);
   const state = useAppStore.getState();
-  const project = state.projects.find((item) => item.id === (projectId ?? state.currentProjectId));
-  const candidates = getAssistantTextModelCandidates(
-    project?.settings,
-    state.config.assistantModelId,
-  );
-  for (const candidate of candidates) {
-    const resolved = resolveAssistantModelById(candidate);
-    if (resolved || isCodexTextRef(candidate)) return resolved;
-  }
-  return null;
-}
-
-function resolveAssistantModelById(assistantModelId: string): ResolvedModelConfig | null {
-  if (isCodexTextRef(assistantModelId)) {
-    const selection = parseCodexTextRef(assistantModelId);
-    if (!selection) return null;
-    // 只描述文字能力。执行器在实际发送前复核本机目录和身份，不解析厂商连接。
-    return {
-      selectionId: assistantModelId, providerConfigId: CODEX_EXTERNAL_PROVIDER_ID, modelName: selection.modelId,
-      transport: 'codex', supportsVision: false, supportsTools: false, baseUrl: '', apiKey: '',
-      protocol: getModelProtocolPreset('openai-chat'), chatApiProtocol: 'openai-compatible', usesChatApiProtocol: false,
-      contextSpec: resolveTextModelContextSpec({ modelId: selection.modelId }),
-    };
-  }
-  const config = useAppStore.getState().config;
-
-  const generalModelId = assistantModelId.replace(/^general\//, '');
-  const gm = config.generalModels?.find(
-    (model) => model.id === generalModelId && model.category === 'text',
-  );
-
-  if (gm) {
-    const connection = resolveGeneralModelConnection(assistantModelId);
-    if (!connection?.baseUrl || !gm.modelId) return null;
-    const { provider, baseUrl } = connection;
-
-    const nativeTextProtocol = resolveNativeTextChatProtocol(gm.executionProfile, provider.catalogId);
-    let protocol: ModelExecutionProtocol;
-    try {
-      protocol = gm.executionProfile && gm.executionProfile.preset !== 'plugin' && !nativeTextProtocol
-        ? resolveModelExecutionProfile(gm.executionProfile) ?? getModelProtocolPreset('openai-chat')
-        : getModelProtocolPreset('openai-chat');
-    } catch {
-      return null;
-    }
-
-    return {
-      selectionId: assistantModelId,
-      providerConfigId: connection.providerConfigId,
-      baseUrl: baseUrl.replace(/\/+$/, ''),
-      apiKey: provider.apiKey || '',
-      modelName: gm.modelId,
-      protocol,
-      chatApiProtocol: nativeTextProtocol ?? resolveChatApiProtocol(provider.chatApiProtocol),
-      usesChatApiProtocol: !gm.executionProfile || !!nativeTextProtocol || gm.executionProfile.preset === 'plugin',
-      pluginProfile: gm.executionProfile?.preset === 'plugin' ? gm.executionProfile : undefined,
-      supportsVision: hasVisionInputCapability(gm),
-      contextSpec: resolveTextModelContextSpec(gm),
-      connectionBaseUrl: provider.baseUrl, connectionCatalogId: provider.catalogId,
-      ...(provider.catalogId === 'magpie' && gm.executionProfile?.preset !== 'plugin' ? {
-        budget: resolveTextModelContextSpec(gm), catalogOutputDeclared: gm.catalogMaxOutputTokens !== undefined,
-      } : {}),
-    };
-  }
-
-  const builtInModel = getConfiguredModelGroups(config, 'ai-text')
-    .flatMap((group) => group.models)
-    .find((model) => model.value === assistantModelId);
-  if (!builtInModel) return null;
-  const provider = config.providers[builtInModel.provider];
-  const contextSpec = resolveTextModelContextSpec({
-    modelId: builtInModel.value, contextWindow: builtInModel.contextWindow,
-  });
-  if (builtInModel.provider === 'muse') {
-    if (!provider || (provider.catalogId ?? 'muse') !== 'muse'
-      || extractModelName(builtInModel.value, 'muse') !== MUSE_TEXT_MODEL) return null;
-    return {
-      selectionId: assistantModelId,
-      providerConfigId: builtInModel.provider,
-      baseUrl: MUSE_BASE_URL,
-      apiKey: '',
-      modelName: MUSE_TEXT_MODEL,
-      protocol: getModelProtocolPreset('openai-chat'),
-      chatApiProtocol: 'openai-compatible',
-      usesChatApiProtocol: true,
-      supportsVision: builtInModel.inputModalities?.includes('image') ?? true,
-      supportsTools: false,
-      transport: 'muse-webview',
-      contextSpec,
-      connectionBaseUrl: provider.baseUrl, connectionCatalogId: provider.catalogId,
-    };
-  }
-  const baseUrl = provider?.baseUrl || DEFAULT_BASE_URLS[builtInModel.provider] || '';
-  if (!provider?.apiKey || !baseUrl) return null;
-  const modelName = extractModelName(builtInModel.value, builtInModel.provider);
-
-  return {
-    selectionId: assistantModelId,
-    providerConfigId: builtInModel.provider,
-    baseUrl: baseUrl.replace(/\/+$/, ''),
-    apiKey: provider.apiKey,
-    modelName,
-    protocol: getModelProtocolPreset('openai-chat'),
-    chatApiProtocol: resolveChatApiProtocol(provider.chatApiProtocol),
-    usesChatApiProtocol: true,
-    contextSpec,
-    connectionBaseUrl: provider.baseUrl, connectionCatalogId: provider.catalogId,
-    supportsVision: selectedTextInputModalities(provider.selectedModels, builtInModel.provider, modelName)
-      ?.includes('image') ?? isVisionCapableTextModel(assistantModelId),
-  };
+  const project = modelId === undefined
+    ? state.projects.find((item) => item.id === (projectId ?? state.currentProjectId)) : undefined;
+  return resolveConfiguredAssistantModel(state.config, project?.settings, modelId);
 }
 
 // ============================================

@@ -990,6 +990,31 @@ describe('detached chat sync controller', () => {
     controller.dispose();
   });
 
+  it('绑定分集的项目模型失效时只发布应用模型标识，恢复后按目标分集切回', () => {
+    const app = { id: 'app', name: '同名', category: 'text' as const, modelId: 'm', providerConfigId: 'app', contextWindow: 2_048 };
+    const target = { ...app, id: 'target', providerConfigId: 'target', contextWindow: 42_113 };
+    const connection = { name: '连接', baseUrl: 'https://fallback.example/v1', apiKey: 'private-fixture' };
+    useAppStore.setState((state) => ({
+      currentProjectId: 'episode-a',
+      projects: [...state.projects,
+        { id: 'episode-a', parentId: 'project-1', name: '画布', createdAt: 1, updatedAt: 1,
+          settings: { defaultModels: { text: 'general/canvas' } } },
+        { id: 'episode-b', parentId: 'project-1', name: '目标', createdAt: 1, updatedAt: 1,
+          settings: { defaultModels: { text: 'general/target' } } }],
+      conversations: state.conversations.map((c) => ({ ...c, workbenchTarget: { seriesId: 'project-1', episodeId: 'episode-b' } })),
+      config: { ...state.config, generalModels: [app, target, { ...app, id: 'canvas' }], assistantModelId: 'general/app',
+        providers: { app: connection } },
+    }));
+    for (const available of [false, true, false]) {
+      useAppStore.setState(({ config }) => ({ config: { ...config,
+        providers: { app: connection, ...(available ? { target: connection } : {}) } } }));
+      const snapshot = buildDetachedChatSnapshot(useAppStore.getState());
+      expect(snapshot.assistantModelId).toBe(available ? 'general/target' : 'general/app');
+      expect(snapshot.projectId).toBe('episode-a');
+      expect(JSON.stringify(snapshot)).not.toMatch(/private-fixture|fallback\.example/);
+    }
+  });
+
   it('publishes the bound workbench episode model while preserving canvas scope and rejects text model changes', () => {
     const updateSettings = vi.fn(async () => true);
     useAppStore.setState((state) => ({ currentProjectId: 'episode-a',
