@@ -86,6 +86,13 @@ describe('media parameter mappings', () => {
     });
   });
 
+  it('保留通用异步音频的提示词和生成数量', () => {
+    const prompt = '雨声渐弱。\n第二句保留换行。';
+    expect(mapAudioParameters('standard', 'sound-model', {
+      model: 'sound-model', prompt, batchCount: 1,
+    })).toEqual({ model: 'sound-model', prompt, n: 1 });
+  });
+
   it('omits undefined fields instead of sending empty provider parameters', () => {
     expect(mapAudioParameters('standard', 'tts', { model: 'tts', input: 'hello', voice: undefined })).toEqual({ model: 'tts', input: 'hello' });
   });

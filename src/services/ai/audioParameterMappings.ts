@@ -50,7 +50,7 @@ export const AUDIO_PARAMETER_MAPPINGS: readonly AudioParameterMapping[] = [
   },
   {
     providerId: 'standard',
-    fields: { model: 'model', ...SPEECH_FIELDS },
+    fields: { model: 'model', prompt: 'prompt', batchCount: 'n', ...SPEECH_FIELDS },
   },
 ];
 

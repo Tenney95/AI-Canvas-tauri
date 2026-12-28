@@ -106,6 +106,17 @@ describe('通用音频模型参考素材的火山 TOS 路由', () => {
     ]);
   });
 
+  it('通用音频未设置协议时将正文和单次生成数量传给异步任务', async () => {
+    configure('audio-connection', 'custom-openai');
+    mocks.state.config.generalModels![0].executionProfile = undefined;
+    const prompt = '慢读第一句。\nListen, please.';
+    await generateAudio({ ...params, prompt });
+    expect(mocks.asyncTask).toHaveBeenCalledOnce();
+    expect(mocks.asyncTask.mock.calls[0][8]).toEqual({ model: 'voice-reference-model', prompt, n: 1 });
+    expect(mocks.protocol).not.toHaveBeenCalled();
+    expect(mocks.resolve).not.toHaveBeenCalled();
+  });
+
   it('未声明执行协议的通用音频路径不新增参考素材上传能力', async () => {
     configure('my-ark-audio', 'volcengine');
     mocks.state.config.generalModels![0].executionProfile = undefined;
