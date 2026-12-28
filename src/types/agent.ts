@@ -7,6 +7,7 @@
 import type { AgentTeamRun, AntigravityChatSelection, CodexChatSelection } from './agentTeam';
 import type { AgentResultReference } from './agentResult';
 import type { CreationProfileSnapshot } from './creationProfile';
+import type { AudioGenerationPurpose } from './media';
 
 export type AgentMode = 'collaborative' | 'autonomous' | 'plan';
 
@@ -281,6 +282,7 @@ export type AgentApprovalInputRequest =
   | {
     kind: 'media_model';
     mediaKind: 'image' | 'video' | 'audio';
+    audioPurpose?: AudioGenerationPurpose;
     selectedModelRef?: string;
   }
   | {

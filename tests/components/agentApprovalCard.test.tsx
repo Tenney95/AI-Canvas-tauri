@@ -4,6 +4,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentStep, ProviderModelChoice } from '../../src/types/agent';
+import type { MediaModelOption } from '../../src/services/ai/modelCatalog';
 import AgentApprovalCard from '../../src/components/chat/AgentApprovalCard';
 import { queryProviderModels, toggleProviderModelSelection } from '../../src/services/chat/providerModelCatalogService';
 
@@ -15,6 +16,36 @@ function step(expiresAt = Date.now() + 60_000): AgentStep {
         catalog: { catalogId: 'catalog', total: 1000, categoryCounts: { text: 1000, image: 0, video: 0, audio: 0 }, maxSelection: 16, expiresAt } } } };
 }
 const render = (value: AgentStep) => renderToStaticMarkup(<AgentApprovalCard step={value} mediaModelOptions={[]} mediaModelAvailability={{}} onResolve={vi.fn()} />);
+describe('AgentApprovalCard audio model selection', () => {
+  function audioCard(audioPurpose?: 'music' | 'speech', selectedModelRef?: string) {
+    const value = step();
+    value.approval = { ...value.approval!, kind: 'media_generation',
+      inputRequest: { kind: 'media_model', mediaKind: 'audio', audioPurpose, selectedModelRef } };
+    const media: MediaModelOption[] = (['music', 'speech', undefined] as const).map((purpose) => ({
+      value: purpose ?? 'any', label: purpose ?? 'any', audioPurpose: purpose, mediaKind: 'audio',
+      groupName: 'Audio', groupId: 'audio', provider: 'general', nodeTypes: [],
+    }));
+    return renderToStaticMarkup(<AgentApprovalCard step={value} mediaModelOptions={media}
+      mediaModelAvailability={{ speech: true, music: true, any: true, removed: true }} onResolve={vi.fn()} />);
+  }
+
+  it.each([['music', 'speech'], ['speech', 'music']] as const)('offers %s and unspecified models only', (purpose, other) => {
+    const markup = audioCard(purpose, other);
+    expect(markup).toContain(`>${purpose}<`);
+    expect(markup).toContain('>any<');
+    expect(markup).not.toContain(`>${other}<`);
+    expect(markup).toMatch(/disabled=""[^>]*>确认生成/);
+    expect(audioCard(purpose, 'any')).not.toMatch(/disabled=""[^>]*>确认生成/);
+  });
+
+  it('keeps older approvals usable but disables confirmation of a removed model', () => {
+    const markup = audioCard(undefined, 'removed');
+    expect(markup).toContain('>music<');
+    expect(markup).toContain('>speech<');
+    expect(markup).toMatch(/disabled=""[^>]*>确认生成/);
+  });
+});
+
 describe('AgentApprovalCard provider catalog', () => {
   it('renders only one page with search, categories, paging and the selection limit', () => {
     const markup = render(step());

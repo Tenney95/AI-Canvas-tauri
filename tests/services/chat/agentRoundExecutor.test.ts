@@ -91,6 +91,20 @@ describe('provider approval round parity', () => {
     expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ summary: expect.stringContaining('失效') }));
   });
 
+  it.each(['music', 'speech'] as const)('passes only the requested %s purpose to the audio model picker', (audioPurpose) => {
+    const execute = arrangeMedia('audio');
+    const context = { taskId: 'task-round', projectId: 'project-1', conversationId: 'conversation-1', mode: 'collaborative' as const };
+    const call = { callId: 'choose-audio', toolId: 'media_generate', input: {
+      kind: 'audio', audioPurpose, prompt: 'private prompt', deliveryMode: 'chat',
+    } };
+    const result = prepareAgentToolCall(call, context);
+    if (!result.ok) throw new Error('media preparation failed');
+    const approval = prepareApprovalInput(result.prepared, 'generate', 'collaborative');
+    expect(approval.inputRequest).toEqual({ kind: 'media_model', mediaKind: 'audio', audioPurpose });
+    expect(approval.prepared.input).not.toHaveProperty('modelRef');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, '', 42, { model: 'x' }])('rejects missing or malformed media selections: %j', (value) => {
     const execute = arrangeMedia();
     const context = { taskId: 'task-round', projectId: 'project-1', conversationId: 'conversation-1', mode: 'collaborative' as const };

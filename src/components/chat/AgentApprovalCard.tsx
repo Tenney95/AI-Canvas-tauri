@@ -108,6 +108,7 @@ function ApprovalCardContent({
     const groups = new Map<string, MediaModelOption[]>();
     for (const model of mediaModelOptions) {
       if (model.mediaKind !== mediaModelRequest.mediaKind) continue;
+      if (mediaModelRequest.audioPurpose && model.audioPurpose && model.audioPurpose !== mediaModelRequest.audioPurpose) continue;
       const models = groups.get(model.groupName) ?? [];
       models.push(model);
       groups.set(model.groupName, models);
@@ -122,10 +123,12 @@ function ApprovalCardContent({
     models.some((model) => mediaModelAvailability[model.value]),
   );
   const selectedModelAvailable = !!selectedModelRef
-    && !!mediaModelAvailability[selectedModelRef];
+    && !!mediaModelAvailability[selectedModelRef]
+    && groupedModels.some(([, models]) => models.some((model) => model.value === selectedModelRef));
 
   const handleConfirm = () => {
-    if (approval.status !== 'pending' || (providerModelsRequest?.catalog && providerModelsRequest.catalog.expiresAt <= Date.now())
+    if (approval.status !== 'pending' || (needsModelSelection && !selectedModelAvailable)
+      || (providerModelsRequest?.catalog && providerModelsRequest.catalog.expiresAt <= Date.now())
       || (needsProviderSelection && (!selectedModelIds.length || selectedModelIds.length > maxSelection))) return;
     onResolve(approval.id, {
       approved: true,

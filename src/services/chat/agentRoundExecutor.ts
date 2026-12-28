@@ -929,6 +929,8 @@ export function prepareApprovalInput(
     inputRequest: {
       kind: 'media_model',
       mediaKind,
+      ...(mediaKind === 'audio' && (input.audioPurpose === 'music' || input.audioPurpose === 'speech')
+        ? { audioPurpose: input.audioPurpose } : {}),
     },
   };
 }
