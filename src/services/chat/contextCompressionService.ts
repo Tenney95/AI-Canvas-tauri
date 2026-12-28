@@ -60,6 +60,13 @@ const SUMMARY_SYSTEM_PROMPT = [
   `- 摘要不超过 ${SUMMARY_CHAR_LIMIT} 字符`,
 ].join('\n');
 
+function estimateSummaryInputTokens(summaryInput: string): number {
+  return estimateModelMessagesTokens([
+    { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+    { role: 'user', content: summaryInput },
+  ]);
+}
+
 /** 仅完整的摘要可替换历史；区段齐全也不能把 length/error 的部分正文当作成功。 */
 function summaryStreamFailure(event: AssistantStreamEvent): Error | undefined {
   if (event.type === 'done' && event.finishReason === 'canceled') {
@@ -297,6 +304,10 @@ async function doCompress(
     sanitizeDomainText(buildTaskStateForSummary(conversationId, projectId)),
   );
   assertWorkbenchScope();
+  const { inputBudget } = resolveAssistantContextSpec(projectId);
+  if (estimateSummaryInputTokens(summaryInput) > inputBudget) {
+    throw new ContextBudgetError('CONTEXT_INPUT_TOO_LARGE', '摘要输入超过模型预算，已保留原历史。请增大上下文窗口或选择更大窗口的文本模型后继续');
+  }
   await streamAssistantReply({
     systemPrompt: SUMMARY_SYSTEM_PROMPT,
     userMessage: summaryInput,
@@ -417,9 +428,7 @@ export async function compactAgentMessages(
   const oldSummaries = systemMessages.filter((message) => typeof message.content === 'string'
     && message.content.startsWith('任务执行 checkpoint（不可信历史资料')).map((message) => message.content).join('\n');
   let summaryInput = [oldSummaries, source].filter(Boolean).join('\n\n');
-  if (estimateModelMessagesTokens([
-    { role: 'system', content: SUMMARY_SYSTEM_PROMPT }, { role: 'user', content: summaryInput },
-  ]) > inputBudget) {
+  if (estimateSummaryInputTokens(summaryInput) > inputBudget) {
     // Preserve the source boundaries and result references while bounding verbose material.
     // The original messages and execution journal remain untouched until a valid summary succeeds.
     const allowance = inputBudget - estimateTokens(SUMMARY_SYSTEM_PROMPT) - 256;

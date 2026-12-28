@@ -29,6 +29,7 @@ import { prepareAgentTaskResume, runAgentLoop, runAgentTask } from '../../../src
 import { fingerprintToolInput } from '../../../src/services/chat/agentCheckpointService';
 import { clearAgentToolRegistryForTests, registerAgentTool } from '../../../src/services/chat/toolRegistry';
 import { buildLearnedPromptContext } from '../../../src/services/chat/promptLearningService';
+import { subscribeAgentLifecycle } from '../../../src/services/chat/agentLifecycle';
 import * as memoryRetrieval from '../../../src/services/chat/memoryRetrieval';
 import { WORKBENCH_AGENT_READ_TOOLS } from '../../../src/services/episodeWorkspaceScope';
 import { captureLegacyProjectExpectedContext } from '../../../src/services/projectExecutionContext';
@@ -304,6 +305,91 @@ describe('episode conversation compression recovery', () => {
     const original = structuredClone(messages);
     await expect(compactAgentMessages('task-1', messages, user, new AbortController().signal)).rejects.toThrow();
     expect(messages).toEqual(original);
+  });
+});
+
+describe('conversation summary input budget', () => {
+  function setWindow(contextWindow: number) {
+    useAppStore.setState(({ config }) => ({ config: {
+      ...config, generalModels: config.generalModels?.map((model) => ({ ...model, contextWindow })),
+    } }));
+  }
+
+  it('counts the prompt, previous summary and task state, allowing an exact fit after increasing the window', async () => {
+    const previous: ConversationContextSummary = {
+      text: summary(), coveredUntilMessageId: 'message-0', coveredUntilTimestamp: 0,
+      coveredMessageCount: 1, estimatedTokens: 100, updatedAt: 1, formatVersion: 2,
+    };
+    const update = vi.fn();
+    useAppStore.setState(({ conversations }) => ({
+      conversations: conversations.map((item) => ({ ...item, contextSummary: previous })),
+      updateConversation: update,
+    }));
+    const messages = Array.from({ length: 12 }, (_, i) => chat(i + 1, i % 2 ? 'assistant' : 'user', '文'.repeat(200)));
+    loadMessages.mockResolvedValue({ messages, total: messages.length });
+    await compressConversationContext('conversation-1');
+    const { systemPrompt, userMessage } = stream.mock.calls[0][0];
+    expect(userMessage).toContain(previous.text);
+    expect(userMessage).toContain('生成分镜');
+    const tokens = estimateModelMessagesTokens([
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userMessage },
+    ]);
+    const { outputBudget } = resolveAssistantContextSpec('project-1');
+    stream.mockClear();
+    update.mockClear();
+
+    setWindow(tokens + outputBudget - 1);
+    expect(resolveAssistantContextSpec('project-1').inputBudget).toBe(tokens - 1);
+    await expect(compressConversationContext('conversation-1')).rejects.toMatchObject({
+      code: 'CONTEXT_INPUT_TOO_LARGE', message: expect.stringContaining('窗口'),
+    });
+    expect(stream).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(useAppStore.getState().conversations[0].contextSummary).toBe(previous);
+
+    setWindow(tokens + outputBudget);
+    await expect(compressConversationContext('conversation-1')).resolves.toMatchObject({ coveredMessageCount: 5 });
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops forced compression before calling the selected episode model when only the history is oversized', async () => {
+    await configureEpisodeContext();
+    setWindow(2048);
+    const messages = Array.from({ length: 16 }, (_, i) => chat(i + 1, i % 2 ? 'assistant' : 'user', '长'.repeat(421)));
+    const original = structuredClone(messages);
+    loadMessages.mockResolvedValue({ messages, total: messages.length });
+    await expect(assembleAgentContext({
+      conversationId: 'conversation-1', projectId: 'episode-1', systemPrompt: '规则', userMessage: '继续',
+    })).rejects.toMatchObject({ code: 'CONTEXT_COMPRESSION_FAILED', message: expect.stringContaining('窗口') });
+    expect(stream).not.toHaveBeenCalled();
+    expect(messages).toEqual(original);
+    expect(useAppStore.getState().conversations[0].contextSummary).toBeUndefined();
+  });
+
+  it('skips an oversized background summary without interrupting an in-budget conversation', async () => {
+    setWindow(2048);
+    useAppStore.setState({ agentTasks: [task({ goal: '意'.repeat(500) })] });
+    const messages = Array.from({ length: 12 }, (_, i) => chat(i + 1, i % 2 ? 'assistant' : 'user', '字'.repeat(60)));
+    loadMessages.mockResolvedValue({ messages, total: messages.length });
+    const end = vi.fn();
+    const stop = subscribeAgentLifecycle((event) => {
+      if (event.type === 'context.compression' && event.phase === 'end') end(event.outcome);
+    });
+    try {
+      const result = await assembleAgentContext({
+        conversationId: 'conversation-1', projectId: 'project-1', systemPrompt: '规则', userMessage: '继续',
+      });
+      expect(result.forcedCompression).toBe(false);
+      expect(result.messages.at(-1)?.content).toBe('继续');
+      await vi.waitFor(() => expect(end).toHaveBeenCalledTimes(1));
+      expect(end).toHaveBeenCalledWith('failed');
+      expect(stream).not.toHaveBeenCalled();
+      expect(useAppStore.getState().conversations[0].contextSummary).toBeUndefined();
+    } finally {
+      stop();
+    }
   });
 });
 
