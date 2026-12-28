@@ -310,6 +310,60 @@ describe('外部草稿的独立窗口交接', () => {
   });
 });
 
+describe('会话消息统计', () => {
+  beforeEach(() => {
+    historyMocks.saveConversation.mockClear();
+    historyMocks.persistMessage.mockClear();
+  });
+
+  it('新增消息和清空时同步持久化总数与最近时间，保留模式和置顶', () => {
+    const chat = { ...conversation('totals', 1), messageCount: 0, agentMode: 'plan' as const, pinned: true };
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    const state = useAppStore.getState();
+    state.addMessage({ ...message('q', chat.id), timestamp: 5, role: 'user', content: '脚本 /Users/qa/clip.mov' });
+    expect(historyMocks.saveConversation).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: chat.id, messageCount: 1, lastMessageAt: 5, lastMessagePreview: '脚本 [本地路径]',
+    }));
+    state.addMessage({ ...message('a', chat.id), timestamp: 6, content: '', status: 'streaming' });
+    expect(historyMocks.saveConversation).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: chat.id, messageCount: 2, lastMessageAt: 6, agentMode: 'plan', pinned: true,
+    }));
+    expect(historyMocks.persistMessage).toHaveBeenCalledTimes(2);
+    state.clearMessages();
+    expect(historyMocks.saveConversation).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: chat.id, messageCount: 0, lastMessageAt: undefined, lastMessagePreview: undefined, agentMode: 'plan', pinned: true,
+    }));
+  });
+
+  it('首次加载用分页总数修正旧统计，不把当前页长度当作消息总数', async () => {
+    const chat = { ...conversation('older-count', 10), lastMessageAt: 4 };
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    const latest = { ...message('last', chat.id), timestamp: 40 };
+    historyMocks.loadMessages.mockResolvedValue({ messages: [latest], total: 301, oldest: { id: latest.id, sequence: 300 } });
+    await useAppStore.getState().loadConversationMessages(chat.id);
+    const restored = useAppStore.getState().conversations[0];
+    expect(restored).toMatchObject({ messageCount: 301, lastMessageAt: 40, updatedAt: 40 });
+    expect(historyMocks.saveConversation).toHaveBeenCalledWith(restored);
+    expect(useAppStore.getState().chatHistoryPage?.remaining).toBe(300);
+    await useAppStore.getState().loadConversationMessages(chat.id);
+    expect(historyMocks.saveConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('旧分页和手动持久化的媒体消息不覆盖内存中的更新', async () => {
+    const chat = conversation('manual', 1);
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    let finish!: (value: HistoryPage) => void;
+    historyMocks.loadMessages.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const pending = useAppStore.getState().loadConversationMessages(chat.id);
+    useAppStore.getState().addMessage({ ...message('manual-image', chat.id), timestamp: 5 }, { persistence: 'manual' });
+    finish({ messages: [message('old', chat.id)], total: 30 });
+    await pending;
+    expect(useAppStore.getState().conversations[0]).toMatchObject({ messageCount: 2, lastMessageAt: 5 });
+    expect(historyMocks.saveConversation).not.toHaveBeenCalled();
+    expect(historyMocks.persistMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('chat conversation restoration', () => {
   it('rejects a delayed selection from another project without replacing the current draft', () => {
     const old = conversation('conv-old-project', 1);

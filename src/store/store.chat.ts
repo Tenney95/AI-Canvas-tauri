@@ -25,7 +25,7 @@ import { setConversationCreationProfileCAS } from '../services/indexedDbService'
 import { captureCreationProfile } from '../services/creationProfiles/creationProfileService';
 import { normalizeTeamProfile } from '../services/chat/teams/teamProfileService';
 import { normalizeCreationProfileSelection } from '../services/creationProfiles/creationProfileManifest';
-import { createConversationBranch } from '../services/chat/conversationBranchService';
+import { createConversationBranch, sanitizeConversationBranchText } from '../services/chat/conversationBranchService';
 import { normalizeConversationWorkbenchTarget } from '../services/chat/workbenchConversationScope';
 import { readEpisodeWorkspaceScope } from '../services/episodeWorkspaceScope';
 import { configValuesEqual } from '../services/configPatch';
@@ -207,6 +207,11 @@ function persistConv(c: ChatConversation) {
   chatHistoryService.saveConversation(c).catch((e) =>
     console.warn('[chat.persist] 会话保存失败:', e),
   );
+}
+
+function messagePreview(content: string): string {
+  const safe = sanitizeConversationBranchText(content.replace(/\bBearer\s+\S+/gi, '[已脱敏凭据]'));
+  return safe.length > 60 ? safe.slice(0, 60) + '…' : safe;
 }
 
 function persistMsg(m: ChatMessage, projectId: string) {
@@ -683,7 +688,16 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       if (request !== messageLoadSequence || current.currentProjectId !== projectId
         || current.activeConversationId !== conversationId || !conversation
         || !isConversationInCurrentChatScope(current, conversation)) return;
+      // 旧版本只在修改模式等设置时保存统计。首次读取以全量计数为准，避开并发新消息。
+      const last = messages.at(-1);
+      const restored = last?.conversationId === conversationId && !conversation.deletedAt && total > conversation.messageCount
+        && last.timestamp >= (conversation.lastMessageAt ?? 0)
+        && !current.messages.some((item) => item.conversationId === conversationId)
+        ? { ...conversation, messageCount: total, lastMessageAt: last.timestamp, updatedAt: Math.max(conversation.updatedAt, last.timestamp) }
+        : undefined;
+      if (restored) persistConv(restored);
       set((state) => ({
+        ...(restored ? { conversations: state.conversations.map((item) => item === conversation ? restored : item) } : {}),
         chatHistoryPage: oldest && total > messages.length
           ? { conversationId, oldest, remaining: total - messages.length, messages: [], loading: false } : null,
         messages: [
@@ -777,8 +791,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
                   ...c,
                   messageCount: c.messageCount + 1,
                   lastMessageAt: message.timestamp,
-                  lastMessagePreview:
-                    message.content.slice(0, 60) + (message.content.length > 60 ? '…' : ''),
+                  lastMessagePreview: messagePreview(message.content),
                   updatedAt: Date.now(),
                 }
               : c,
@@ -790,7 +803,10 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       };
     });
     if (options?.persistence === 'manual') return;
-    const projectId = resolveMessageProjectId(get(), message.conversationId);
+    const state = get();
+    const conversation = state.conversations.find((item) => item.id === message.conversationId);
+    if (conversation && !conversation.deletedAt) persistConv(conversation);
+    const projectId = conversation?.projectId ?? resolveMessageProjectId(state, message.conversationId);
     if (projectId) persistMsg(message, projectId);
   },
 
@@ -843,12 +859,14 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       const conversations = convId
         ? s.conversations.map((c) =>
             c.id === convId
-              ? { ...c, messageCount: 0, lastMessagePreview: undefined, updatedAt: Date.now() }
+              ? { ...c, messageCount: 0, lastMessageAt: undefined, lastMessagePreview: undefined, updatedAt: Date.now() }
               : c,
           )
         : s.conversations;
       return { messages: [], conversations, chatHistoryPage: null };
     });
+    const cleared = convId && get().conversations.find((item) => item.id === convId);
+    if (cleared && !cleared.deletedAt) persistConv(cleared);
   },
 
   setActiveRequestAbort: (ctrl) => set({ activeRequestAbort: ctrl }),
