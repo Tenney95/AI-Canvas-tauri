@@ -21,6 +21,7 @@ describe('canvas controls and motion', () => {
     ['ui-kit-selection', /\.ui-tabs__indicator\[data-travel\]/, 'transform'],
     ['prompt', /\.(prompt-submit-wrap|image-batch-clip|image-batch-menu)\b/, 'transform'],
     ['mention-picker', /\.mention-(dropdown|picker)\b/, 'transform'],
+    ['ui-kit-scrollbar', /\.ui-scrollbar__thumb.*::before/, 'transform'],
     ['sidebar', /\.sidebar-floating\b/, 'translate'],
     ['range-controls', /::-(webkit-slider-thumb|moz-range-thumb)/, 'transform'],
   ] as const)('keeps %s %s transitions off layout properties', (file, selector, movement) => {
