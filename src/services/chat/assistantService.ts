@@ -312,6 +312,7 @@ export async function runStreamingPipeline(
     ],
   );
   let fullContent = '';
+  let streamFailed = false;
   const proposedToolCalls: ProposedToolCall[] = [];
 
   try {
@@ -329,6 +330,7 @@ export async function runStreamingPipeline(
             callbacks.onReasoningDelta?.(event.delta);
             break;
           case 'error':
+            streamFailed = true;
             callbacks.onError(event.message);
             break;
           case 'tool.call.final':
@@ -386,6 +388,8 @@ export async function runStreamingPipeline(
       .find((intent): intent is MediaGenerationIntent => intent !== null);
     if (mediaIntent) callbacks.onMediaIntent?.(mediaIntent);
   } catch (err) {
+    // 流事件已将已收到的正文和失败状态交给调用方，不能再用部分正文把消息标为完成。
+    if (streamFailed) return;
     if (fullContent) {
       callbacks.onComplete(fullContent, []);
     } else {

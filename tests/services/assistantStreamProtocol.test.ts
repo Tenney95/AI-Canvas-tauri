@@ -133,6 +133,18 @@ describe('plugin Responses execution', () => {
       activeSourceDigest: plugin.sourceDigest, activeRevisionDigest: plugin.revisionDigest, dependencyFingerprint: 'c'.repeat(64), modelProtocols: plugin.manifest.contributes.modelProtocols });
     return plugin;
   }
+  it('reports one terminal failure when the plugin parser buffers its completion event', async () => {
+    install();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 400 })));
+    const onEvent = vi.fn();
+    await expect(streamAssistantReply({ systemPrompt: '', userMessage: '你好', tools: [], onEvent })).rejects.toThrow();
+    expect(onEvent.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ type: 'start' }),
+      expect.objectContaining({ type: 'error', code: 'HTTP_ERROR', retryable: false }),
+      { type: 'done', finishReason: 'error' },
+    ]);
+  });
+
   it.each([false, true])('routes plugin selection through Responses and preserves five images (nonStream=%s)', async (nonStream) => {
     install();
     const payload = { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '五图分析' }] }] };
@@ -549,6 +561,44 @@ describe('assistant custom protocol boundary', () => {
     expect(onEvent).toHaveBeenCalledWith({ type: 'done', finishReason: 'error' });
     expect(onEvent).not.toHaveBeenCalledWith({ type: 'done', finishReason: 'stop' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: 400, nonStream: false },
+    { status: 429, nonStream: true },
+    { status: 503, nonStream: false },
+    { status: 503, nonStream: true },
+    { status: 204, nonStream: false },
+  ])('reports one terminal failure for HTTP $status (nonStream=$nonStream)', async ({ status, nonStream }) => {
+    configureAssistant();
+    const body = status === 204 ? null : JSON.stringify({ error: { message: '请求被拒 secret' } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status })));
+    const onEvent = vi.fn();
+    await expect(streamAssistantReply({ systemPrompt: '', userMessage: '你好', nonStream, onEvent })).rejects.toThrow();
+
+    expect(onEvent.mock.calls.map(([event]) => event)).toEqual([
+      expect.objectContaining({ type: 'start' }),
+      expect.objectContaining({ type: 'error', code: status === 204 ? 'NO_BODY' : 'HTTP_ERROR', retryable: status >= 500 }),
+      { type: 'done', finishReason: 'error' },
+    ]);
+    expect(JSON.stringify(onEvent.mock.calls)).not.toContain('secret');
+  });
+
+  it.each([false, true])('reports one terminal failure to legacy chat, keeping any delivered text (partial=%s)', async (partial) => {
+    configureAssistant();
+    const error = JSON.stringify({ error: { message: '请求被拒' } });
+    const response = partial
+      ? new Response('data: {"choices":[{"delta":{"content":"前半句"}}]}\n\ndata: ' + error + '\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } })
+      : new Response(error, { status: 400 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+    const onComplete = vi.fn();
+    const onError = vi.fn();
+    const onTextDelta = vi.fn();
+    await runStreamingPipeline('说明这段文字的含义', 'conversation-1', { onTextDelta, onComplete, onError });
+    expect(onTextDelta.mock.calls).toEqual(partial ? [['前半句']] : []);
+    expect(onError.mock.calls).toEqual([['请求被拒']]);
+    expect(onComplete).not.toHaveBeenCalled();
   });
 
   it.each(['text/event-stream', 'application/json'])('surfaces HTTP 200 provider errors in %s', async (contentType) => {

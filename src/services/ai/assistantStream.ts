@@ -371,10 +371,20 @@ export async function streamAssistantReply(options: StreamingCallOptions): Promi
     projectId,
   } = options;
 
-  // 解析器会先发错误事件，再抛异常；两条出口都要在交给消息层前脱敏。
-  const onEvent = (event: AssistantStreamEvent) => emitEvent(event.type === 'error'
-    ? { ...event, message: (usesVolcengineTos ? redactVolcengineErrorText : redactModelProtocolErrorText)(event.message, modelConfig.apiKey) }
-    : event);
+  // 解析器会先发错误再抛异常。保留首次错误的类型和重试标志，插件暂存的结束事件仍需补发。
+  let errorReported = false;
+  let finished = false;
+  const onEvent = (event: AssistantStreamEvent) => {
+    if (finished || (errorReported && event.type !== 'done')) return;
+    if (event.type === 'done') finished = true;
+    if (event.type === 'error') {
+      errorReported = true;
+      const redact = usesVolcengineTos ? redactVolcengineErrorText : redactModelProtocolErrorText;
+      emitEvent({ ...event, message: redact(event.message, modelConfig.apiKey) });
+      return;
+    }
+    emitEvent(event);
+  };
 
   const requestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   onEvent({ type: 'start', requestId, modelId: modelConfig.modelName });
