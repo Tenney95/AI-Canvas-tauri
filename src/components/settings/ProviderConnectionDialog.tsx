@@ -245,6 +245,7 @@ export default function ProviderConnectionDialog({
   const [protocolValid, setProtocolValid] = useState(true);
   const [categoryEditModelId, setCategoryEditModelId] = useState<string | null>(null);
   const [testSessionScope] = useState(() => connectionId || createConnectionId('custom-openai'));
+  const newConnectionIdRef = useRef<string | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const protocolDraftInvalidRef = useRef(false);
@@ -405,6 +406,7 @@ export default function ProviderConnectionDialog({
       const savedConfig = nextDefinition.kind === 'web-search'
         ? providerConfigs[nextDefinition.id]
         : undefined;
+      newConnectionIdRef.current = null;
       setDefinitionId(nextDefinition.id);
       setConnectionName(savedConfig?.name || nextDefinition.name);
       setChatApiProtocol(resolveChatApiProtocol(savedConfig?.chatApiProtocol));
@@ -900,9 +902,12 @@ export default function ProviderConnectionDialog({
       setCatalogMessage(error instanceof Error ? error.message : t('视频能力配置无效'));
       return;
     }
-    const nextConnectionId = isWebSearchProvider
-      ? definition.id
-      : connectionId || (definition.id === 'custom-openai' ? testSessionScope : createConnectionId(definition.id));
+    // 配置可能已经写入，凭据或工作流保存仍会报错。同一草稿重试时沿用原连接。
+    let nextConnectionId = isWebSearchProvider ? definition.id : connectionId;
+    if (!nextConnectionId) {
+      newConnectionIdRef.current ??= definition.id === 'custom-openai' ? testSessionScope : createConnectionId(definition.id);
+      nextConnectionId = newConnectionIdRef.current;
+    }
     const modelConfig = !usesModelPicker
       ? {}
       : {

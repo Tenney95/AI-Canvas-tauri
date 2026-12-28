@@ -922,6 +922,37 @@ describe('自定义连接未完成草稿保护', () => {
     expect(driver.confirm).not.toHaveBeenCalled();
   });
 
+  it('新建 Magpie 连接保存后收到临时凭据警告，重试只更新同一连接，另开草稿仍可新增', async () => {
+    const model: ProviderModelSelection = { id: 'text-a', name: 'Text A', category: 'text', provider: 'magpie' };
+    props = { ...props, connectionId: undefined, initialModelId: undefined, initialConfig: {
+      name: 'Magpie', catalogId: 'magpie', apiKey: 'fixture-key', baseUrl: 'https://gateway.example/v1',
+      selectedModels: [model], catalogModels: [model],
+    } };
+    driver.scope = { values: [], index: 0 };
+    render();
+    const save = vi.mocked(props.onSave);
+    save.mockRejectedValueOnce(new Error('配置已保存，但凭据存储不可用，API Key 仅本次会话有效'));
+    click('添加厂商');
+    await settle();
+    const [firstId, saved] = save.mock.calls[0];
+    expect(firstId).toMatch(/^magpie-/);
+    props = { ...props, providerConfigs: { [firstId]: saved } };
+    form().setConnectionName('更新后的连接');
+    render();
+    click('添加厂商');
+    await settle();
+    expect(save).toHaveBeenNthCalledWith(2, firstId, expect.objectContaining({
+      name: '更新后的连接', selectedModels: [expect.objectContaining({ provider: firstId, id: 'text-a' })],
+    }), undefined);
+
+    driver.scope = { values: [], index: 0 };
+    render();
+    click('添加厂商');
+    await settle();
+    expect(save.mock.calls[2][0]).toMatch(/^magpie-/);
+    expect(save.mock.calls[2][0]).not.toBe(firstId);
+  });
+
   it('新建自定义连接保存时复用试跑会话身份', async () => {
     props = { ...props, connectionId: undefined };
     driver.scope = { values: [], index: 0 };
