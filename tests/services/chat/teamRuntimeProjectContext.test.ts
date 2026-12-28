@@ -213,6 +213,36 @@ describe('团队项目租约与真实调用回执', () => {
     expect(useAppStore.getState().agentTasks.find((item) => item.id === taskId)?.teamRun?.callsUsed).toBe(0);
   });
 
+  it.each([
+    { inputTokens: 7, outputTokens: 3 }, { inputTokens: 0, outputTokens: 0 },
+    { inputTokens: 7, outputTokens: undefined }, { inputTokens: undefined, outputTokens: 3 },
+  ])('仅收到用量时结算已知字段，保持结果待核实且不重投 %#', async ({ inputTokens, outputTokens }) => {
+    const taskId = arrangeTeam();
+    const live = () => useAppStore.getState().agentTasks.find((item) => item.id === taskId)!;
+    const usageKnown = inputTokens !== undefined && outputTokens !== undefined;
+    let reservation = 0;
+    model.execute.mockImplementationOnce(async () => {
+      reservation = live().teamRun!.budgetTokensUsed;
+      throw new TeamModelReturnedError('未返回正文', { text: '', inputTokens, outputTokens, usageKnown }, undefined);
+    });
+    await expect(executeTeamRun(taskId, new AbortController().signal)).resolves.toBe('paused');
+    expect(reservation).toBeGreaterThan(10);
+    const task = live();
+    expect(task.dispatches?.[0]?.phase).toBe('outcome_unknown');
+    expect(task.dispatches?.[0]?.outcome).toBeUndefined();
+    expect(task.dispatches?.[0]?.materializationBlocked).toBeUndefined();
+    expect(task.teamRun).toMatchObject({ callsUsed: 1, usageKnown, budgetTokensUsed: usageKnown ? inputTokens + outputTokens : reservation,
+      usageReportedCalls: usageKnown ? 1 : 0, unknownUsageCalls: usageKnown ? 0 : 1 });
+    expect(task.teamRun?.inputTokens).toBe(inputTokens);
+    expect(task.teamRun?.outputTokens).toBe(outputTokens);
+    expect(task.teamRun?.stages[0]).toMatchObject({ status: 'failed', usageKnown, inputTokens, outputTokens });
+    expect(task.metrics).toMatchObject({ inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0 });
+    expect(model.saveArtifact).not.toHaveBeenCalled();
+    await expect(executeTeamRun(taskId, new AbortController().signal)).resolves.toBe('paused');
+    expect(model.execute).toHaveBeenCalledTimes(1);
+    expect(live().teamRun?.budgetTokensUsed).toBe(task.teamRun?.budgetTokensUsed);
+  });
+
   it('完整返回后本地长度/取消复核失败仍结算已知失败与实际用量，不自动修正重试', async () => {
     const taskId = arrangeTeam();
     model.execute.mockRejectedValueOnce(new TeamModelReturnedError('输出未完成', {

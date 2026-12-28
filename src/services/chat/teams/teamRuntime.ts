@@ -514,12 +514,13 @@ async function executeStage(taskId: string, revision: number, definition: StageD
         maxOutputChars: run.profile.maxOutputChars, signal, assertCurrent: assertLease, sensitive: run.source === 'script-workbench' }); }
       catch (error) {
         if (!(error instanceof TeamModelReturnedError)) throw error;
-        materializationBlocked = true;
+        materializationBlocked = error.knownCompleted !== undefined;
         returnedError = error; result = error.result;
       }
-      modelOutcome = returnedError && !returnedError.knownCompleted ? 'failed' : 'succeeded';
+      if (!returnedError || returnedError.knownCompleted) modelOutcome = 'succeeded';
+      else if (returnedError.knownCompleted === false) modelOutcome = 'failed';
       returnedUsage = result;
-      // 模型已经返回：先保存真实用量与派发回执，再决定是否接纳产物。
+      // 只有用量时继续走待核实回执，不能因收到用量就判定调用成功或失败。
       // 切集/暂停不能把已知调用改成 unknown 或把已报告用量抹掉。
       await mutateTeamRun(taskId, revision, (current) => {
         current.usageReportedCalls += result.usageKnown ? 1 : 0;
@@ -537,7 +538,7 @@ async function executeStage(taskId: string, revision: number, definition: StageD
         inputTokens: (measured.metrics?.inputTokens ?? 0) + (result.inputTokens ?? 0),
         outputTokens: (measured.metrics?.outputTokens ?? 0) + (result.outputTokens ?? 0),
       } });
-      if (returnedError) { await settleAgentDispatch(taskId, dispatch, modelOutcome, { materializationBlocked: true }); throw returnedError; }
+      if (returnedError) throw returnedError;
       let text = result.text;
       let readerVerdict: boolean | undefined;
       try {

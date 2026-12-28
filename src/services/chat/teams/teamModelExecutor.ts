@@ -19,11 +19,11 @@ export interface TeamModelResult {
   usageKnown: boolean;
 }
 
-/** Provider 已明确返回，后续本地复核失败；事实只在运行时结算，不把正文写入错误摘要。 */
+/** 用量与调用结果分别结算。仅收到用量时 knownCompleted 为 undefined，仍需核实结果。 */
 export class TeamModelReturnedError extends Error {
   readonly result: TeamModelResult;
-  readonly knownCompleted: boolean;
-  constructor(message: string, result: TeamModelResult, knownCompleted: boolean, options?: ErrorOptions) {
+  readonly knownCompleted: boolean | undefined;
+  constructor(message: string, result: TeamModelResult, knownCompleted: boolean | undefined, options?: ErrorOptions) {
     super(message, options); this.name = 'TeamModelReturnedError';
     this.result = result; this.knownCompleted = knownCompleted;
   }
@@ -176,6 +176,11 @@ export async function executeTeamModel(input: {
     return result;
   } catch (error) {
     if (error instanceof TeamModelReturnedError) throw error;
+    if (inputTokens !== undefined || outputTokens !== undefined) {
+      const message = failure ?? (error instanceof Error ? error.message : '团队成员没有完成当前阶段');
+      throw new TeamModelReturnedError(message, { text: '', inputTokens, outputTokens,
+        usageKnown: inputTokens !== undefined && outputTokens !== undefined }, undefined, { cause: error });
+    }
     if (failure) throw new Error(failure, { cause: error });
     throw error;
   } finally { clearTimeout(timeout); input.signal.removeEventListener('abort', abort); }

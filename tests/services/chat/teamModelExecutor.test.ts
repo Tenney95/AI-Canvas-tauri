@@ -109,6 +109,33 @@ describe('团队模型明确返回后的用量事实', () => {
     expect(provider.stream).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { inputTokens: 7, outputTokens: 3 }, { inputTokens: 0, outputTokens: 0 },
+    { inputTokens: 7, outputTokens: undefined }, { inputTokens: undefined, outputTokens: 0 },
+  ])('收到用量后流抛错仍保留已知字段，不能确认执行结果 %#', async ({ inputTokens, outputTokens }) => {
+    const failure = new Error('未返回正文');
+    provider.stream.mockImplementationOnce(async (options: { onEvent: (event: unknown) => void }) => {
+      options.onEvent({ type: 'usage', inputTokens });
+      options.onEvent({ type: 'usage', outputTokens });
+      options.onEvent({ type: 'done', finishReason: 'error' });
+      throw failure;
+    });
+    const error = await executeTeamModel(input()).catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(TeamModelReturnedError);
+    expect(error).toMatchObject({ cause: failure, knownCompleted: undefined, result: { text: '', inputTokens,
+      outputTokens, usageKnown: inputTokens !== undefined && outputTokens !== undefined } });
+    expect(provider.stream).toHaveBeenCalledTimes(1);
+  });
+
+  it('无有效用量时保留原始异常，不采纳错误体字段', async () => {
+    const failure = Object.assign(new Error('调用失败'), { usage: { inputTokens: 7, outputTokens: 3 } });
+    provider.stream.mockImplementationOnce(async (options: { onEvent: (event: unknown) => void }) => {
+      options.onEvent({ type: 'usage', inputTokens: -1, outputTokens: 2.5 });
+      throw failure;
+    });
+    await expect(executeTeamModel(input())).rejects.toBe(failure);
+  });
+
   it('外部成员已返回但最终身份复核失败，仍保留原结果用量并报告已知失败', async () => {
     provider.hash.mockResolvedValueOnce('a'.repeat(64)).mockResolvedValueOnce('b'.repeat(64));
     provider.external.mockResolvedValueOnce({ text: '外部候选', inputTokens: 11, outputTokens: 22, usageKnown: true });
