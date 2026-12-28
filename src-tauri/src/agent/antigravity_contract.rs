@@ -233,6 +233,8 @@ fn flatten_select_options(value: &Value) -> Result<Vec<(String, String)>, String
 #[derive(Clone, Debug, Default)]
 pub struct ParsedConfigOptions {
     pub model_config_id: Option<String>,
+    /// Explicit selection only. Discovery's first-entry fallback is not an acknowledgement.
+    pub current_model_id: Option<String>,
     pub thought_config_id: Option<String>,
     pub models: Vec<Model>,
     pub thought_levels: Vec<String>,
@@ -299,7 +301,8 @@ pub fn parse_session_models(result: &Value) -> Result<ParsedConfigOptions, Strin
         }
     }
 
-    // Legacy ACP `models` fallback when `configOptions` has no model selector.
+    // Legacy models may supply discovery entries, but cannot confirm a cleared selector.
+    let model_cleared = parsed.model_config_id.is_some() && parsed.models.is_empty();
     if parsed.models.is_empty() {
         if let Some(legacy) = result.get("models").and_then(Value::as_object) {
             let current = legacy.get("currentModelId").and_then(Value::as_str);
@@ -333,8 +336,12 @@ pub fn parse_session_models(result: &Value) -> Result<ParsedConfigOptions, Strin
         }
     }
 
-    if !parsed.models.is_empty() && !parsed.models.iter().any(|model| model.is_default) {
-        parsed.models[0].is_default = true;
+    if let Some(current) = parsed.models.iter().find(|model| model.is_default) {
+        if !model_cleared {
+            parsed.current_model_id = Some(current.id.clone());
+        }
+    } else if let Some(first) = parsed.models.first_mut() {
+        first.is_default = true;
     }
 
     Ok(parsed)
@@ -472,6 +479,27 @@ mod tests {
             Some("Extra")
         );
         assert!(parsed.models[0].resolve_effort(Some("Unknown")).is_err());
+    }
+
+    #[test]
+    fn distinguishes_a_reported_model_from_the_catalog_fallback() {
+        let mut reply = json!({ "models": {
+            "availableModels": [{ "modelId": "a" }], "currentModelId": "b"
+        } });
+        let options = parse_session_models(&reply).unwrap();
+        assert!(options.models[0].is_default);
+        assert_eq!(options.current_model_id, None);
+
+        reply["models"]["currentModelId"] = json!("a");
+        let options = parse_session_models(&reply).unwrap();
+        assert_eq!(options.current_model_id.as_deref(), Some("a"));
+
+        reply["configOptions"] = json!([{
+            "id": "model", "type": "select", "currentValue": "a", "options": []
+        }]);
+        let options = parse_session_models(&reply).unwrap();
+        assert!(options.models[0].is_default);
+        assert_eq!(options.current_model_id, None);
     }
 
     #[test]

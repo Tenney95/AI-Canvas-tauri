@@ -577,6 +577,102 @@ fn build_prompt_text(request: &AntigravityRequest, used_system_prompt: bool) -> 
     sections.join("\n\n")
 }
 
+// Re-select at most once, entirely before session/prompt. A failed RPC is never retried.
+fn configure_session(
+    session_id: &str,
+    setup_result: &Value,
+    model_id: &str,
+    effort: Option<&str>,
+    mut rpc: impl FnMut(&str, Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    const MODEL: &str = "ANTIGRAVITY_MODEL_UNSUPPORTED";
+    const EFFORT: &str = "ANTIGRAVITY_EFFORT_UNSUPPORTED";
+
+    let initial = contract::parse_session_models(setup_result)?;
+    let legacy = initial.model_config_id.is_none() && setup_result.get("models").is_some();
+    let mut model_key = initial
+        .model_config_id
+        .as_deref()
+        .unwrap_or("model")
+        .to_owned();
+    let mut mismatch = MODEL;
+    for retry in [false, true] {
+        let reply = if legacy {
+            rpc(
+                "session/set_model",
+                json!({ "sessionId": session_id, "modelId": model_id }),
+            )?
+        } else {
+            rpc(
+                "session/set_config_option",
+                json!({
+                    "sessionId": session_id, "configId": model_key, "value": model_id
+                }),
+            )?
+        };
+        let selected = contract::parse_session_models(&reply)?;
+        if let Some(key) = &selected.model_config_id {
+            model_key.clone_from(key);
+        }
+        // Older servers return {}. Silence must not clear an earlier conflict.
+        if (retry || reply.get("configOptions").is_some() || reply.get("models").is_some())
+            && selected.current_model_id.as_deref() != Some(model_id)
+        {
+            mismatch = MODEL;
+            continue;
+        }
+        let Some(level) = effort else { return Ok(()) };
+        let choices = if reply.get("configOptions").is_some() {
+            Some(&selected)
+        } else if legacy && setup_result.get("configOptions").is_some() {
+            Some(&initial)
+        } else {
+            None
+        };
+        let key = match choices {
+            Some(options) => {
+                let Some(id) = options.thought_config_id.as_deref().filter(|id| {
+                    !id.is_empty() && options.thought_levels.iter().any(|v| v == level)
+                }) else {
+                    mismatch = EFFORT;
+                    continue;
+                };
+                id
+            }
+            None => "thought_level",
+        };
+        let reply = rpc(
+            "session/set_config_option",
+            json!({
+                "sessionId": session_id, "configId": key, "value": level
+            }),
+        )?;
+        let applied = contract::parse_session_models(&reply)?;
+        if let Some(key) = &applied.model_config_id {
+            model_key.clone_from(key);
+        }
+        // A strength change can silently reset the model. Check both on this last reply.
+        let reports_options = reply.get("configOptions").is_some();
+        let reports_model = reports_options || reply.get("models").is_some();
+        let must_confirm = retry && (!legacy || mismatch == EFFORT);
+        if must_confirm && !reports_model {
+            continue;
+        }
+        if reports_model && applied.current_model_id.as_deref() != Some(model_id) {
+            mismatch = MODEL;
+            continue;
+        }
+        if (reports_options || must_confirm)
+            && applied.current_thought_level.as_deref() != Some(level)
+        {
+            mismatch = EFFORT;
+            continue;
+        }
+        return Ok(());
+    }
+    Err(mismatch.into())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     binary: &Path,
@@ -673,7 +769,7 @@ pub fn execute(
         Ok((session_id, res))
     };
 
-    let (session_id, mut setup_result) = match open_session(&mut client, &mut used_system_prompt) {
+    let (session_id, setup_result) = match open_session(&mut client, &mut used_system_prompt) {
         Ok(pair) => pair,
         Err(error)
             if api_key_mode
@@ -692,61 +788,13 @@ pub fn execute(
     };
     client.active_session_id = Some(session_id.clone());
 
-    let mut parsed_options = contract::parse_session_models(&setup_result)?;
-    if let Some(model_config_id) = parsed_options
-        .model_config_id
-        .clone()
-        .or_else(|| setup_result.get("models").is_none().then(|| "model".to_owned()))
-    {
-        let updated = client.rpc_raw(
-            "session/set_config_option",
-            json!({
-                "sessionId": session_id,
-                "configId": model_config_id,
-                "value": request.model_id
-            }),
-            api_key_mode,
-            false,
-        )?;
-        setup_result = updated;
-        parsed_options = contract::parse_session_models(&setup_result)?;
-    } else if setup_result.get("models").is_some() {
-        let _ = client.rpc_raw(
-            "session/set_model",
-            json!({
-                "sessionId": session_id,
-                "modelId": request.model_id
-            }),
-            api_key_mode,
-            false,
-        )?;
-    }
-
-    if let Some(effort) = request.effort.as_deref() {
-        let has_config_options = setup_result.get("configOptions").is_some();
-        let thought_config_id = parsed_options
-            .thought_config_id
-            .as_deref()
-            .or_else(|| (!has_config_options).then_some("thought_level"));
-        if let Some(config_id) = thought_config_id {
-            if parsed_options.thought_levels.is_empty()
-                || parsed_options.thought_levels.iter().any(|v| v == effort)
-            {
-                let _ = client.rpc_raw(
-                    "session/set_config_option",
-                    json!({
-                        "sessionId": session_id,
-                        "configId": config_id,
-                        "value": effort
-                    }),
-                    api_key_mode,
-                    false,
-                )?;
-            } else {
-                return Err("ANTIGRAVITY_EFFORT_UNSUPPORTED".into());
-            }
-        }
-    }
+    configure_session(
+        &session_id,
+        &setup_result,
+        &request.model_id,
+        request.effort.as_deref(),
+        |method, params| client.rpc_raw(method, params, api_key_mode, false),
+    )?;
 
     client.pending.clear();
     emit_progress(channel, request, started, "running", 0);
@@ -881,6 +929,122 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options(model: &str, effort: &str) -> Value {
+        json!({ "configOptions": [
+            { "id": "engine", "type": "select", "category": "model",
+              "currentValue": model, "options": [{ "value": "a" }, { "value": "b" }] },
+            { "id": "depth", "type": "select", "category": "thought_level",
+              "currentValue": effort, "options": [{ "value": "High" }, { "value": "Low" }] }
+        ] })
+    }
+
+    #[test]
+    fn reapplies_settings_once_if_effort_changed_the_model() {
+        let mut calls = Vec::new();
+        let result = configure_session(
+            "s",
+            &options("a", "Low"),
+            "b",
+            Some("High"),
+            |method, params| {
+                assert_eq!(method, "session/set_config_option");
+                assert_eq!(params["sessionId"], "s");
+                calls.push((params["configId"].clone(), params["value"].clone()));
+                Ok(match calls.len() {
+                    2 => options("a", "High"),
+                    4 => options("b", "High"),
+                    _ => options("b", "Low"),
+                })
+            },
+        );
+        assert_eq!(result, Ok(()));
+        let model = (json!("engine"), json!("b"));
+        let effort = (json!("depth"), json!("High"));
+        assert_eq!(calls, [model.clone(), effort.clone(), model, effort]);
+    }
+
+    #[test]
+    fn stops_after_one_retry_when_selected_values_still_do_not_match() {
+        for (state, expected, count) in [
+            (options("a", "High"), "ANTIGRAVITY_MODEL_UNSUPPORTED", 2),
+            (options("b", "Low"), "ANTIGRAVITY_EFFORT_UNSUPPORTED", 4),
+            (options("b", "Unknown"), "ANTIGRAVITY_EFFORT_UNSUPPORTED", 4),
+        ] {
+            let mut calls = 0;
+            let result = configure_session("s", &options("a", "Low"), "b", Some("High"), |_, _| {
+                calls += 1;
+                Ok(state.clone())
+            });
+            assert_eq!(result.as_ref().map_err(String::as_str), Err(expected));
+            assert_eq!(calls, count);
+        }
+    }
+
+    #[test]
+    fn never_sets_a_withdrawn_or_empty_effort_and_rejects_missing_confirmation() {
+        let mut missing = options("b", "Low");
+        missing["configOptions"].as_array_mut().unwrap().pop();
+        let mut empty = options("b", "Low");
+        empty["configOptions"][1]["options"] = json!([]);
+        for state in [empty, missing] {
+            let mut selectors = Vec::new();
+            let result = configure_session("s", &state, "b", Some("High"), |_, p| {
+                selectors.push(p["configId"].clone());
+                Ok(state.clone())
+            });
+            assert_eq!(
+                result.as_ref().map_err(String::as_str),
+                Err("ANTIGRAVITY_EFFORT_UNSUPPORTED")
+            );
+            assert_eq!(selectors, [json!("engine"), json!("engine")]);
+        }
+        let mut calls = 0;
+        let result = configure_session("s", &json!({}), "b", None, |_, _| {
+            calls += 1;
+            Ok(if calls == 1 {
+                options("a", "Low")
+            } else {
+                json!({})
+            })
+        });
+        assert_eq!(
+            result.as_ref().map_err(String::as_str),
+            Err("ANTIGRAVITY_MODEL_UNSUPPORTED")
+        );
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn supports_legacy_replies_but_does_not_retry_rpc_errors() {
+        let mut calls = Vec::new();
+        let result = configure_session(
+            "s",
+            &json!({ "models": {} }),
+            "b",
+            Some("Low"),
+            |method, p| {
+                calls.push((method.to_owned(), p));
+                Ok(json!({}))
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "session/set_model");
+        assert_eq!(calls[0].1["modelId"], "b");
+        assert_eq!(calls[1].1["configId"], "thought_level");
+        assert_eq!(calls[1].1["value"], "Low");
+        let mut count = 0;
+        let failed = configure_session("s", &json!({}), "b", None, |_, _| {
+            count += 1;
+            Err("ANTIGRAVITY_CANCELLED".into())
+        });
+        assert_eq!(
+            failed.as_ref().map_err(String::as_str),
+            Err("ANTIGRAVITY_CANCELLED")
+        );
+        assert_eq!(count, 1);
+    }
 
     #[test]
     fn parses_initialize_capabilities_and_rejects_wrong_protocol_version() {
