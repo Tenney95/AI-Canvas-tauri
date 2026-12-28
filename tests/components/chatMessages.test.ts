@@ -28,6 +28,7 @@ const hooks = vi.hoisted(() => ({
   container: null as HTMLDivElement | null,
   panelState: {} as AppState,
   executeManaged: vi.fn(),
+  assistantGroups: [] as NonNullable<ChatStateSnapshot['assistantModelGroups']>,
   estimateUsage: vi.fn((_messages: unknown, _summary: unknown, _model: unknown) => null),
   submit: vi.fn((_options: { content: string; conversationId: string; onProgress?: () => void }) => ({
     status: 'started', userMessageId: 'sent-user', assistantMessageId: 'sent-assistant',
@@ -117,7 +118,7 @@ vi.mock('../../src/services/ai/generationRuntime', () => ({
 vi.mock('../../src/services/chat/contextManager', () => ({ estimateConversationUsage: hooks.estimateUsage }));
 vi.mock('../../src/services/chat/detachedChatSyncController', () => ({
   executeManagedChatOperation: hooks.executeManaged,
-  buildChatModelCatalog: () => ({ assistantModelGroups: [], mediaModelOptions: [], mediaModelAvailability: {} }),
+  buildChatModelCatalog: () => ({ assistantModelGroups: hooks.assistantGroups, mediaModelOptions: [], mediaModelAvailability: {} }),
   createDetachedChatSyncController: () => ({ start: async () => {}, dispose: () => {} }),
 }));
 vi.mock('../../src/components/chat/ChatInput', () => ({ default: 'chat-input' }));
@@ -268,6 +269,7 @@ describe('ChatMessages', () => {
     hooks.container = null;
     hooks.submit.mockClear();
     hooks.estimateUsage.mockClear();
+    hooks.assistantGroups = [];
     frames.clear();
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       const id = ++nextFrame;
@@ -728,6 +730,31 @@ describe('ChatMessages', () => {
     input().onAssistantModelChange('ordinary');
     expect(updateConversation).toHaveBeenLastCalledWith('conversation-1', { executionSelection: { kind: 'single' } });
     expect(updateProjectSettings).toHaveBeenCalledWith({ defaultModels: { text: 'ordinary' } });
+  });
+
+  it.each([false, true])('内置模型的占用估算跟随当前窗口的目录，修改和清空后立即重算 (detached: %s)', (detached) => {
+    preparePanel([createMessage('m1', 'user', '检查占用')]);
+    hooks.effectsEnabled = false;
+    const id = 'apimart/gpt-5.4';
+    const groups = (contextWindow?: number): NonNullable<ChatStateSnapshot['assistantModelGroups']> => [{
+      id: 'apimart', name: 'APIMart', description: '', models: [
+        { value: 'apimart/other', provider: 'apimart', label: '同名', nodeTypes: ['ai-text'], contextWindow: 9999 },
+        { value: id, provider: 'apimart', label: '同名', nodeTypes: ['ai-text'], contextWindow },
+      ],
+    }];
+    const snapshot: ChatStateSnapshot = {
+      conversations: hooks.panelState.conversations, activeConversationId: 'conversation-1',
+      messages: hooks.panelState.messages, agentTasks: [], projectId: 'project', generalModels: [],
+      assistantModelId: id, assistantModelGroups: [], mediaModelOptions: [], nodes: [], skillOptions: [],
+      dramaAssets: { version: 2, characters: [], scenes: [], props: [] }, composerDraft: '', composerDrafts: {}, panelView: 'chat',
+    };
+    for (const contextWindow of [17000, 42000, undefined]) {
+      hooks.assistantGroups = groups(detached ? 8000 : contextWindow);
+      hooks.panelState = { ...hooks.panelState, config: { ...hooks.panelState.config, assistantModelId: id } };
+      renderPanel(detached ? { detached, detachedSnapshot: { ...snapshot, assistantModelGroups: groups(contextWindow) } } : {});
+      expect(hooks.estimateUsage).toHaveBeenLastCalledWith(expect.any(Array), undefined,
+        { modelId: id, name: '同名', contextWindow });
+    }
   });
 
   it.each([false, true])('uses the bound episode model and locks model and bundle controls (detached: %s)', (detached) => {

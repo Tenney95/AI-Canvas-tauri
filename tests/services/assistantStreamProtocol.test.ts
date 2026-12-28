@@ -9,6 +9,7 @@ import {
   type AssistantModelMessage,
 } from '../../src/services/ai/assistantStream';
 import { runAssistantPipeline, runStreamingPipeline } from '../../src/services/chat/assistantService';
+import { resolveAssistantContextSpec } from '../../src/services/chat/contextManager';
 import { parseRules } from '../../src/services/chat/rulesEngine';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../src/services/chat/assistantScope';
 import { useAppStore } from '../../src/store/useAppStore';
@@ -67,6 +68,37 @@ beforeEach(() => {
   protocolNative.desktop = false;
   protocolNative.invoke.mockReset();
   revokePluginProtocolPresets();
+});
+
+describe('内置文本模型的手动上下文窗口', () => {
+  it.each([
+    ['apimart', 'apimart/GEMINI_3.8_FLASH', 'gemini-3.8-flash'],
+    ['grsai', 'added-text', 'added-text'],
+    ['muse', 'muse-chat', 'muse-chat'],
+  ])('%s 的请求与裁剪使用同一设置，清空后恢复推断', (provider, id, modelId) => {
+    const ref = `${provider}/${modelId}`;
+    const select = (contextWindow?: number) => useAppStore.setState((state) => ({ config: {
+      ...state.config, assistantModelId: ref,
+      providers: { [provider]: {
+        name: provider, apiKey: provider === 'muse' ? '' : 'fixture', baseUrl: 'https://gateway.example/v1',
+        selectedModels: [{ provider, id, name: id, category: 'text', contextWindow }],
+      } },
+    } }));
+    select();
+    const inferred = resolveAssistantModel()?.contextSpec;
+    expect(inferred).toBeDefined();
+    expect(inferred?.source).not.toBe('declared');
+    select(17_000);
+    const expected = { contextWindow: 17_000, outputBudget: 2_125, source: 'declared' };
+    expect(resolveAssistantModel()?.contextSpec).toEqual(expected);
+    expect(resolveAssistantContextSpec()).toMatchObject({ ...expected, inputBudget: 14_875 });
+    select(2_048);
+    expect(resolveAssistantModel(undefined, ref)?.contextSpec?.contextWindow).toBe(2_048);
+    expect(resolveAssistantContextSpec(undefined, ref).inputBudget).toBe(1_024);
+    select();
+    expect(resolveAssistantModel()?.contextSpec).toEqual(inferred);
+    expect(resolveAssistantContextSpec()).toMatchObject(inferred!);
+  });
 });
 
 describe('按连接合并系统提示词', () => {

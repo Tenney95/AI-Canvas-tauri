@@ -1027,6 +1027,7 @@ describe('detached chat sync controller', () => {
               name: 'GPT-5.4',
               category: 'text',
               provider: 'apimart',
+              contextWindow: 17_000,
             }],
           },
         },
@@ -1038,7 +1039,7 @@ describe('detached chat sync controller', () => {
     expect(snapshot.assistantModelGroups).toEqual([
       expect.objectContaining({
         id: 'apimart',
-        models: [expect.objectContaining({ value: 'apimart/gpt-5.4' })],
+        models: [expect.objectContaining({ value: 'apimart/gpt-5.4', contextWindow: 17_000 })],
       }),
     ]);
     expect(JSON.stringify(snapshot)).not.toContain('provider-secret-key');

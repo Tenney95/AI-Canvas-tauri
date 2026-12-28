@@ -277,9 +277,10 @@ export default function ChatPanel({
     void saveConfig({ silent: true }).catch(() => {});
   }, [configHydrated, detached, saveConfig, updateConfig, emitAction]);
   const localModelCatalog = useMemo(() => buildChatModelCatalog({ config, workflows }), [config, workflows]);
-  const effectiveAssistantModelGroups = detached
-    ? (detachedSnapshot?.assistantModelGroups ?? [])
-    : localModelCatalog.assistantModelGroups;
+  const effectiveAssistantModelGroups = useMemo(
+    () => detached ? (detachedSnapshot?.assistantModelGroups ?? []) : localModelCatalog.assistantModelGroups,
+    [detached, detachedSnapshot?.assistantModelGroups, localModelCatalog.assistantModelGroups],
+  );
   const mediaModelOptions = useMemo(() => detached
     ? (detachedSnapshot?.mediaModelOptions ?? [])
     : localModelCatalog.mediaModelOptions, [detached, detachedSnapshot?.mediaModelOptions, localModelCatalog.mediaModelOptions]);
@@ -693,18 +694,22 @@ export default function ChatPanel({
   const contextUsage = useMemo(() => {
     if (!effectiveActiveConversationId) return null;
     const effectiveGeneralModelId = effectiveAssistantModelId?.replace(/^general\//, '');
-    const model = effectiveGeneralModels.find(
+    const general = effectiveGeneralModels.find(
       (item) => item.id === effectiveGeneralModelId && item.category === 'text',
-    ) ?? null;
+    );
+    const selected = !general && effectiveAssistantModelId
+      ? effectiveAssistantModelGroups.flatMap((group) => group.models).find((item) => item.value === effectiveAssistantModelId)
+      : undefined;
     return estimateConversationUsage(
       conversationMessages,
       effectiveActiveConversation?.contextSummary,
-      model,
+      general ?? (selected ? { name: selected.label, modelId: selected.value, contextWindow: selected.contextWindow } : null),
     );
   }, [
     effectiveActiveConversationId,
     effectiveAssistantModelId,
     effectiveGeneralModels,
+    effectiveAssistantModelGroups,
     effectiveActiveConversation?.contextSummary,
     conversationMessages,
   ]);

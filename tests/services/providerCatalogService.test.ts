@@ -957,6 +957,28 @@ describe('即梦登录后的模型目录与选择', () => {
   });
 });
 
+describe('内置文本模型的手动上下文窗口', () => {
+  it('区分连接中的同名模型，合并内置项和新增项并排除媒体残留字段', () => {
+    const config = { ...useAppStore.getInitialState().config, generalModels: [],
+      providers: Object.fromEntries(['apimart', 'grsai'].map((provider, i) => {
+        const selectedModels: ProviderModelSelection[] = [
+          { provider, id: 'gemini-3.8-flash', name: '内置', category: 'text', contextWindow: 17_000 + i },
+          { provider, id: 'added-text', name: '增加', category: 'text', contextWindow: 3_000 + i },
+          { provider, id: 'added-image', name: '图像', category: 'image', contextWindow: 6_000 },
+        ];
+        return [provider, { name: provider, apiKey: 'fixture', selectedModels }];
+      })) };
+    const options = getConfiguredModelGroups(config, 'ai-text').flatMap((group) => group.models);
+    expect(Object.fromEntries(options.map((m) => [m.value, m.contextWindow]))).toEqual({
+      'apimart/gemini-3.8-flash': 17_000, 'apimart/added-text': 3_000,
+      'grsai/gemini-3.8-flash': 17_001, 'grsai/added-text': 3_001,
+    });
+    const images = getConfiguredModelGroups(config, 'ai-image').flatMap((group) => group.models);
+    expect(images).toHaveLength(2);
+    expect(images.every((item) => !('contextWindow' in item))).toBe(true);
+  });
+});
+
 describe('内置模型手动改分类', () => {
   it.each([
     ['apimart', 'gemini-3.8-flash', 'text', 'image'],

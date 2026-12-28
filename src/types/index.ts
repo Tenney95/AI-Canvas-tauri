@@ -1044,6 +1044,7 @@ export interface ModelOption {
   label: string;              // 展示名
   description?: string;       // 简介
   inputModalities?: Array<'text' | 'image'>; // 可验证的输入模态
+  contextWindow?: number;     // 已选文本模型的上下文窗口，留空按模型 ID 推断
   icon?: string;              // 图标路径或内置图标名
   iconType?: 'image' | 'badge';
   badgeText?: string;

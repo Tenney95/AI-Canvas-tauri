@@ -149,6 +149,9 @@ function resolveAssistantModelById(assistantModelId: string): ResolvedModelConfi
     .find((model) => model.value === assistantModelId);
   if (!builtInModel) return null;
   const provider = config.providers[builtInModel.provider];
+  const contextSpec = resolveTextModelContextSpec({
+    modelId: builtInModel.value, contextWindow: builtInModel.contextWindow,
+  });
   if (builtInModel.provider === 'muse') {
     if (!provider || (provider.catalogId ?? 'muse') !== 'muse'
       || extractModelName(builtInModel.value, 'muse') !== MUSE_TEXT_MODEL) return null;
@@ -164,7 +167,7 @@ function resolveAssistantModelById(assistantModelId: string): ResolvedModelConfi
       supportsVision: builtInModel.inputModalities?.includes('image') ?? true,
       supportsTools: false,
       transport: 'muse-webview',
-      contextSpec: resolveTextModelContextSpec({ modelId: builtInModel.value }),
+      contextSpec,
       connectionBaseUrl: provider.baseUrl, connectionCatalogId: provider.catalogId,
     };
   }
@@ -181,7 +184,7 @@ function resolveAssistantModelById(assistantModelId: string): ResolvedModelConfi
     protocol: getModelProtocolPreset('openai-chat'),
     chatApiProtocol: resolveChatApiProtocol(provider.chatApiProtocol),
     usesChatApiProtocol: true,
-    contextSpec: resolveTextModelContextSpec({ modelId: builtInModel.value }),
+    contextSpec,
     connectionBaseUrl: provider.baseUrl, connectionCatalogId: provider.catalogId,
     supportsVision: selectedTextInputModalities(provider.selectedModels, builtInModel.provider, modelName)
       ?.includes('image') ?? isVisionCapableTextModel(assistantModelId),

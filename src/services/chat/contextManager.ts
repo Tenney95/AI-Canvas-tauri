@@ -107,7 +107,9 @@ export function resolveAssistantContextSpec(projectId?: string, modelId?: string
     if (generalModel) return toAssistantContextSpec(generalModel);
     const configuredModel = configuredModels.find((item) => item.value === candidate);
     if (configuredModel) {
-      return toAssistantContextSpec({ modelId: configuredModel.value, name: configuredModel.label });
+      return toAssistantContextSpec({
+        modelId: configuredModel.value, name: configuredModel.label, contextWindow: configuredModel.contextWindow,
+      });
     }
   }
   return toAssistantContextSpec(null);

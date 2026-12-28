@@ -766,6 +766,12 @@ function providerConfigIdForGroup(groupId: string): string {
   return groupId === 'runninghub' ? 'runninghub-model' : groupId;
 }
 
+function selectedTextContext(model: ProviderModelSelection): Pick<ModelOption, 'contextWindow'> {
+  return model.category === 'text' && model.contextWindow !== undefined
+    ? { contextWindow: model.contextWindow }
+    : {};
+}
+
 function createConfiguredModelOption(
   group: ModelGroup,
   model: ProviderModelSelection,
@@ -780,6 +786,7 @@ function createConfiguredModelOption(
     label: model.name,
     description: model.description || `ID: ${model.id}`,
     inputModalities: model.inputModalities,
+    ...selectedTextContext(model),
     icon: group.icon,
     iconType: group.iconType,
     badgeText: group.badgeText,
@@ -861,6 +868,7 @@ export function getConfiguredModelGroups(
             ...model,
             description: selected.description || model.description,
             inputModalities: selected.inputModalities,
+            ...(category === 'text' ? selectedTextContext(selected) : {}),
           }
         : model;
     });
