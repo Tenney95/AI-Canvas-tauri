@@ -8,6 +8,7 @@ import type { PluginModelProtocolReference } from '../../types/plugin';
 import { parsePluginProtocolReference } from '../../services/plugins/pluginProtocolPresetService';
 import { assertConfiguredImageReferences, resolveConfiguredImageParameters } from '../../services/ai/modelCapabilityValidation';
 import { assertImagePromptLength, imagePromptCharacterLimit } from '../../services/ai/imagePromptLimits';
+import { resolveImageTemplateDimensions } from '../../services/ai/imageModelTemplates';
 import { klingImageReferenceValue, klingKeyframeVariables, resolveKlingInlineReferences } from '../../services/ai/providers/klingImageResponse';
 import type { ChatApiMessage } from '../../services/ai/chatApiProtocol';
 import { resolveCanonicalVideoRequest } from '../../services/ai/videoRequestResolver';
@@ -201,7 +202,7 @@ export async function buildImageTestVariables(
   const n = overrides.n ?? capability.minBatchCount ?? 1;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('试跑图片张数必须是正整数');
   const stringValue = (value: ProtocolJsonValue | undefined) => typeof value === 'string' ? value : undefined;
-  const { imageSize, aspectRatio } = resolveConfiguredImageParameters(capability, {
+  const { imageSize, aspectRatio, imageQuality, imageBackground } = resolveConfiguredImageParameters(capability, {
     imageSize: stringValue(overrides.imageSize), aspectRatio: stringValue(overrides.aspectRatio),
     imageQuality: stringValue(overrides.imageQuality), imageBackground: stringValue(overrides.imageBackground), count: n,
   });
@@ -209,11 +210,20 @@ export async function buildImageTestVariables(
   if (kling && !prompt.trim()) throw new Error('提示词不能为空');
   assertImagePromptLength(model.name, prompt, imagePromptCharacterLimit(model.id, model.executionProfile?.preset,
     kling ? 'kling' : undefined, capability, prompt));
-  if (!kling) return { ...overrides, n, batchCount: n, imageSize, aspectRatio };
+  // 用户可直接试跑厂商自定义像素；没有显式指定时按当前档位和比例换算。
+  const dimensions = overrides.size === undefined && overrides.width === undefined && overrides.height === undefined
+    ? resolveImageTemplateDimensions(capability, imageSize, aspectRatio) : undefined;
+  const variables = {
+    ...overrides, n, batchCount: n, imageSize, aspectRatio,
+    ...(capability.qualities?.length ? { imageQuality } : {}),
+    ...(capability.backgrounds?.length ? { imageBackground } : {}),
+    ...(dimensions ? { ...dimensions, size: `${dimensions.width}x${dimensions.height}` } : {}),
+  };
+  if (!kling) return variables;
   const images = trialImageUrls(overrides).map((url) => /^data:image\//i.test(url) ? url : realMediaUrl(url));
   assertConfiguredImageReferences(capability, images.length);
   const inline = await resolveKlingInlineReferences(images, signal);
-  return { ...overrides, n, batchCount: n, imageSize, aspectRatio, imageUrls: inline.map(klingImageReferenceValue) };
+  return { ...variables, imageUrls: inline.map(klingImageReferenceValue) };
 }
 
 /**

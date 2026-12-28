@@ -2,7 +2,7 @@
  * modelProtocolTestRun — 回归测试：模型协议试跑前置条件。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { assertRealProtocolTestVariables, defaultVideoTestScenario, describeProtocolTestRunBlocker,
+import { assertRealProtocolTestVariables, buildImageTestVariables, defaultVideoTestScenario, describeProtocolTestRunBlocker,
   buildVideoTestVariables, resolveProtocolTestRunDraft, videoTestReferences, pluginProtocolChoice, parsePluginProtocolChoice, nativeProtocolTestMessages } from '../../src/components/settings/modelProtocolTestRun';
 import { getDefaultCustomProtocol } from '../../src/services/ai/modelProtocol';
 
@@ -49,6 +49,33 @@ describe('模型协议试跑前置条件', () => {
     expect(() => resolveProtocolTestRunDraft('custom', previous, '{ invalid JSON')).toThrow();
     expect(() => resolveProtocolTestRunDraft('custom', previous, JSON.stringify(previous), true))
       .toThrow('请修正表单中的 JSON 错误');
+  });
+});
+
+describe('真实图片试跑参数', () => {
+  const model = {
+    id: 'custom', name: '图片', category: 'image' as const, provider: 'custom-openai',
+    imageCapability: {
+      resolutions: ['1K', '2K'], defaultResolution: '1K', ratios: ['1:1', '3:2'], defaultRatio: '1:1',
+      qualities: ['low', 'high'], defaultQuality: 'low', backgrounds: ['opaque', 'transparent'], defaultBackground: 'opaque',
+    },
+  };
+  it('沿用正式生成的默认值、选项大小写和接口默认背景语义', async () => {
+    expect(await buildImageTestVariables(model, {}, false)).toMatchObject({
+      imageQuality: 'low', imageBackground: 'opaque', width: 1024, height: 1024, size: '1024x1024',
+    });
+    const changed = await buildImageTestVariables(model, {
+      imageSize: '2k', aspectRatio: '3:2', imageQuality: 'HIGH', imageBackground: '', n: 2,
+    }, false);
+    expect(changed).toMatchObject({
+      imageSize: '2K', aspectRatio: '3:2', imageQuality: 'high', size: '3072x2048', width: 3072, height: 2048, n: 2, batchCount: 2,
+    });
+    expect(changed.imageBackground).toBeUndefined();
+  });
+  it('保留显式试跑像素和未声明能力的自定义变量', async () => {
+    const explicit = { size: '768x512', width: 768, height: 512, imageBackground: 'TRANSPARENT' };
+    expect(await buildImageTestVariables(model, explicit, false)).toMatchObject({ ...explicit, imageBackground: 'transparent' });
+    expect(await buildImageTestVariables({ ...model, imageCapability: undefined }, explicit, false)).toEqual(explicit);
   });
 });
 

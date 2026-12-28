@@ -484,6 +484,18 @@ describe('model protocol editor interactions', () => {
     expect(materialLabels.map((element) => element.props.children)).toEqual(labels);
   });
 
+  it('recomputes trial pixels when only image size and ratio change in the initial JSON', async () => {
+    props.model = { ...props.model, imageCapability: { resolutions: ['1K', '2K'], ratios: ['1:1', '3:2'] } };
+    render();
+    const trialLabel = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === trialLabel.props.htmlFor);
+    change(trial, JSON.stringify({ ...JSON.parse(String(trial.props.value)), imageSize: '2K', aspectRatio: '3:2' }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ imageSize: '2K', aspectRatio: '3:2', size: '3072x2048', width: 3072, height: 2048 }),
+    }));
+  });
+
   it('blocks placeholder trial media locally and does not report text-only media results as success', async () => {
     render();
     const trialLabel = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));

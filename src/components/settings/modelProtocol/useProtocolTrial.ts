@@ -74,7 +74,7 @@ interface ProtocolResponsePreviewState {
   error?: string;
 }
 
-export function createPreviewVariables(model: ProviderModelSelection): ModelProtocolVariables {
+export function createPreviewVariables(model: ProviderModelSelection, mode: 'preview' | 'trial' = 'preview'): ModelProtocolVariables {
   const common = {
     model: model.id,
     prompt: 'A cinematic product shot',
@@ -105,8 +105,7 @@ export function createPreviewVariables(model: ProviderModelSelection): ModelProt
       imageBackground,
       ...imageOutput,
       aspectRatio,
-      size: `${dimensions.width}x${dimensions.height}`,
-      ...dimensions,
+      ...(mode === 'trial' && model.imageCapability ? {} : { size: `${dimensions.width}x${dimensions.height}`, ...dimensions }),
       n: count,
       batchCount: count,
       imageUrls: imageUrls.length ? imageUrls : undefined,
@@ -191,7 +190,7 @@ export function useProtocolTrial({
     () => serializeJson(initialPreviewVariables ?? createPreviewVariables(model)),
   );
   const [testVariablesJson, setTestVariablesJson] = useState(
-    () => serializeJson(initialPreviewVariables ?? createPreviewVariables(model)),
+    () => serializeJson(initialPreviewVariables ?? createPreviewVariables(model, 'trial')),
   );
   const [testScenario, setTestScenario] = useState<VideoTestScenario>(() => defaultVideoTestScenario(model));
   const klingVideoContract = useMemo(() => {
