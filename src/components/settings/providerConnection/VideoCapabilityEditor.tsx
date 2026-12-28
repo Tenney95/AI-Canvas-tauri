@@ -250,7 +250,7 @@ export default function VideoCapabilityEditor({
             {model.name} {t("· 勾选模型实际支持的值，视频节点只会展示这些选项。")}
           </p>
         </div>
-        <PopupCloseButton aria-label={t("关闭视频参数能力")} onClick={onClose} />
+        <PopupCloseButton ariaLabel={t("关闭视频参数能力")} onClick={onClose} />
       </div>
 
       <div className="space-y-4">

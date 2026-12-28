@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { setLocale } from '../../src/i18n';
 import VideoCapabilityEditor from '../../src/components/settings/providerConnection/VideoCapabilityEditor';
 import {
   assertProviderModelsVideoCapabilities,
@@ -14,6 +15,24 @@ import type { ProviderModelSelection } from '../../src/types';
 import type { VideoModelCapability } from '../../src/types/aiTypes';
 
 describe('provider video capability editor normalization', () => {
+  it.each([
+    ['zh-CN', '关闭视频参数能力'],
+    ['en-US', 'Close video capabilities'],
+    ['ja-JP', '動画パラメーター能力を閉じる'],
+    ['ko-KR', '동영상 매개변수 기능 닫기'],
+  ])('%s names the video capability close button separately from the connection dialog', (locale, label) => {
+    setLocale(locale);
+    try {
+      const html = renderToStaticMarkup(createElement(VideoCapabilityEditor, {
+        model: { id: 'video', name: 'Video', category: 'video', provider: 'custom' },
+        onChange: () => undefined, onApplyTemplate: () => undefined, onClose: () => undefined,
+      }));
+      expect(html).toMatch(new RegExp(`<button[^>]*aria-label="${label}"`));
+    } finally {
+      setLocale('zh-CN');
+    }
+  });
+
   it('preserves partial capability fields without inventing defaults', () => {
     const capability: VideoModelCapability = {
       ratios: ['7:4'],
