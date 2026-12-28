@@ -32,6 +32,7 @@ import { cancelNodePolling } from '../services/pollManager';
 import { applyProjectDefaultsToNodeData, getImageNodeDimensionsForAspectRatio, resolveImageGenerationParameters } from '../services/projectSettingsService';
 import { getCanvasPointerPosition } from '../services/canvasPointerService';
 import { videoNodeDimensionsForAspectRatio } from '../utils/nodeBounds';
+import { getGenerationNodeType } from '../utils/nodeGeneration';
 import { clearGroupLayoutData, detachGroupLayoutNodes } from '../utils/groupCollapseLayout';
 import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 import { copyNodeMedia, needsNodeMediaCopy, discardCopiedNodeMedia } from '../services/nodeMediaCopy';
@@ -176,7 +177,8 @@ function appendConnectionMentions(
     if (!source || !target || source.id === target.id || target.type === 'group') continue;
     const directorInput = target.data.type === 'ai-director'
       && (target.data.directorRuntimeKind === 'ai-threejs' || target.data.directorRuntimeKind === 'ai-cinema');
-    if (!directorInput && !AUTO_MENTION_TARGET_TYPES.has(target.data.type)) continue;
+    const targetType = target.id === activeNodeId ? getGenerationNodeType(target.data.type) : target.data.type;
+    if (!directorInput && !AUTO_MENTION_TARGET_TYPES.has(targetType)) continue;
     // 上传、导入和生成结果仍可打开同一生成对话框，编辑时不按来源角色跳过引用。
     // 两种 AI 导演模式始终有生成输入，即使节点保留 source 角色且尚未打开编辑器。
     if (!directorInput && target.data.role === 'source' && target.id !== activeNodeId) continue;
