@@ -32,7 +32,10 @@ interface TeamInputPacket { version: 1; prompt: string; materials: string; outli
 interface GraphStageDefinition { id: string; roleId: TeamRoleId; title: string; kind: Exclude<TeamArtifactKind, 'reader-verdict'>; dependsOn?: string[]; sourceTaskId?: string; modelId?: string }
 interface ReaderStageDefinition { id: string; roleId: 'reader'; title: string; kind: 'reader-verdict'; reader: TeamReaderConfig }
 type StageDefinition = GraphStageDefinition | ReaderStageDefinition;
-type ModelFingerprintSnapshot = Record<TeamRoleId, string> & { readerFingerprints?: Record<string, string> };
+type ModelFingerprintSnapshot = Record<TeamRoleId, string> & {
+  memberFingerprints?: Record<string, string>;
+  readerFingerprints?: Record<string, string>;
+};
 export const MAX_TEAM_INPUT_CHARS = 60000;
 const executions = new Map<string, Promise<AgentExecutionOutcome>>();
 const runWrites = new Map<string, Promise<unknown>>();
@@ -87,7 +90,7 @@ function graphForProfile(profile: AgentTeamProfile, template: TeamTemplateId): T
 
 export async function captureTeamModelFingerprints(
   projectId: string, profileValue: AgentTeamProfile, templateId: TeamTemplateId,
-  frozenStages?: readonly (Pick<TeamGraphNode, 'roleId' | 'modelId'> | ReaderStageDefinition)[],
+  frozenStages?: readonly ((Pick<TeamGraphNode, 'roleId' | 'modelId'> & { id?: string }) | ReaderStageDefinition)[],
 ): Promise<ModelFingerprintSnapshot> {
   if (!TEAM_TEMPLATES.includes(templateId)) throw new Error('未知团队模板');
   const profile = normalizeTeamProfile(profileValue);
@@ -95,20 +98,31 @@ export async function captureTeamModelFingerprints(
   // 继续旧任务时沿用已冻结的成员，不因默认模板新增角色而要求补配或产生额外调用。
   const definitions = frozenStages ?? graphAndReaderDefinitions(graphForProfile(profile, templateId), profile, templateId);
   const members = definitions.filter((stage) => stage.roleId !== 'reader');
-  const required = new Set(members.map((stage) => stage.roleId));
   const result: ModelFingerprintSnapshot = createDefaultTeamProfile().roles;
-  const [readerFingerprints] = await Promise.all([
+  // 同一角色可在不同阶段指定不同模型。只在本次核对中复用同一角色、同一模型的查询。
+  const lookups = new Map<string, Promise<string>>();
+  const [readerFingerprints, memberFingerprints] = await Promise.all([
     Promise.all(definitions.filter((stage) => stage.roleId === 'reader').map(async (stage) => {
       const target = getStageTarget(profile, stage);
       if (!target.modelId) throw new Error('请为读者选择决策模型');
       return [stage.id, await fingerprintTeamModel(projectId, target.modelId, target)] as const;
     })),
-    Promise.all([...required].map(async (role) => {
-      const target = getTeamNodeTarget(profile, members.find((item) => item.roleId === role)!);
-      if (!target.modelId) throw new Error(`请为${TEAM_ROLE_LABELS[role]}选择文本模型`);
-      result[role] = await fingerprintTeamModel(projectId, target.modelId, target);
+    Promise.all(members.map(async (stage) => {
+      const target = getTeamNodeTarget(profile, stage);
+      if (!target.modelId) throw new Error(`请为${TEAM_ROLE_LABELS[stage.roleId]}选择文本模型`);
+      const key = JSON.stringify([stage.roleId, target.modelId]);
+      const lookup = lookups.get(key) ?? fingerprintTeamModel(projectId, target.modelId, target);
+      lookups.set(key, lookup);
+      return { stage, fingerprint: await lookup };
     })),
   ]);
+  // 旧任务只按角色记录首个模型。逐阶段核对表仅在提交和追加时使用，不写入角色字段。
+  const entries: [string, string][] = [];
+  for (const { stage, fingerprint } of memberFingerprints) {
+    result[stage.roleId] ||= fingerprint;
+    if (stage.id) entries.push([stage.id, fingerprint]);
+  }
+  if (entries.length) result.memberFingerprints = Object.fromEntries(entries);
   if (readerFingerprints.length) result.readerFingerprints = Object.fromEntries(readerFingerprints);
   return result;
 }
@@ -144,9 +158,11 @@ export async function prepareTeamRun(input: {
   if ((outlineForReaders?.length ?? 0) > MAX_TEAM_INPUT_CHARS) throw new Error('交给读者的大纲超过材料上限');
   if (input.templateId === 'review' && input.context?.target && definitions.some((stage) => stage.roleId === 'reader')
     && !input.originalText?.trim()) throw new Error('关键场景读者需要已有正文，请保存正文后重新发起');
-  const { readerFingerprints, ...fingerprints } = await captureTeamModelFingerprints(input.projectId, profile, input.templateId, definitions);
+  const { memberFingerprints, readerFingerprints, ...fingerprints } = await captureTeamModelFingerprints(
+    input.projectId, profile, input.templateId, definitions);
   input.assertCurrent?.();
   if (input.modelFingerprints && (TEAM_ROLES.some((role) => fingerprints[role] !== input.modelFingerprints?.[role])
+    || JSON.stringify(memberFingerprints) !== JSON.stringify(input.modelFingerprints.memberFingerprints)
     || JSON.stringify(readerFingerprints) !== JSON.stringify(input.modelFingerprints.readerFingerprints))) {
     throw new Error('提交期间团队模型配置发生变化，请重新确认后发送');
   }
@@ -174,6 +190,9 @@ export async function prepareTeamRun(input: {
       ...(stage.roleId === 'reader' ? { reader: stage.reader } : {}),
       taskRevision: 0, status: 'pending' as const, attempts: 0, usageKnown: false };
   }));
+  if (stages.some((stage) => stage.roleId !== 'reader' && stage.modelFingerprint !== memberFingerprints?.[stage.id])) {
+    throw new Error('提交期间团队模型配置发生变化，请重新确认后发送');
+  }
   if (stages.some((stage) => stage.roleId === 'reader' && stage.modelFingerprint !== readerFingerprints?.[stage.id])) {
     throw new Error('提交期间读者决策模型发生变化，请重新确认后发送');
   }
@@ -731,6 +750,8 @@ export async function amendTeamRun(taskId: string, instruction: string): Promise
   const oldInput = await readInput(task);
   const identities = await captureTeamModelFingerprints(task.projectId, task.teamRun.profile, task.teamRun.templateId, definitionsForRun(task.teamRun));
   if (TEAM_ROLES.some((role) => identities[role] !== (task.teamRun.modelFingerprints[role] ?? ''))
+    || (task.teamRun.version === 2 && task.teamRun.stages.some((stage) =>
+      stage.roleId !== 'reader' && identities.memberFingerprints?.[stage.id] !== stage.modelFingerprint))
     || task.teamRun.stages.some((stage) => stage.roleId === 'reader' && identities.readerFingerprints?.[stage.id] !== stage.modelFingerprint)) {
     throw new Error('团队成员模型配置已变化，请从当前材料重新发起任务');
   }
