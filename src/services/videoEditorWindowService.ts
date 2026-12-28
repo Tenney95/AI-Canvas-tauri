@@ -438,7 +438,7 @@ export function subscribeVideoEditorWindow(
   subscriber: Subscriber,
 ): () => void {
   const normalizedInstanceId = normalizeInstanceId(instanceId);
-  if (!normalizedInstanceId) return () => {};
+  if (!normalizedInstanceId || !isTauriVideoEditorAvailable()) return () => {};
   const instanceSubscribers = subscribers.get(normalizedInstanceId) ?? new Set<Subscriber>();
   instanceSubscribers.add(subscriber);
   subscribers.set(normalizedInstanceId, instanceSubscribers);

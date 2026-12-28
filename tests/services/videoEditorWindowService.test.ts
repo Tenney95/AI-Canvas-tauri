@@ -133,6 +133,31 @@ describe('videoEditorWindowService', () => {
     });
   });
 
+  it('纯 Web 挂载和移除视频节点时不注册桌面监听', async () => {
+    Reflect.deleteProperty(window, '__TAURI__');
+    const unsubscribe = subscribeVideoEditorWindow('proj-1::node-7', vi.fn());
+    await flushListener();
+    expect(tauriMocks.eventHandler).toBeNull();
+    unsubscribe();
+  });
+
+  it('只暴露 Tauri 内部接口的桌面仍能订阅和取消剪辑消息', async () => {
+    Reflect.deleteProperty(window, '__TAURI__');
+    Reflect.set(window, '__TAURI_INTERNALS__', {});
+    const subscriber = vi.fn();
+    const unsubscribe = subscribeVideoEditorWindow('proj-1::node-7', subscriber);
+    await flushListener();
+    expect(tauriMocks.eventHandler).toBeTypeOf('function');
+    const binding = await openEditor();
+    const message = { type: 'storyai:video-editor-ready' };
+    const payload = { instanceId: 'proj-1::node-7', binding, message };
+    tauriMocks.eventHandler?.({ payload });
+    expect(subscriber).toHaveBeenCalledWith(message, binding);
+    unsubscribe();
+    tauriMocks.eventHandler?.({ payload });
+    expect(subscriber).toHaveBeenCalledTimes(1);
+  });
+
   describe('buildVideoEditorWindowUrl', () => {
     it('routes to the shared entry with the session parameters', () => {
       const url = buildVideoEditorWindowUrl({
