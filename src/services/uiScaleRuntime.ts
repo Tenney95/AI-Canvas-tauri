@@ -78,6 +78,8 @@ export async function syncUiScale(value: unknown, options?: { force?: boolean })
   if (!options?.force && lastSyncedUiScale === next) {
     return appliedUiScale;
   }
+  // 原生调用完成前，上个已确认的比例不再能代表窗口，快速切回时也要下发。
+  lastSyncedUiScale = null;
   const sequence = ++syncSequence;
   try {
     const result = await invoke<number>('set_app_ui_scale', { scale: next });
@@ -88,9 +90,6 @@ export async function syncUiScale(value: unknown, options?: { force?: boolean })
     notifyUiScaleListeners(resolved);
     return resolved;
   } catch (error) {
-    if (sequence === syncSequence) {
-      lastSyncedUiScale = null;
-    }
     console.warn('[uiScale] 同步原生界面缩放失败:', error);
     return appliedUiScale;
   }

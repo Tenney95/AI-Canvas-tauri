@@ -63,6 +63,27 @@ describe('uiScaleRuntime', () => {
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
+  it('快速切回上个档位时仍下发最终比例，忽略中间档位的迟到响应', async () => {
+    const runtime = await import('../../src/services/uiScaleRuntime');
+    await runtime.syncUiScale(1);
+    const listener = vi.fn();
+    const unsubscribe = runtime.subscribeUiScale(listener);
+    let finish!: (scale: number) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise<number>((resolve) => { finish = resolve; }));
+    const pending = runtime.syncUiScale(1.25);
+    await runtime.syncUiScale(1);
+    finish(1.25);
+    await pending;
+
+    expect(mocks.invoke).toHaveBeenCalledTimes(3);
+    expect(mocks.invoke).toHaveBeenLastCalledWith('set_app_ui_scale', { scale: 1 });
+    expect(runtime.getAppliedUiScale()).toBe(1);
+    expect(listener.mock.calls).toEqual([[1]]);
+    await runtime.syncUiScale(1);
+    expect(mocks.invoke).toHaveBeenCalledTimes(3);
+    unsubscribe();
+  });
+
   it('ignores out-of-order responses and allows retry after native failure', async () => {
     const runtime = await import('../../src/services/uiScaleRuntime');
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
