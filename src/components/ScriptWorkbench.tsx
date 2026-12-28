@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
-import type { EpisodeCreativeInfo } from '../types';
+import type { AppConfig, EpisodeCreativeInfo } from '../types';
 import { useAppStore } from '../store/useAppStore';
 import { listEpisodes, seriesOwnerId } from '../store/store.utils';
 import { needsNativeEpisodeContent, type NativeProjectViewItem } from '../store/nativeProjectView';
@@ -148,6 +148,12 @@ function createDraft(episode: {
 function draftSignature(value: WorkbenchDraft): string {
   return JSON.stringify([value.outline, value.script,
     ...Object.keys(EMPTY_CREATIVE_DRAFT).map((field) => value.creative[field as keyof CreativeDraft])]);
+}
+
+/** 仅为菜单补齐通用文本模型的短标识，不改写选择或文章执行参数。 */
+function assistantMenuModelId(id: string | undefined, models: AppConfig['generalModels']) {
+  if (!id || id.startsWith('general/')) return id;
+  return models?.some((model) => model.category === 'text' && model.id === id) ? `general/${id}` : id;
 }
 
 export default function ScriptWorkbench({
@@ -312,6 +318,7 @@ export default function ScriptWorkbench({
   };
   const assistantModelProject = projects.find((project) => project.id === (assistantConversation?.workbenchTarget?.episodeId ?? currentProjectId));
   const assistantModelId = getEffectiveAssistantModelId(config, assistantModelProject?.settings);
+  const assistantMenuSelection = assistantMenuModelId(assistantModelId, config.generalModels);
   const assistantTeamProfile = useMemo(() => {
     const selection = assistantConversation?.creationProfile;
     if (selection && !config.creationProfiles?.some((profile) => profile.id === selection.id && profile.version === selection.version)) {
@@ -973,7 +980,8 @@ export default function ScriptWorkbench({
       .map((asset) => ({ name: asset.name, summary: asset.summary })),
     assetPanel: currentEpisode && activeAssetKind ? buildEpisodeAssetPanelSnapshot(assetSource, currentEpisode.id) : undefined,
     executionSelection, teamMode, teamProfile, modelGroups: modelCatalog.assistantModelGroups, episodeTeamTasks, episodeAgentTasks,
-    assistantConversationId: assistantConversation?.id, assistantModelId,
+    assistantConversationId: assistantConversation?.id,
+    assistantModelId: assistantMenuSelection,
     assistantModelDisabled: !!assistantConversation?.workbenchTarget, assistantTeamProfile, performanceMode: config.performanceMode === true,
     creationProfiles: creationProfileOptions(), externalAgents: externalCatalog,
     ...graphSnapshot,

@@ -64,11 +64,11 @@ function shotlistButton(html: string): string | undefined {
 }
 
 describe('工作台助手快照', () => {
-  it('按绑定分集解析可用模型，回退与恢复均不改画布或已保存设置', () => {
+  function checkPublishedSelection(projectModel: string, applicationModel: string) {
     const initial = appStore.useAppStore.getInitialState();
     const provider = { name: '连接', apiKey: 'private-fixture', baseUrl: 'https://fallback.example/v1' };
     const model = { name: '同名', category: 'text' as const, modelId: 'm' };
-    const selected = { defaultModels: { text: 'general/target' } };
+    const selected = { defaultModels: { text: projectModel } };
     const state: appStore.AppState = {
       ...initial, currentProjectId: 'a', activeConversationId: 'conversation', projectLoadStatus: 'ready',
       projects: [
@@ -79,7 +79,7 @@ describe('工作台助手快照', () => {
       conversations: [{ id: 'conversation', projectId: 'series', title: '对话', createdAt: 1, updatedAt: 1,
         messageCount: 0, titleSource: 'auto', pinned: false, archived: false, agentMode: 'collaborative',
         workbenchTarget: { seriesId: 'series', episodeId: 'b' } }],
-      config: { ...initial.config, providers: { app: provider }, assistantModelId: 'general/app',
+      config: { ...initial.config, providers: { app: provider }, assistantModelId: applicationModel,
         generalModels: ['app', 'canvas', 'target'].map((id) => ({ ...model, id, providerConfigId: id === 'target' ? 'target' : 'app' })) },
     };
     const source = vi.spyOn(appStore, 'useAppStore').mockImplementation(() => state);
@@ -92,11 +92,21 @@ describe('工作台助手快照', () => {
         expect(published?.assistantModelId).toBe(available ? 'general/target' : 'general/app');
         expect(published?.assistantModelDisabled).toBe(true);
         expect(published?.canvasProjectId).toBe('a');
-        expect(selected.defaultModels.text).toBe('general/target');
+        expect(published?.modelGroups.flatMap((group) => group.models.map((item) => item.value))).toContain(published?.assistantModelId);
+        expect(selected.defaultModels.text).toBe(projectModel);
+        expect(state.config.assistantModelId).toBe(applicationModel);
         expect(JSON.stringify(published)).not.toContain('private-fixture');
       }
     } finally { source.mockRestore(); view.mockRestore(); }
+  }
+
+  it('按绑定分集解析可用模型，回退与恢复均不改画布或已保存设置', () => {
+    checkPublishedSelection('general/target', 'general/app');
   });
+
+  it.each([['target', 'general/app'], ['general/target', 'app'], ['target', 'app']])(
+    '工作台菜单识别项目 %s 和应用 %s 的通用模型短标识', checkPublishedSelection,
+  );
 });
 
 describe('剧本工作台共享视图', () => {
