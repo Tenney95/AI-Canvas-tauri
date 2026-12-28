@@ -917,6 +917,60 @@ describe('config persistence keeps secrets out of IndexedDB', () => {
     await expect(loadConfigFromDb()).resolves.toEqual(original);
   });
 
+  it('Web 连接新填和更换的凭据只在当前会话生效，保存其他设置时不丢失', async () => {
+    secretStore.isTauri = false;
+    const store = configStore();
+    await store.getState().loadConfig();
+    for (const apiKey of ['session-first', 'session-next']) {
+      store.getState().saveProviderConfig('local', { name: '本地模型', apiKey });
+      await expect(store.getState().saveConfig()).rejects.toThrow('仅本次会话有效');
+      expect(store.getState().config.providers.local.apiKey).toBe(apiKey);
+      expect(store.getState().configSecretChanges).toEqual({});
+      store.getState().updateConfig({ language: 'en-US' });
+      await store.getState().saveConfig();
+      expect(store.getState().config.providers.local.apiKey).toBe(apiKey);
+      expect(JSON.stringify(await loadConfigFromDb())).not.toContain(apiKey);
+      expect(JSON.stringify(store.getState().configPersistedBaseline)).not.toContain(apiKey);
+    }
+    const reopened = configStore();
+    await reopened.getState().loadConfig();
+    expect(reopened.getState().config.providers.local.apiKey).toBeFalsy();
+    expect(secretStore.entries.size).toBe(0);
+  });
+
+  it('Web 排队保存期间再次修改凭据时，后一次输入不会被上一次提交清除', async () => {
+    secretStore.isTauri = false;
+    const store = configStore();
+    await store.getState().loadConfig();
+    store.getState().saveProviderConfig('local', { name: '本地模型', apiKey: 'session-before' });
+    const first = store.getState().saveConfig();
+    store.getState().setProviderKey('local', 'session-after');
+    const second = store.getState().saveConfig();
+    await expect(first).rejects.toThrow('仅本次会话有效');
+    expect(store.getState().config.providers.local.apiKey).toBe('session-after');
+    await expect(second).rejects.toThrow('仅本次会话有效');
+    expect(store.getState().config.providers.local.apiKey).toBe('session-after');
+    expect(store.getState().configDirty).toBe(false);
+    expect(JSON.stringify(await loadConfigFromDb())).not.toContain('session-');
+  });
+
+  it('Web 其他窗口已替换连接凭据时，当前窗口不沿用旧凭据', async () => {
+    secretStore.isTauri = false;
+    const store = configStore();
+    await store.getState().loadConfig();
+    store.getState().saveProviderConfig('local', { name: '本地模型', apiKey: 'session-old' });
+    await expect(store.getState().saveConfig()).rejects.toThrow('仅本次会话有效');
+    const other = configStore();
+    await other.getState().loadConfig();
+    other.getState().setProviderKey('local', 'session-new');
+    await expect(other.getState().saveConfig()).rejects.toThrow('仅本次会话有效');
+    store.getState().updateConfig({ language: 'ko-KR' });
+    await store.getState().saveConfig();
+    expect(store.getState().config.providers.local.apiKey).toBeFalsy();
+    expect(other.getState().config.providers.local.apiKey).toBe('session-new');
+    expect(JSON.stringify(await loadConfigFromDb())).not.toContain('session-');
+  });
+
   it('still refuses to persist plaintext when no keychain is available', async () => {
     secretStore.isTauri = false;
 

@@ -801,7 +801,9 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
             entry.conflict = true;
           }
           for (const [id, provider] of Object.entries(merged.providers ?? {})) {
-            const changedHere = secretChanges[id] && !unstored.includes(id);
+            // Web 只提交凭据版本。只有回读到本次版本且没有持久化引用，才能沿用本会话的输入。
+            const changedHere = secretChanges[id] && (!unstored.includes(id)
+              || (savedProviders[id]?.apiKeyRevision === secretChanges[id] && !savedProviders[id]?.apiKeyRef));
             const hasLaterEdit = secrets[id] && secrets[id] !== secretChanges[id];
             const sameCredential = oldProviders[id]?.apiKeyRevision === savedProviders[id]?.apiKeyRevision
               && oldProviders[id]?.apiKeyRef === savedProviders[id]?.apiKeyRef;
