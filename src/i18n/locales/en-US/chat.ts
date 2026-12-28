@@ -484,10 +484,10 @@ const chat = {
   '自主': 'Autonomous',
   'Plan 模式：仅分析与规划，只能使用只读工具':
     'Plan mode: analyze and plan only, read-only tools',
-  'B 协作模式：画布写操作先预览确认':
-    'B Collaborate mode: canvas writes are previewed for confirmation first',
-  'C 自主模式：画布操作自动执行，付费媒体和文件写入仍需确认':
-    'C Autonomous mode: canvas actions run automatically, paid media and file writes still require confirmation',
+  'B 协作模式，写入、删除和媒体生成需逐次确认':
+    'B Collaborate mode asks for confirmation before each write, deletion or media generation',
+  'C 自主模式，已授权的写入、删除和媒体生成会自动执行，可能产生费用':
+    'C Autonomous mode automatically runs authorized writes, deletions and media generation. Charges may apply.',
 
   // ── ContextUsageIndicator ──
   '模型配置声明': 'declared in model config',

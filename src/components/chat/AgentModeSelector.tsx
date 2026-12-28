@@ -19,12 +19,12 @@ const MODES: Array<{ value: AgentMode; label: string; tooltip: string }> = [
   {
     value: 'collaborative',
     label: '协作',
-    tooltip: 'B 协作模式：画布写操作先预览确认',
+    tooltip: 'B 协作模式，写入、删除和媒体生成需逐次确认',
   },
   {
     value: 'autonomous',
     label: '自主',
-    tooltip: 'C 自主模式：画布操作自动执行，付费媒体和文件写入仍需确认',
+    tooltip: 'C 自主模式，已授权的写入、删除和媒体生成会自动执行，可能产生费用',
   },
 ];
 
