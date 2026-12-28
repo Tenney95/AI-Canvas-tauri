@@ -370,6 +370,36 @@ describe('ComfyUI 默认 IO 节点', () => {
     await expect(executeComfyUIGenerate({ ...baseParams, workflowInputs: { '6': '新文本' } })).rejects.toThrow('没有可写的文本输入');
     expect(mocks.corsSafeFetch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['默认节点的文本已连线', { text: ['source', 0] }],
+    ['默认节点不再有文本输入', { strength: 1 }],
+  ] as const)('%s 时在上传和提交前拒绝丢弃新的提示词', async (_, inputs) => {
+    registerWorkflow({ prompt: '6', image: '10' });
+    const graph = JSON.parse(WORKFLOW_JSON);
+    graph['6'].inputs = inputs;
+    const original = JSON.stringify(graph);
+    mocks.storeState.workflows[0].fileContent = original;
+
+    await expect(executeComfyUIGenerate(baseParams, undefined, ['data:image/png;base64,QUJD']))
+      .rejects.toThrow('提示词节点 #6 没有可写的文本输入');
+    expect(mocks.corsSafeFetch).not.toHaveBeenCalled();
+    expect(mocks.storeState.workflows[0].fileContent).toBe(original);
+  });
+
+  it('默认文本已连线时保留无正文的纯素材生成，显式指定其他节点仍优先', async () => {
+    registerWorkflow({ prompt: '6', image: '10' });
+    const graph = JSON.parse(WORKFLOW_JSON);
+    graph['6'].inputs.text = ['source', 0];
+    mocks.storeState.workflows[0].fileContent = JSON.stringify(graph);
+    await executeComfyUIGenerate({ ...baseParams, prompt: '' }, undefined, ['data:image/png;base64,QUJD']);
+    expect(submittedWorkflow()['6'].inputs.text).toEqual(['source', 0]);
+    mocks.corsSafeFetch.mockClear();
+    await executeComfyUIGenerate({ ...baseParams, workflowInputs: { '7': '指定的文本' } });
+    expect(submittedWorkflow()['6'].inputs.text).toEqual(['source', 0]);
+    expect(submittedWorkflow()['7'].inputs.text).toBe('指定的文本');
+  });
+
   it('没 @ 文本节点时，提示词只写进默认的那个 CLIP 节点', async () => {
     registerWorkflow({ prompt: '6' });
 

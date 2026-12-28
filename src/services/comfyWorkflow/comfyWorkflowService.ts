@@ -337,8 +337,15 @@ async function injectPromptsIntoWorkflow(
   /** 用户没 @ 任何 prompt 节点时，提示词写入这个节点，跳过下面的占位符猜测 */
   defaultPromptNodeId?: string,
 ): Promise<void> {
+  const writePrompt = (nodeId: string, value: string) => {
+    const written = writeNodeInput(workflowObj, nodeId, DEFAULT_NODE_INPUT_KEYS.prompt, value);
+    // 仅提供素材时允许默认文本来自原图连线，用户填写的正文不能被静默丢弃。
+    if (!written && (nodeId !== defaultPromptNodeId || value.trim())) {
+      throw new Error(`提示词节点 #${nodeId} 没有可写的文本输入，请在 ComfyUI 中检查输入映射`);
+    }
+  };
   if (defaultPromptNodeId) {
-    writeNodeInput(workflowObj, defaultPromptNodeId, DEFAULT_NODE_INPUT_KEYS.prompt, fallbackPrompt);
+    writePrompt(defaultPromptNodeId, fallbackPrompt);
     return;
   }
   if (!workflowInputs || Object.keys(workflowInputs).length === 0) {
@@ -371,9 +378,7 @@ async function injectPromptsIntoWorkflow(
     const resolvedValue = rawValue !== undefined ? await resolveNodeReferencesAsync(rawValue) : undefined;
     const finalValue = (resolvedValue && resolvedValue.trim()) ? resolvedValue : fallbackPrompt;
 
-    if (!writeNodeInput(workflowObj, ioNodeId, DEFAULT_NODE_INPUT_KEYS.prompt, finalValue)) {
-      throw new Error(`提示词节点 #${ioNodeId} 没有可写的文本输入，请在 ComfyUI 中检查输入映射`);
-    }
+    writePrompt(ioNodeId, finalValue);
   }
 }
 
