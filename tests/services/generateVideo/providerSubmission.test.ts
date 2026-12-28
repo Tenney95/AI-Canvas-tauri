@@ -933,6 +933,25 @@ describe('Volcengine Seedance content', () => {
     ]);
   });
 
+  it.each([
+    'doubao-seedance-2-0-260128', 'doubao-seedance-2-0-fast-260128',
+    'doubao-seedance-2-0-mini-260615', 'doubao-seedance-2-5-260628',
+  ])('方舟 %s 区分未设置、显式有声和显式无声', (model) => {
+    const body = (generateAudio?: boolean) => buildVolcengineVideoRequestBody(
+      model, '河面', [], false, { generateAudio, seedanceDuration: 5, seedanceRatio: '9:16' },
+    );
+    expect(body()).not.toHaveProperty('generate_audio');
+    expect(body(true)).toMatchObject({ generate_audio: true, duration: 5, ratio: '9:16' });
+    expect(body(false)).toMatchObject({ generate_audio: false, duration: 5, ratio: '9:16' });
+  });
+
+  it('未声明音轨开关的旧方舟模型不因残留的关闭状态新增字段', () => {
+    const body = buildVolcengineVideoRequestBody(
+      'doubao-seedance-1-0-pro-250528', '河面', [], false, { generateAudio: false },
+    );
+    expect(body).not.toHaveProperty('generate_audio');
+  });
+
   it('keeps text-only parameters unchanged for Seedance 2.5', () => {
     expect(buildVolcengineVideoRequestBody(
       'doubao-seedance-2-5-260628',

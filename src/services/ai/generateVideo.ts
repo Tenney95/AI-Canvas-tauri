@@ -1847,12 +1847,11 @@ export function buildVolcengineVideoRequestBody(
     aspectRatio: ratio,
     duration,
     resolution,
+    // 支持音轨开关时保留显式关闭。旧型号可能带有上一个模型的关闭状态。
+    generateAudio: params.generateAudio === false && !capability?.audioField ? undefined : params.generateAudio,
   });
   requestBody.content = buildVolcengineVideoContent(prompt, references, preserveFrameRoles);
   requestBody.watermark = false;
-  if (params.generateAudio) {
-    requestBody.generate_audio = true;
-  }
   if (isSeedance25 && hasOmniReference) {
     requestBody.omni_reference_task_type = 'auto';
   }
