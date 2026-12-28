@@ -113,9 +113,10 @@ export function createPreviewVariables(model: ProviderModelSelection, mode: 'pre
       imageBackground,
       ...(mode === 'trial' ? { imageOutputFormat: imageOutput.imageOutputFormat } : imageOutput),
       aspectRatio,
-      ...(mode === 'trial' && model.imageCapability ? {} : { size: `${dimensions.width}x${dimensions.height}`, ...dimensions }),
-      n: count,
-      batchCount: count,
+      // 有图片能力的试跑在提交时补齐派生值，避免预填的另一项覆盖手填的张数。
+      ...(mode === 'trial' && model.imageCapability ? {} : {
+        size: `${dimensions.width}x${dimensions.height}`, ...dimensions, n: count, batchCount: count,
+      }),
       imageUrls: imageUrls.length ? imageUrls : undefined,
       ...(mode === 'preview' ? { googleImageParts: buildGoogleImageParts(common.prompt, imageUrls) } : {}),
     };

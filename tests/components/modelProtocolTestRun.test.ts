@@ -73,6 +73,28 @@ describe('真实图片试跑参数', () => {
     });
     expect(changed.imageBackground).toBeUndefined();
   });
+  it('试跑张数兼容两种变量名，省略时沿用模型下限，拒绝冲突值', async () => {
+    const grouped = { ...model, imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
+    const trial = (params: Parameters<typeof buildImageTestVariables>[1]) => buildImageTestVariables(grouped, params, false);
+    await expect(trial({})).resolves.toMatchObject({ n: 2, batchCount: 2 });
+    await expect(trial({ batchCount: 3 })).resolves.toMatchObject({ n: 3, batchCount: 3 });
+    await expect(trial({ n: 4, batchCount: 4 })).resolves.toMatchObject({ n: 4, batchCount: 4 });
+    await expect(trial({ n: 3, batchCount: 2 })).rejects.toThrow('张数设置冲突');
+  });
+  it('用实际试跑张数检查模型上下限和单张限制', async () => {
+    const grouped = { ...model, imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
+    await expect(buildImageTestVariables(grouped, { batchCount: 1 }, false)).rejects.toThrow('至少生成 2 张');
+    await expect(buildImageTestVariables(grouped, { batchCount: 5 }, false)).rejects.toThrow('最多生成 4 张');
+    const single = { ...model, imageCapability: { supportsBatch: false } };
+    await expect(buildImageTestVariables(single, { batchCount: 2 }, false)).rejects.toThrow('最多生成 1 张');
+  });
+  it('显式空值或无效张数不能回落为默认值并发出试跑', async () => {
+    for (const invalid of [null, false, '3', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      for (const field of ['n', 'batchCount']) {
+        await expect(buildImageTestVariables(model, { [field]: invalid }, false)).rejects.toThrow('正整数');
+      }
+    }
+  });
   it('保留显式试跑像素和未声明能力的自定义变量', async () => {
     const explicit = { size: '768x512', width: 768, height: 512, imageBackground: 'TRANSPARENT' };
     expect(await buildImageTestVariables(model, explicit, false)).toMatchObject({ ...explicit, imageBackground: 'transparent' });

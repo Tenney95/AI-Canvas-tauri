@@ -156,6 +156,8 @@ const settings = {
   '账户剩余额度；打开设置或更换连接后更新': 'Remaining account balance; refreshed when settings open or the connection changes',
   '当前 Key 剩余额度；不代表账户总余额': 'Remaining credit for this key; not the total account balance',
   '试跑的视频数值参数必须是有限数值，请检查时长、帧率、帧数和长边像素': 'Video trial numeric parameters must be finite numbers. Check duration, frame rate, frame count and long-edge pixels.',
+  '图片试跑的张数设置冲突，请只填写 n 或 batchCount': 'Conflicting image counts. Set only n or batchCount for the trial.',
+  '试跑图片张数必须是正整数': 'The image count for the trial must be a positive integer.',
   '视频试跑的 generateAudio 和 disableAudio 必须是布尔值': 'Video trial options generateAudio and disableAudio must be booleans',
   '视频试跑的音轨设置冲突，请只填写 generateAudio 或 disableAudio': 'Conflicting video trial options. Set only generateAudio or disableAudio.',
   "请求成功，但没有解析出有效媒体结果地址；请检查结果 URL、Base64 或二进制下载映射": "The request succeeded, but no valid media URL was extracted. Check the result URL, Base64 or binary download mapping.",

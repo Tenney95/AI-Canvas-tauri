@@ -219,7 +219,10 @@ export async function buildImageTestVariables(
     assertImagineArtImageUrls(model.id, trialImageUrls(overrides), 'request');
   }
   if (!capability) return overrides;
-  const n = overrides.n ?? capability.minBatchCount ?? 1;
+  const { batchCount = capability.minBatchCount ?? 1, n = batchCount } = overrides;
+  if (overrides.batchCount !== undefined && overrides.batchCount !== n) {
+    throw new Error('图片试跑的张数设置冲突，请只填写 n 或 batchCount');
+  }
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('试跑图片张数必须是正整数');
   const { imageSize, aspectRatio, imageQuality, imageBackground } = resolveConfiguredImageParameters(capability, {
     imageSize: stringValue(overrides.imageSize), aspectRatio: stringValue(overrides.aspectRatio),

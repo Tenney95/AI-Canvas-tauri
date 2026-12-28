@@ -570,6 +570,18 @@ describe('model protocol editor interactions', () => {
     }));
   });
 
+  it.each(['batchCount', 'n'])('按试跑 JSON 中单独编辑的 %s 传递张数', async (field) => {
+    props.model = { ...props.model, imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
+    render();
+    const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+    change(trial, JSON.stringify({ ...JSON.parse(String(trial.props.value)), [field]: 3 }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ n: 3, batchCount: 3 }),
+    }));
+  });
+
   it('drops generated GIF-only defaults when switching the trial format to PNG', async () => {
     props.model = { ...props.model, imageCapability: {
       outputFormats: ['gif', 'png'], defaultOutputFormat: 'gif', supportsGifTransparency: true,
