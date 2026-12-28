@@ -8,6 +8,7 @@ import { detectLocale, getLocale, normalizeLocale, setLocale, t } from '../../sr
 import enUS from '../../src/i18n/locales/en-US/index';
 import jaJP from '../../src/i18n/locales/ja-JP';
 import koKR from '../../src/i18n/locales/ko-KR';
+import { IMAGE_HOSTING_TEMPLATES, PUBLIC_IMAGE_HOSTING_TEMPLATES } from '../../src/services/imageHostingTemplates';
 
 afterEach(() => {
   setLocale('zh-CN');
@@ -44,6 +45,20 @@ describe('i18n runtime', () => {
     setLocale('ko-KR');
     expect(t('设置')).toBe('설정');
     expect(t('新建项目')).toBe('새 프로젝트');
+  });
+
+  it.each(['en-US', 'ja-JP', 'ko-KR'])('图床设置和连接上传模板随界面语言切换到 %s', (locale) => {
+    setLocale(locale);
+    const keys = [
+      '图床设置',
+      '本地图片、视频和音频需要公网链接，且当前连接没有对应上传方式时，使用这里的服务。',
+      '保存图床设置',
+      '沿用当前连接 API Key（仅同源）',
+      ...IMAGE_HOSTING_TEMPLATES.map((item) => item.label),
+      ...PUBLIC_IMAGE_HOSTING_TEMPLATES.flatMap((item) => [item.label, item.description]),
+    ].filter((key) => /[\u4e00-\u9fff]/.test(key));
+    expect(keys.filter((key) => t(key) === key)).toEqual([]);
+    expect(t('模板单张上传上限：{size}', { size: '20 MB' })).toContain('20 MB');
   });
 
   it('keeps unknown placeholders literal instead of printing undefined', () => {
