@@ -1356,7 +1356,7 @@ mod unix_io {
         Ok(unsafe { File::from_raw_fd(descriptor) })
     }
 
-    fn same_file(left: &File, right: &File) -> Result<bool, String> {
+    pub(super) fn same_file(left: &File, right: &File) -> Result<bool, String> {
         let left = left.metadata().map_err(|_| ERROR)?;
         let right = right.metadata().map_err(|_| ERROR)?;
         Ok(left.dev() == right.dev() && left.ino() == right.ino())
@@ -1393,6 +1393,24 @@ mod unix_io {
     impl AnchoredDirectory {
         pub(crate) fn open(path: &Path) -> Result<Self, String> {
             Ok(Self { path: path.to_owned(), chain: open_chain(path)? })
+        }
+
+        pub(super) fn workspace_child(&self, name: &OsStr, create: bool) -> Result<Self, String> {
+            let child = component(name)?;
+            self.verify()?;
+            if create {
+                // SAFETY: name is a single checked component and the parent stays open.
+                let status = unsafe { mkdirat(self.directory().as_raw_fd(), child.as_ptr(), 0o700) };
+                if status != 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(ERROR.into());
+                }
+                if status == 0 { self.sync().map_err(|_| ERROR)?; }
+            }
+            let handle = open_at(self.directory(), name, DIRECTORY, false).map_err(|_| ERROR)?;
+            let folder = Self::open(&self.path.join(name))?;
+            self.verify()?;
+            if !same_file(&handle, folder.directory())? { return Err(ERROR.into()); }
+            Ok(folder)
         }
 
         fn directory(&self) -> &File {
@@ -1532,7 +1550,7 @@ mod unix_io {
         result
     }
 
-    fn regular_metadata(file: &File, limit: u64) -> Result<fs::Metadata, String> {
+    pub(super) fn regular_metadata(file: &File, limit: u64) -> Result<fs::Metadata, String> {
         let metadata = file.metadata().map_err(|_| ERROR)?;
         if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit { return Err(ERROR.into()); }
         Ok(metadata)
@@ -1949,6 +1967,9 @@ pub(crate) fn write_native_project_media<R: Runtime>(webview: Webview<R>, projec
     #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
     { let _ = (webview, project_id, name, reference); Err(ERROR.into()) }
 }
+
+#[path = "native_project_media/agent_workspace.rs"]
+pub mod agent_workspace;
 
 #[path = "native_project_media/transport.rs"]
 mod transport;

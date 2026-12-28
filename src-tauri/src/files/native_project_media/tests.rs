@@ -1,6 +1,246 @@
 use super::*;
 const PROJECT: &str = "p2-12345678-1234-4123-8123-123456789abc";
 
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+mod agent_files {
+    use super::{fixture, fs, Path, PathAccess, Sha256, Digest, PROJECT};
+    use super::agent_workspace::{execute, WorkspaceReference, WorkspaceRequest, WorkspaceResult};
+    use serde_json::{json, Value};
+
+    const RESULT: &str = "result-01234567-89ab-4cde-bfed-cba987654321";
+    const CANVAS: &str = "c2-01234567-89ab-4cde-bfed-cba987654321";
+    const EPISODE: &str = "e2-01234567-89ab-4cde-bfed-cba987654321";
+    const INPUT: &str = "agent-teams/team_1/input";
+
+    fn reference(prefix: &str, data: &str) -> Value {
+        let hash = format!("{:x}", Sha256::digest(data.as_bytes()));
+        json!({"relativePath":format!(".agent-workspace/{prefix}-{hash}.json"), "sha256":hash, "bytes":data.len()})
+    }
+
+    fn team() -> Value {
+        json!({"version":1, "runId":"team_1", "kind":"input", "parentArtifactIds":[], "text":"{\"主题\":\"海边\"}"})
+    }
+
+    fn result() -> Value {
+        json!({"version":1, "taskId":"t_1", "projectId":CANVAS, "conversationId":"对话一", "id":RESULT,
+            "toolId":"canvas_read", "text":"项目内容", "resultContext":{"executionContext":{"kind":"canvas",
+            "schemaVersion":2, "modelGeneration":1, "projectId":PROJECT, "projectEpoch":3,
+            "canvasId":CANVAS, "canvasRevision":2, "canvasEpoch":4, "episodeId":EPISODE}}})
+    }
+
+    fn access(root: &Path, raw: &Value, data: Option<&str>) -> Result<WorkspaceResult, String> {
+        let reference = serde_json::from_value(raw.clone()).unwrap();
+        let request = match data {
+            Some(data) => WorkspaceRequest::Write { data: data.into() },
+            None => WorkspaceRequest::Read {},
+        };
+        execute(root, PROJECT, &reference, request, |_,_| Ok(()))
+    }
+
+    #[test]
+    fn workspace_roundtrips_only_immutable_team_artifacts() {
+        let root = fixture();
+        for kind in ["input", "outline", "draft", "review", "decision", "revision", "original", "reader-verdict"] {
+            let mut doc = team();
+            doc["kind"] = json!(kind);
+            if kind == "reader-verdict" {
+                doc["roleId"] = json!("reader");
+                doc["stageId"] = json!("reader-1");
+                doc["text"] = json!("1");
+            }
+            if kind == "original" { doc["text"] = json!(""); }
+            let data = doc.to_string();
+            let raw = reference(&format!("agent-teams/team_1/{kind}"), &data);
+            let target = root.join(raw["relativePath"].as_str().unwrap());
+            assert!(access(&root, &raw, None).is_err());
+            assert!(!target.exists());
+            assert_eq!(access(&root, &raw, Some(&data)), Ok(WorkspaceResult::Created(true)));
+            assert_eq!(access(&root, &raw, Some(&data)), Ok(WorkspaceResult::Created(false)));
+            assert_eq!(access(&root, &raw, None), Ok(WorkspaceResult::Data(data.clone())));
+            let occupant = "x".repeat(data.len());
+            fs::write(&target, &occupant).unwrap();
+            assert!(access(&root, &raw, Some(&data)).is_err());
+            assert!(access(&root, &raw, None).is_err());
+            assert_eq!(fs::read_to_string(&target).unwrap(), occupant);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_checks_task_file_hash_size_and_document_before_creating_directories() {
+        let root = fixture();
+        let data = team().to_string();
+        for prefix in ["agent-teams/../input", "agent-results/team_1/input", "agent-teams/team_1/draft",
+            "agent-teams/team_1/depth/input", "agent-teams/team_1/bogus", "agent-teams/team_2/input",
+            "agent-teams/con/input", "agent-teams/one\\two/input", "agent-teams//input", "agent-teams/./input",
+            "agent-teams/a:1/input", "agent-teams/team_1/reader-verdict", "agent-private/team_1/input"] {
+            assert!(access(&root, &reference(prefix, &data), Some(&data)).is_err(), "{prefix}");
+        }
+        for invalid in ["", "hash", "[]", "{}", "{", "{\"kind\":\"input\",\"runId\":\"team_1\"}"] {
+            assert!(access(&root, &reference(INPUT, invalid), Some(invalid)).is_err());
+        }
+        let mut raw = reference(INPUT, &data);
+        let valid = raw["relativePath"].as_str().unwrap().to_owned();
+        for name in [format!("/{valid}"), format!("{valid}/"), valid.to_uppercase(), valid.replace(".agent-workspace/",""),
+            valid.replace(".json",".txt"), valid.replace(".json",".json/../other.json")] {
+            raw["relativePath"] = json!(name);
+            assert!(access(&root, &raw, Some(&data)).is_err());
+        }
+        let mut raw = reference(INPUT, &data);
+        assert!(access(&root, &raw, Some(&data.replace("海边","海上"))).is_err());
+        raw["sha256"] = json!("a".repeat(64));
+        assert!(access(&root, &raw, Some(&data)).is_err());
+        let mut raw = reference(INPUT, &data);
+        raw["bytes"] = json!(data.len() + 1);
+        assert!(access(&root, &raw, Some(&data)).is_err());
+        raw["path"] = json!("elsewhere");
+        assert!(serde_json::from_value::<WorkspaceReference>(raw).is_err());
+        for invalid in [json!({"action":"read","data":"x"}), json!({"action":"write","data":"x","overwrite":true}),
+            json!({"action":"delete"}), json!({"action":"write","data":[1]})] {
+            assert!(serde_json::from_value::<WorkspaceRequest>(invalid).is_err());
+        }
+        for (key, value) in [("runId", json!("other")), ("version", json!(2)), ("parentArtifactIds", json!([1])),
+            ("roleId", json!("reader")), ("text", json!(" ")), ("extra", json!("other"))] {
+            let mut doc = team();
+            doc[key] = value;
+            let invalid = doc.to_string();
+            assert!(access(&root, &reference(INPUT, &invalid), Some(&invalid)).is_err());
+        }
+        assert!(!root.join(".agent-workspace").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_context_checks_result_document_and_preserves_legacy_read_only_binding() {
+        let root = fixture();
+        let prefix = format!("agent-results/t_1/{RESULT}");
+        for (key, value) in [("taskId",json!("t_2")), ("id", json!("other")), ("projectId",json!("other")),
+            ("toolId", json!("")), ("resultContext",json!({})), ("extra",json!(false))] {
+            let mut doc = result();
+            doc[key] = value;
+            let invalid = doc.to_string();
+            assert!(access(&root, &reference(&prefix, &invalid), Some(&invalid)).is_err());
+        }
+        let mut doc = result();
+        doc["resultContext"]["executionContext"]["projectId"] = json!("p2-00000000-0000-4000-8000-000000000000");
+        let invalid = doc.to_string();
+        assert!(access(&root, &reference(&prefix, &invalid), Some(&invalid)).is_err());
+        assert!(!root.join(".agent-workspace").exists());
+        for id in [PROJECT, CANVAS, EPISODE] {
+            let mut doc = result();
+            doc["projectId"] = json!(id);
+            let data = doc.to_string();
+            let raw = reference(&prefix, &data);
+            assert_eq!(access(&root, &raw, Some(&data)), Ok(WorkspaceResult::Created(true)));
+            assert_eq!(access(&root, &raw, None), Ok(WorkspaceResult::Data(data)));
+        }
+        let mut doc = result();
+        doc["executionContext"] = doc.as_object_mut().unwrap().remove("resultContext").unwrap()["executionContext"].clone();
+        let legacy = doc.to_string();
+        let raw = reference(&prefix, &legacy);
+        assert!(access(&root, &raw, Some(&legacy)).is_err());
+        fs::write(root.join(raw["relativePath"].as_str().unwrap()), &legacy).unwrap();
+        assert_eq!(access(&root, &raw, None), Ok(WorkspaceResult::Data(legacy)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_byte_limits_and_ownership_are_checked_at_publish_and_readback() {
+        use std::cell::Cell;
+        let root = fixture();
+        for (prefix, mut doc, limit) in [(INPUT.to_owned(), team(), 1024*1024),
+            (format!("agent-results/t_1/{RESULT}"), result(), 2*1024*1024)] {
+            doc["text"] = json!("");
+            doc["text"] = json!("x".repeat(limit - doc.to_string().len()));
+            let data = doc.to_string();
+            assert_eq!(data.len(), limit);
+            let oversized = format!("{data} ");
+            assert!(access(&root, &reference(&prefix, &oversized), Some(&oversized)).is_err());
+            let raw = reference(&prefix, &data);
+            let target = root.join(raw["relativePath"].as_str().unwrap());
+            let r: WorkspaceReference = serde_json::from_value(raw.clone()).unwrap();
+            let write = || WorkspaceRequest::Write {data:data.clone()};
+            assert!(execute(&root, "other", &r, write(), |_,_| Ok(())).is_err());
+            assert!(execute(&root, PROJECT, &r, write(), |_,_| Err("revoked".into())).is_err());
+            let hits = Cell::new(0);
+            assert!(execute(&root, PROJECT, &r, write(), |path, access| {
+                if path == target && access == PathAccess::Write {
+                    hits.set(hits.get() + 1);
+                    if hits.get() == 2 { return Err("revoked".into()); }
+                }
+                Ok(())
+            }).is_err());
+            assert_eq!(hits.get(), 2);
+            assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 0);
+            assert_eq!(access(&root, &raw, Some(&data)), Ok(WorkspaceResult::Created(true)));
+            let reads = Cell::new(0);
+            assert!(execute(&root, PROJECT, &r, WorkspaceRequest::Read {}, |path, access| {
+                if path == target && access == PathAccess::Read {
+                    reads.set(reads.get() + 1);
+                    if reads.get() == 2 { return Err("revoked".into()); }
+                }
+                Ok(())
+            }).is_err());
+            assert_eq!(reads.get(), 2);
+            assert_eq!(access(&root, &raw, None), Ok(WorkspaceResult::Data(data)));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_publish_does_not_replace_a_concurrent_writer() {
+        let root = fixture();
+        let data = team().to_string();
+        let raw = reference(INPUT, &data);
+        let target = root.join(raw["relativePath"].as_str().unwrap());
+        let r = serde_json::from_value(raw).unwrap();
+        let request = WorkspaceRequest::Write {data};
+        assert!(execute(&root, PROJECT, &r, request, |path,_| {
+            if path == target && fs::read_dir(target.parent().unwrap()).unwrap().next().is_some() && !target.exists() {
+                fs::write(&target, "other").unwrap();
+            }
+            Ok(())
+        }).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "other");
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_rejects_directory_links_file_links_and_multiple_hard_links() {
+        use std::os::unix::fs::symlink;
+        let root = fixture();
+        let outside = root.join("other");
+        let data = team().to_string();
+        let raw = reference(INPUT, &data);
+        let target = root.join(raw["relativePath"].as_str().unwrap());
+        let reject = || {
+            assert!(access(&root, &raw, Some(&data)).is_err());
+            assert!(access(&root, &raw, None).is_err());
+        };
+        fs::create_dir(&outside).unwrap();
+        let mut dir = root.clone();
+        for name in [".agent-workspace", "agent-teams", "team_1"] {
+            dir.push(name);
+            symlink(&outside, &dir).unwrap();
+            reject();
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+            fs::remove_file(&dir).unwrap();
+            fs::create_dir(&dir).unwrap();
+        }
+        let file = outside.join("source");
+        fs::write(&file, &data).unwrap();
+        symlink(&file, &target).unwrap();
+        reject();
+        fs::remove_file(&target).unwrap();
+        fs::hard_link(&file, &target).unwrap();
+        reject();
+        assert_eq!(fs::read_to_string(&file).unwrap(), data);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn svg_native_media_uses_original_digest_extension_and_existing_image_budget() {
     let bytes = b"<svg width='320' height='200'><path d='M0 0h1'/></svg>";

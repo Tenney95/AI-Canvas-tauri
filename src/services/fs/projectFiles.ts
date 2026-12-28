@@ -237,6 +237,10 @@ async function readVerifiedFromRoot(
   } catch {
     fail(`项目文件 ${reference.relativePath} 无法读取`);
   }
+  return verifyProjectBytes(bytes, reference);
+}
+
+async function verifyProjectBytes(bytes: Uint8Array<ArrayBuffer>, reference: ProjectFileReference): Promise<Uint8Array> {
   if (bytes.byteLength !== reference.bytes) {
     fail(`项目文件 ${reference.relativePath} 的字节数不匹配`);
   }
@@ -244,6 +248,27 @@ async function readVerifiedFromRoot(
     fail(`项目文件 ${reference.relativePath} 的 SHA-256 不匹配`);
   }
   return bytes;
+}
+
+function isAgentWorkspaceFile(reference: ProjectFileReference): boolean {
+  return reference.relativePath.toLowerCase().startsWith(`${AGENT_PROJECT_WORKSPACE_DIRECTORY}/`);
+}
+
+function assertWorkspaceOwner(projectId: string, owner: string | undefined): void {
+  if (getNativeProjectOwner(projectId) !== owner) fail('项目任务材料归属已变化');
+}
+
+// 隐藏工作目录不在通用文件权限内。原生命令只接收归属项目和不可变引用，失败时不得改走普通文件接口。
+async function accessAgentWorkspace(
+  owner: string, reference: ProjectFileReference, data?: Uint8Array,
+): Promise<unknown> {
+  try {
+    const request = data === undefined ? { action: 'read' }
+      : { action: 'write', data: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data) };
+    return await invoke('access_native_agent_workspace', { projectId: owner, reference, request });
+  } catch (cause) {
+    throw new ProjectFileError('项目任务材料不可用或与引用不一致', { cause });
+  }
 }
 
 async function withImmutableWriteLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
@@ -267,19 +292,31 @@ export async function writeImmutableProjectFile(input: {
   assertCurrent?: () => void;
 }): Promise<ImmutableWriteResult> {
   const reference = assertProjectFileReference(input.reference, input.maxBytes);
-  const agentWorkspace = reference.relativePath.toLowerCase().startsWith(`${AGENT_PROJECT_WORKSPACE_DIRECTORY}/`);
+  const { projectId } = input;
+  const agentWorkspace = isAgentWorkspaceFile(reference);
+  const owner = agentWorkspace ? getNativeProjectOwner(projectId) : undefined;
   const data = Uint8Array.from(input.data);
   if (data.byteLength !== reference.bytes || await sha256Hex(data) !== reference.sha256) {
     fail(`项目文件 ${reference.relativePath} 的待写入内容与引用不匹配`);
   }
 
-  return withImmutableWriteLock(`${input.projectId}\n${reference.relativePath}`, async () => {
+  return withImmutableWriteLock(`${projectId}\n${reference.relativePath}`, async () => {
     input.assertCurrent?.();
-    const root = await ensureCheckedProjectRoot(input.projectId);
+    if (agentWorkspace) assertWorkspaceOwner(projectId, owner);
+    const root = await ensureCheckedProjectRoot(projectId);
     input.assertCurrent?.();
+    if (agentWorkspace) assertWorkspaceOwner(projectId, owner);
     if (IS_WINDOWS && agentWorkspace) {
-      await invoke('prepare_project_agent_workspace', { projectDir: root, nativeProjectId: getNativeProjectOwner(input.projectId) });
+      await invoke('prepare_project_agent_workspace', { projectDir: root, nativeProjectId: owner });
       input.assertCurrent?.();
+      assertWorkspaceOwner(projectId, owner);
+    }
+    if (owner) {
+      const created = await accessAgentWorkspace(owner, reference, data);
+      input.assertCurrent?.();
+      assertWorkspaceOwner(projectId, owner);
+      if (typeof created !== 'boolean') fail('项目任务材料写入回执无效');
+      return { ...reference, created };
     }
     await ensureCheckedParents(root, reference.relativePath);
     input.assertCurrent?.();
@@ -319,7 +356,18 @@ export async function readVerifiedProjectFile(input: {
   maxBytes: number;
 }): Promise<Uint8Array> {
   const reference = assertProjectFileReference(input.reference, input.maxBytes);
-  const root = await getCheckedProjectRoot(input.projectId, 'verified');
+  const { projectId } = input;
+  const agentWorkspace = isAgentWorkspaceFile(reference);
+  const owner = agentWorkspace ? getNativeProjectOwner(projectId) : undefined;
+  const root = await getCheckedProjectRoot(projectId, 'verified');
+  if (agentWorkspace) assertWorkspaceOwner(projectId, owner);
+  if (owner) {
+    const content = await accessAgentWorkspace(owner, reference);
+    if (typeof content !== 'string') fail('项目任务材料读取回执无效');
+    const bytes = await verifyProjectBytes(new TextEncoder().encode(content), reference);
+    assertWorkspaceOwner(projectId, owner);
+    return bytes;
+  }
   return readVerifiedFromRoot(root, reference);
 }
 
