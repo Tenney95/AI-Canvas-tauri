@@ -9,7 +9,7 @@ const driver = vi.hoisted(() => ({
   slots: [] as unknown[], cursor: 0, state: {} as AppState,
   save: vi.fn(), load: vi.fn(), ask: vi.fn(), toast: vi.fn(), close: vi.fn(),
   readOrdinary: vi.fn(), saveOrdinary: vi.fn(), pick: vi.fn(),
-  applyPerformance: vi.fn(), openNative: vi.fn(),
+  applyPerformance: vi.fn(), openNative: vi.fn(), openEditor: vi.fn(),
 }));
 // 真实组件事件及可重渲染状态；窗口监听、媒体加载等挂载副作用由各自测试覆盖。
 vi.mock('react', async () => ({
@@ -36,6 +36,7 @@ vi.mock('../../src/store/useAppStore', () => ({
 vi.mock('../../src/i18n', () => ({ t: (s: string) => s, useT: () => (s: string) => s, getLocale: () => 'zh-CN', LOCALES: [], LOCALE_LABELS: {}, setLocale: vi.fn() }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: driver.ask }));
 vi.mock('@tauri-apps/plugin-shell', () => ({ open: driver.openNative }));
+vi.mock('../../src/services/videoEditorService', () => ({ openVideoEditorBlank: driver.openEditor }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('../../src/services/nativePerformanceModeService', () => ({
   applyNativePerformanceMode: driver.applyPerformance,
@@ -191,6 +192,19 @@ describe('settings persistence consumers', () => {
     driver.state.configHydrated = false; driver.state.configSaveStatus = 'error';
     render(); expect(button('重新加载')).toBeDefined();
     expect(all(tree, (e) => e.type === 'button' && text(e.props.children) === '重试保存')).toHaveLength(0);
+  });
+
+  it.each(['light', 'dark'] as const)('resolves the system video editor theme at radial activation (%s)', async (mode) => {
+    driver.state.currentProjectId = 'canvas-a';
+    driver.state.config.theme = 'system';
+    driver.openEditor.mockResolvedValue(undefined);
+    component = () => CanvasRadialMenu({ position: { x: 400, y: 300 }, onClose: driver.close });
+    render();
+    window.matchMedia = vi.fn().mockReturnValue({ matches: mode === 'light' });
+    await click(button('视频编辑器'));
+    await vi.waitFor(() => expect(driver.openEditor).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'canvas-a', theme: mode,
+    }));
   });
 
   describe('radial custom URL', () => {

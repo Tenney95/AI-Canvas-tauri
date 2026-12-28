@@ -61,6 +61,7 @@ import { useCanvasNodeLodProtection } from '../../hooks/useCanvasNodeLod';
 import { useT } from '../../i18n';
 import ViewportImage from '../shared/ViewportImage';
 import { hasShotlistTimeline, openVideoEditorForShotlist, resolveShotlistTimelineRows, resolveShotlistVoiceoverNodes } from '../../services/videoEditorService';
+import { resolveAppearanceMode } from '../../services/appearance/appearanceRuntime';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../services/canvasDerivationGuard';
 import { buildGenerationCameraPrompt, cinematographySummary, resolveCinematography } from '../../utils/cinematography';
 
@@ -687,7 +688,7 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
         includeDialogueCaptions,
         voiceoverNodes,
         assertCurrent,
-        theme: store.config.theme === 'light' ? 'light' : 'dark',
+        theme: resolveAppearanceMode(store.config.appearance?.mode ?? store.config.theme),
       });
       store.showToast(skippedShots.length
         ? t('已推送 {count} 段视频；跳过未就绪镜头：{shots}', { count: timelineRows.length, shots: `${skippedShots.slice(0, 8).join('、')}${skippedShots.length > 8 ? '…' : ''}` })

@@ -9,6 +9,7 @@ import { Icon, type IconifyIcon } from '@iconify/react';
 import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
+import { resolveAppearanceMode } from '../../services/appearance/appearanceRuntime';
 import type {
   CanvasQuickAction,
   CanvasQuickActionKind,
@@ -175,7 +176,7 @@ export default function CanvasRadialMenu({ position, onClose }: CanvasRadialMenu
           const { openVideoEditorBlank } = await import('../../services/videoEditorService');
           await openVideoEditorBlank({
             projectId: currentProjectId ?? '',
-            theme: config.theme === 'light' ? 'light' : 'dark',
+            theme: resolveAppearanceMode(config.appearance?.mode ?? config.theme),
           });
           break;
         }

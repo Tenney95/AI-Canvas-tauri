@@ -17,6 +17,7 @@ import {
 import { copyImage as copyImageToClipboard, copyFile as copyFileToClipboard, copyText } from '../services/clipboardService';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../services/canvasDerivationGuard';
 import { hasVideoSource, isEditableMediaNode, openVideoEditorForNodes } from '../services/videoEditorService';
+import { resolveAppearanceMode } from '../services/appearance/appearanceRuntime';
 import type { BaseNodeData, NodeType } from '../types';
 import type { Node as RFNode } from '@xyflow/react';
 import { isEligibleCharacterReferenceNode, isEligibleCharacterVoiceNode } from '../store/store.dramaAssets';
@@ -450,7 +451,7 @@ export function useNodeContextMenu() {
       await openVideoEditorForNodes({
         projectId: store.currentProjectId ?? '',
         nodes: editVideoNodes,
-        theme: store.config.theme === 'light' ? 'light' : 'dark',
+        theme: resolveAppearanceMode(store.config.appearance?.mode ?? store.config.theme),
       });
     } catch (err: unknown) {
       store.showToast(err instanceof Error ? err.message : t('打开视频编辑器失败'), 'error');

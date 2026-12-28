@@ -92,6 +92,20 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('画布右键素材菜单', () => {
+  it('右键剪辑打开时按系统浅色解析视频编辑器主题', async () => {
+    const [node] = driver.state.nodes;
+    const video = { ...node, type: 'source-video', data: { type: 'source-video', label: '视频', videoUrl: 'video.mp4' } } as const;
+    driver.state = { ...driver.state, config: { ...driver.state.config, theme: 'system' }, nodes: [video] };
+    vi.stubGlobal('window', { matchMedia: (query: string) => ({ matches: query === '(prefers-color-scheme: light)' }) });
+    const openEditor = vi.spyOn(videoEditor, 'openVideoEditorForNodes').mockResolvedValue(undefined);
+    try {
+      await openMenu().onEditVideo?.();
+      expect(openEditor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectId: 'a', theme: 'light' }));
+    } finally {
+      openEditor.mockRestore();
+    }
+  });
+
   it('关闭时跳过节点扫描，多选剪辑按选择顺序送入可用素材', async () => {
     const [text] = driver.state.nodes;
     const video = { ...text, id: 'video', type: 'source-video', data: { type: 'source-video', label: '视频', videoUrl: 'video.mp4' } } as const;

@@ -147,6 +147,20 @@ export function registerShotlistEditingTests() {
     expect(store.bindShotlistFrame).not.toHaveBeenCalled();
   });
 
+  it('uses the current appearance over the legacy video editor theme when pushing a shotlist', async () => {
+    const { tree, store, timeline } = await setupShotlistWidths(undefined, [
+      { id: 'row-1', shotNo: '1', video: { nodeId: 'clip', kind: 'video', url: 'asset://ready.mp4' } },
+    ], undefined, { nodes: [
+      { id: 'clip', type: 'ai-video', position: { x: 0, y: 0 }, data: { videoUrl: 'asset://ready.mp4' } },
+    ] });
+    Object.assign(store.config, { theme: 'dark', appearance: { mode: 'light' } });
+    const push = findElement(tree, (element) => element.type === 'button' && element.props.className === 'shotlist-btn shotlist-btn--primary');
+    await (push.props.onClick as () => Promise<void>)();
+    expect(timeline.openVideoEditorForShotlist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      projectId: 'project-a', nodeId: 'shotlist', theme: 'light',
+    }));
+  });
+
   it('pushes only ready generated videos and reports the skipped shot numbers', async () => {
     const { tree, store, timeline } = await setupShotlistWidths(undefined, [
       { id: 'row-1', shotNo: '1', frame: { nodeId: 'reference-video', kind: 'video', url: 'asset://reference.mp4' } },
