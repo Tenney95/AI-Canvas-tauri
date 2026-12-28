@@ -342,13 +342,14 @@ export default function ProviderConnectionDialog({
     if (!target) return '';
     if (creatingCopy && target === normalizeBaseUrl(initialConfig.baseUrl, chatApiProtocol)
       && chatApiProtocol === resolveChatApiProtocol(initialConfig.chatApiProtocol)) return '';
-    const match = Object.values(providerConfigs).find((item) => (
-      item.catalogId === 'custom-openai'
+    const match = Object.entries(providerConfigs).find(([id, item]) => (
+      id !== testSessionScope
+      && item.catalogId === 'custom-openai'
       && resolveChatApiProtocol(item.chatApiProtocol) === chatApiProtocol
       && normalizeBaseUrl(item.baseUrl, chatApiProtocol) === target
     ));
-    return match?.name?.trim() || '';
-  }, [baseUrl, chatApiProtocol, creatingCopy, definition, editing, initialConfig, providerConfigs]);
+    return match?.[1].name?.trim() || '';
+  }, [baseUrl, chatApiProtocol, creatingCopy, definition, editing, initialConfig, providerConfigs, testSessionScope]);
 
   const missingCredentials = useMemo(() => {
     if (!definition) return true;

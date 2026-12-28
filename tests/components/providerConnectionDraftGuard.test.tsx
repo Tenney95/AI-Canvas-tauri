@@ -953,6 +953,29 @@ describe('自定义连接未完成草稿保护', () => {
     expect(save.mock.calls[2][0]).not.toBe(firstId);
   });
 
+  it('自定义连接提交后重试不把自己标为重复，另一条同地址同协议连接仍提示', async () => {
+    props = { ...props, connectionId: undefined, initialConfig: undefined, initialModelId: undefined, providerConfigs: {} };
+    driver.scope = { values: [], index: 0 };
+    render();
+    const custom = elements(tree).find((element) => element.key === 'custom-openai')!;
+    (custom.props.onClick as () => void)();
+    await settle();
+    const baseUrl = 'https://custom.example/v1';
+    form().setBaseUrl(baseUrl);
+    render();
+    const draftId = section().testSessionScope;
+    const saved = { name: '当前连接', baseUrl, catalogId: 'custom-openai', apiKey: '' };
+    props = { ...props, providerConfigs: { [draftId]: saved } };
+    render();
+    expect(form().duplicateConnectionName).toBe('');
+    props = { ...props, providerConfigs: { ...props.providerConfigs, other: { ...saved, name: '另一连接' } } };
+    render();
+    expect(form().duplicateConnectionName).toBe('另一连接');
+    form().setChatApiProtocol('openai-responses');
+    render();
+    expect(form().duplicateConnectionName).toBe('');
+  });
+
   it('新建自定义连接保存时复用试跑会话身份', async () => {
     props = { ...props, connectionId: undefined };
     driver.scope = { values: [], index: 0 };
