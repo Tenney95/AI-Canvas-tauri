@@ -835,9 +835,13 @@ export function getConfiguredModelGroups(
     if (provider && !isProviderCategoryVisible(config, providerConfigId, category)) return [];
 
     const modelProvider = group.models[0]?.provider || group.id;
-    const selectedModels = group.id === 'apimart'
+    const selections = group.id === 'apimart'
       ? replaceLegacyApimartOmni(provider?.selectedModels)
       : provider?.selectedModels;
+    // 用户改过分类时不能再按内置 ID 把同一模型加回旧分类。自动目录及专用选择器保留旧规则。
+    const selectedModels = filterSelectedModels
+      ? selections?.filter((model) => !model.categoryManual || model.category === category)
+      : selections;
     const selectedIds = selectedModels === undefined
       ? null
       : new Set(selectedModels.map((model) => normalizedCatalogModelId(model.id, modelProvider)));

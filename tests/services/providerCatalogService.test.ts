@@ -957,6 +957,31 @@ describe('即梦登录后的模型目录与选择', () => {
   });
 });
 
+describe('内置模型手动改分类', () => {
+  it.each([
+    ['apimart', 'gemini-3.8-flash', 'text', 'image'],
+    ['apimart', 'gpt-4o-mini-tts', 'audio', 'video'],
+    ['volcengine', 'doubao-seedance-2-0-260128', 'video', 'text'],
+    ['grsai', 'gpt-image-2', 'image', 'audio'],
+  ] as const)('%s 的 %s 从 %s 改为 %s 后只保留新分类', (provider, id, before, after) => {
+    const model: ProviderModelSelection = { provider, id, name: id, category: after, categoryManual: true };
+    const config = { ...useAppStore.getInitialState().config, generalModels: [],
+      providers: { [provider]: { name: provider, apiKey: 'fixture', selectedModels: [model] } } };
+    const ref = `${provider}/${id}`;
+    const options = (kind: ProviderModelSelection['category']) => getConfiguredModelGroups(config, `ai-${kind}`)
+      .flatMap((group) => group.models.filter((item) => item.value === ref));
+    expect(options(before)).toEqual([]);
+    expect(options(after)).toHaveLength(1);
+    if (after === 'image') expect(getConfiguredModelGroups(config, 'ai-panorama')[0]?.models[0]?.value).toBe(ref);
+    const chat = buildChatModelCatalog({ config, workflows: [] });
+    expect(chat.assistantModelGroups.some((group) => group.models.some((item) => item.value === ref))).toBe(after === 'text');
+    expect(chat.mediaModelOptions.filter((item) => item.value === ref).map((item) => item.mediaKind))
+      .toEqual(after === 'text' ? [] : [after]);
+    expect(getConfiguredModelGroups(config, `ai-${before}`, defaultModelGroups, { filterSelectedModels: false })
+      .some((group) => group.models.some((item) => item.value === ref))).toBe(true);
+  });
+});
+
 describe('providerCatalogService 模型分类推断', () => {
   it.each(['https://toapis.cn/v1', 'https://toapis.com/v1'])('ToAPIs 只请求所选站点 %s 的全类型目录并绑定渠道协议', async (baseUrl) => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [
