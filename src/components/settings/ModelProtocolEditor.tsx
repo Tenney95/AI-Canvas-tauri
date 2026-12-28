@@ -294,7 +294,7 @@ export default function ModelProtocolEditor({
     runProtocolTest, resumeProtocolTest, cancelProtocolTest, trialRunning, sessionMessage,
     testRunDisabledReason, discardTrial, resetTrialForTemplate,
   } = useProtocolTrial({
-    model, catalogId, initialPreviewVariables, workflowMode, testSessionScope, mergeSystemMessages, apiKey, baseUrl, preset,
+    model, catalogId, initialPreviewVariables, workflowMode, readOnlyProtocol, testSessionScope, mergeSystemMessages, apiKey, baseUrl, preset,
     protocol, protocolJson, error, invalidFormFieldsRef, pluginReference, pluginUnavailable, t,
   });
   useEffect(() => {

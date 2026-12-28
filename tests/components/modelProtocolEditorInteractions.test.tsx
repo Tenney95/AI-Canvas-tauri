@@ -459,6 +459,10 @@ describe('model protocol editor interactions', () => {
     await import('../../src/services/ai/generateVideo');
     const protocol = getDefaultCustomProtocol('video');
     protocol.submit.path = '/video/jobs';
+    protocol.submit.body = {
+      model: '{{model}}', prompt: '{{prompt}}', seconds: '{{duration}}', fps: '{{fps}}',
+      resolution: '{{resolution}}', ratio: '{{aspectRatio}}',
+    };
     protocol.poll!.path = '/video/jobs/{{submit.task_id}}';
     props.model = { id: 'custom-video', name: 'Video', category: 'video', provider: 'custom',
       executionProfile: { preset: 'custom', protocol }, videoCapability: {
@@ -571,7 +575,10 @@ describe('model protocol editor interactions', () => {
   });
 
   it.each(['batchCount', 'n'])('按试跑 JSON 中单独编辑的 %s 传递张数', async (field) => {
-    props.model = { ...props.model, imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.body = { model: '{{model}}', prompt: '{{prompt}}', n: '{{' + field + '}}' };
+    props.model = { ...props.model, executionProfile: { preset: 'custom', protocol },
+      imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
     render();
     const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
     const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
@@ -583,7 +590,9 @@ describe('model protocol editor interactions', () => {
   });
 
   it('drops generated GIF-only defaults when switching the trial format to PNG', async () => {
-    props.model = { ...props.model, imageCapability: {
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.body = { model: '{{model}}', prompt: '{{prompt}}', output_format: '{{imageOutputFormat}}' };
+    props.model = { ...props.model, executionProfile: { preset: 'custom', protocol }, imageCapability: {
       outputFormats: ['gif', 'png'], defaultOutputFormat: 'gif', supportsGifTransparency: true,
       gifFrameCount: { min: 2, max: 16, default: 9 },
     } };
@@ -597,6 +606,40 @@ describe('model protocol editor interactions', () => {
     expect(variables.imageOutputFormat).toBe('png');
     expect(variables.imageFrameCount).toBeUndefined();
     expect(variables.imageTransparent).toBeUndefined();
+  });
+
+  it('用当前草稿核对可调图片参数，修正漏掉的映射后才能试跑', async () => {
+    props.catalogId = 'custom-openai';
+    props.model.imageCapability = { qualities: ['low', 'high'], defaultQuality: 'high' };
+    render();
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.body = { model: '{{model}}', prompt: '{{prompt}}' };
+    change(protocolField(), JSON.stringify(protocol));
+    await click(button('试跑'));
+    expect(driver.execute).not.toHaveBeenCalled();
+    expect(elements(tree).some((item) => String(item.props.children).includes('没有映射 {{imageQuality}}'))).toBe(true);
+    protocol.submit.body = { ...protocol.submit.body, quality: '{{imageQuality}}' };
+    change(protocolField(), JSON.stringify(protocol));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledTimes(1);
+    expect(driver.execute.mock.calls[0][0].variables.imageQuality).toBe('high');
+  });
+
+  it('视频时长映射缺失时，试跑在准备素材前就停止', async () => {
+    await import('../../src/services/ai/generateVideo');
+    const protocol = getDefaultCustomProtocol('video');
+    protocol.submit.path = '/video/jobs';
+    protocol.submit.bodyEncoding = 'multipart';
+    protocol.poll!.path = '/video/jobs/{{submit.task_id}}';
+    props.catalogId = 'magpie';
+    props.model = { ...props.model, category: 'video', executionProfile: { preset: 'custom', protocol },
+      videoCapability: { operations: ['text-to-video'], durations: [4, 7], defaultDuration: 4 } };
+    render();
+    expect(button('试跑').props.disabled).toBe(false);
+    await click(button('试跑'));
+    expect(driver.prepareFiles).not.toHaveBeenCalled();
+    expect(driver.execute).not.toHaveBeenCalled();
+    expect(elements(tree).some((item) => String(item.props.children).includes('声明可调时长'))).toBe(true);
   });
 
   it('builds Google trial parts from the edited prompt and ordered image URLs using the current protocol draft', async () => {

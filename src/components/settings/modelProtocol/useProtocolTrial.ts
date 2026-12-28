@@ -40,7 +40,12 @@ import { resolveConfiguredVideoCapability } from '../../../services/ai/videoMode
 import { assertKlingImageResponse } from '../../../services/ai/providers/klingImageResponse';
 import { corsSafeFetch } from '../../../services/ai/httpTransport';
 import { parseResponseError } from '../../../services/ai/httpUtils';
-import { assertModelProtocolResult, assertModelProtocolResultMapping, resolveConfiguredImageBackground } from '../../../services/ai/modelCapabilityValidation';
+import {
+  assertModelCapabilityProtocol,
+  assertModelProtocolResult,
+  assertModelProtocolResultMapping,
+  resolveConfiguredImageBackground,
+} from '../../../services/ai/modelCapabilityValidation';
 import {
   discardProtocolTestSession,
   getProtocolTestSession,
@@ -177,13 +182,14 @@ function createResponseSample(): ProtocolJsonValue {
 }
 
 export function useProtocolTrial({
-  model, catalogId, initialPreviewVariables, workflowMode, testSessionScope, mergeSystemMessages, apiKey, baseUrl, preset,
+  model, catalogId, initialPreviewVariables, workflowMode, readOnlyProtocol, testSessionScope, mergeSystemMessages, apiKey, baseUrl, preset,
   protocol, protocolJson, error, invalidFormFieldsRef, pluginReference, pluginUnavailable, t,
 }: {
   model: ProviderModelSelection;
   catalogId?: string;
   initialPreviewVariables?: ModelProtocolVariables;
   workflowMode: boolean;
+  readOnlyProtocol: boolean;
   testSessionScope?: string;
   mergeSystemMessages?: boolean;
   apiKey: string;
@@ -384,7 +390,12 @@ export function useProtocolTrial({
           : resolveProtocolTestRunDraft(
           preset, protocol, protocolJson, invalidFormFieldsRef.current.size > 0,
         );
-        assertModelProtocolResultMapping(model.category, currentProtocol);
+        if (!workflowMode && !readOnlyProtocol && preset === 'custom' && (model.category === 'image' || model.category === 'video')) {
+          // 按保存时的能力声明核对刚解析的草稿，避免遗漏参数仍上传素材或提交付费请求。
+          assertModelCapabilityProtocol({ ...model, executionProfile: { preset, protocol: currentProtocol } });
+        } else {
+          assertModelProtocolResultMapping(model.category, currentProtocol);
+        }
         const kling = !workflowMode && catalogId === 'kling'
           ? resolveKlingModelContract(model.id, { preset: 'custom', protocol: currentProtocol }) : undefined;
         if (!workflowMode && model.category === 'video') {
