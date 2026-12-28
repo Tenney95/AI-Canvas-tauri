@@ -13,6 +13,7 @@ import { generateId } from '../store/store.utils';
 import { useAppStore } from '../store/useAppStore';
 import { getGenerationNodeType } from '../utils/nodeGeneration';
 import { executeGeneration } from './generationService';
+import { presetCloudWorkflowId } from './workflowExecutionService';
 import {
   MAX_PRESET_CONCURRENCY,
   composeStepPrompt,
@@ -107,6 +108,7 @@ export function buildPresetSequencePlan({
   const nodes: Node<BaseNodeData>[] = [];
   const edges: Edge[] = [];
   const currentPrompt = String(sourceNode.data.prompt ?? '');
+  const workflows = useAppStore.getState().workflows;
   let previousNode = sourceNode;
   let nextX = sourceNode.position.x
     + (Number(sourceNode.data.nodeWidth) || DEFAULT_DIMENSIONS[preset.nodeType].width)
@@ -128,7 +130,9 @@ export function buildPresetSequencePlan({
     // 引用来源只影响提示词和连线，工作流与模型从同一个步骤继承。
     const inheritedWorkflowId = canInheritModel && provider === previousNode.data.provider && model === previousNode.data.model
       ? previousNode.data.workflowId : undefined;
-    const workflowId = provider === 'comfyui' ? step.workflowId || inheritedWorkflowId : undefined;
+    const inheritsBinding = canInheritModel && !step.model && !step.provider && !step.workflowId;
+    const workflowId = provider === 'comfyui' ? step.workflowId || inheritedWorkflowId
+      : presetCloudWorkflowId(step.nodeType, inheritsBinding ? previousNode.data : step, workflows);
 
     const data: BaseNodeData = {
       type: step.nodeType,

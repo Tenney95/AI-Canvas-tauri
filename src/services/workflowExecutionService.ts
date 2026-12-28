@@ -1,7 +1,7 @@
 /**
  * workflowExecutionService — 统一云工作流的执行分流与产物保存入口。
  */
-import type { ApiProviderConfig, WorkflowDefinition } from '../types';
+import type { ApiProviderConfig, BaseNodeData, NodeType, WorkflowDefinition } from '../types';
 import type { RunningHubConnectionId, RunningHubSiteId } from '../types/runninghub';
 import type { MediaDownloadAccess, MediaTaskReceipt } from '../types/aiTypes';
 import type { CloudWorkflowOutput } from '../types/workflowApi';
@@ -78,6 +78,20 @@ export function isWorkflowApi(workflow?: WorkflowDefinition): boolean {
 
 export function isCloudWorkflow(workflow?: WorkflowDefinition): boolean {
   return isRunningHubWorkflow(workflow) || isWorkflowApi(workflow);
+}
+
+/** 快捷指令只复用完整的本地绑定，不从模型名推断工作流，也不复制上次的输入。 */
+export function presetCloudWorkflowId(
+  nodeType: NodeType,
+  { model, provider, workflowId }: Pick<BaseNodeData, 'model' | 'provider' | 'workflowId'>,
+  workflows: readonly WorkflowDefinition[],
+): string | undefined {
+  if (provider !== 'runninghubwf' && provider !== 'workflow-api') return undefined;
+  if (!workflowId?.trim() || model !== `${provider}/${workflowId}`) return undefined;
+  const workflow = workflows.find(({ id }) => id === workflowId);
+  if (!workflow || workflow.category !== nodeType || nodeType === 'ai-text') return undefined;
+  if (provider === 'runninghubwf') return isRunningHubWorkflow(workflow) && workflow.runninghub ? workflowId : undefined;
+  return isWorkflowApi(workflow) && workflow.workflowApi ? workflowId : undefined;
 }
 
 export function workflowExecution(workflow: WorkflowDefinition, currentWorkflowId?: string) {

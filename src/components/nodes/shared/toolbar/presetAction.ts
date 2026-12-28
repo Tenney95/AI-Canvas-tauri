@@ -14,6 +14,7 @@ import { CODEX_EXTERNAL_PROVIDER_ID } from '../../../../types/externalAgent';
 import { getGenerationNodeType } from '../../../../utils/nodeGeneration';
 import { executeGenerationWithImagePromptChoice as executeGeneration } from '../../../../services/imagePromptOverflowService';
 import { requestPresetSequence } from '../../../../services/presetSequenceService';
+import { presetCloudWorkflowId } from '../../../../services/workflowExecutionService';
 
 /** 从 localStorage 读取模型偏好（与 ModelSelector 逻辑一致） */
 const MODEL_PREF_KEY = 'canvas-model-prefs';
@@ -203,7 +204,12 @@ export function createPresetNode(
 
   const effectiveModel = resolveEffectiveModel(nodeType, sourceNode.data);
 
-  const provider = (resolved.override?.provider || effectiveModel?.provider || sourceNode.data.provider) as string;
+  const provider = resolved.override?.provider || effectiveModel?.provider || sourceNode.data.provider;
+  const model = resolved.override?.model || effectiveModel?.model || sourceNode.data.model;
+  const workflowId = provider === 'comfyui' ? sourceNode.data.workflowId
+    : model === sourceNode.data.model && provider === sourceNode.data.provider
+      ? presetCloudWorkflowId(nodeType, sourceNode.data, useAppStore.getState().workflows)
+      : undefined;
 
   // 不 spread sourceNode.data — 不继承 role / output / 媒体文件等
   const newData: BaseNodeData = {
@@ -212,14 +218,10 @@ export function createPresetNode(
     prompt: promptWithMention,
     role: 'generator',
     status: 'idle',
-    model: (resolved.override?.model || effectiveModel?.model || sourceNode.data.model) as string,
+    model,
     provider,
-    // ComfyUI 工作流靠 workflowId 走本地执行路径，只带 provider 会在生成时找不到工作流。
-    // workflowInputs 不继承：那是源节点 prompt 里 @ 出来的 IO 赋值，带过来既是脏值，
-    // 又会让 submitComfyUIWorkflow 认为该类型已被 @，从而跳过默认节点的参考图注入。
-    ...(provider === 'comfyui' && sourceNode.data.workflowId
-      ? { workflowId: sourceNode.data.workflowId }
-      : {}),
+    // 只复制执行标识。旧 workflowInputs 会覆盖新步骤的参考素材和提示词。
+    ...(workflowId ? { workflowId } : {}),
     imageSize: resolved.override?.imageSize ?? sourceNode.data.imageSize,
     aspectRatio: resolved.override?.aspectRatio ?? sourceNode.data.aspectRatio,
     nodeWidth,

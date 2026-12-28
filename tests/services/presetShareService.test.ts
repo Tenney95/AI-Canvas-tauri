@@ -4,6 +4,9 @@
 import { describe, expect, it } from 'vitest';
 import type { UserPreset } from '../../src/types';
 import { MAX_JSON_FILE_BYTES } from '../../src/services/fs/jsonFileTransfer';
+import { useAppStore } from '../../src/store/useAppStore';
+import { buildPresetSequencePlan } from '../../src/services/presetSequenceService';
+import { createAutodlH3WorkflowManifest } from '../../src/services/workflowApi/autodlWorkflowManifest';
 import { parsePresetShare, serializePresetShare } from '../../src/services/presetShareService';
 
 const bitmap = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1kAAAAASUVORK5CYII=';
@@ -30,6 +33,34 @@ const advanced: UserPreset = {
 };
 
 describe('presetShareService', () => {
+  it('分享导入的工作流 API 步骤只沿用接收端现有的完整绑定', () => {
+    const current = useAppStore.getState().workflows;
+    const selection = { model: 'workflow-api/wf-video', provider: 'workflow-api', workflowId: 'wf-video' };
+    const preset = parsePresetShare(serializePresetShare({
+      ...advanced, advanced: { parameters: [], steps: [{
+        id: 'a', name: '视频步骤', nodeType: 'ai-video', promptTemplate: '生成视频', ...selection,
+      }] },
+    }));
+    const build = () => buildPresetSequencePlan({
+      preset, sourceNode: {
+        id: 'source', position: { x: 0, y: 0 },
+        data: { type: 'ai-image', label: '图像', workflowId: 'local', workflowInputs: { '1': '旧输入' } },
+      }, values: {},
+    }).nodes[0].data;
+    try {
+      useAppStore.setState({ workflows: [] });
+      expect(build().workflowId).toBeUndefined();
+      useAppStore.setState({ workflows: [{
+        id: 'wf-video', name: '短片', category: 'ai-video', fileName: '', fileContent: '', createdAt: 1,
+        adapterType: 'workflow-api', workflowApi: createAutodlH3WorkflowManifest('test'),
+      }] });
+      expect(build()).toMatchObject(selection);
+      expect(build().workflowInputs).toBeUndefined();
+    } finally {
+      useAppStore.setState({ workflows: current });
+    }
+  });
+
   it('基础草稿可分享空模板，保留便携字段且每次导入创建新指令', () => {
     const serialized = serializePresetShare(basic);
     const envelope = JSON.parse(serialized);

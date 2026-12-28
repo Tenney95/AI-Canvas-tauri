@@ -1,10 +1,12 @@
 /**
  * presetSequencePlan — 回归测试：buildPresetSequencePlan。
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { useAppStore } from '../../src/store/useAppStore';
+import { resolveGenerationSelection } from '../../src/services/generationInput';
 import { buildPresetSequencePlan } from '../../src/services/presetSequenceService';
 import { validatePresetAdvancedConfig } from '../../src/services/presetTemplateService';
-import type { BaseNodeData, PresetSequenceStep, UserPreset } from '../../src/types';
+import type { BaseNodeData, PresetSequenceStep, UserPreset, WorkflowDefinition } from '../../src/types';
 
 const preset: UserPreset = {
   id: 'preset-1',
@@ -35,6 +37,63 @@ const source = (data: Partial<BaseNodeData>, parentId?: string) => ({
     prompt: '一只猫',
     ...data,
   } as BaseNodeData,
+});
+
+describe('高级步骤的云端工作流', () => {
+  const original = useAppStore.getState().workflows;
+  const selected = { provider: 'runninghubwf', model: 'runninghubwf/wf-rh', workflowId: 'wf-rh' };
+  const workflow = {
+    id: 'wf-rh', name: '云端生图', category: 'ai-image', fileName: '', fileContent: '', createdAt: 1,
+    adapterType: 'runninghub', runninghub: {
+      version: 1, kind: 'workflow', remoteId: '123', connectionId: 'runninghub', parameters: [],
+    },
+  } satisfies WorkflowDefinition;
+  function build(step: Partial<PresetSequenceStep>, data: Partial<BaseNodeData> = {}) {
+    return buildPresetSequencePlan({
+      preset: { ...preset, advanced: { parameters: [], steps: [
+        { ...preset.advanced!.steps[0], ...step }, preset.advanced!.steps[1],
+      ] } },
+      sourceNode: source(data), values: {},
+    }).nodes.map(node => node.data);
+  }
+
+  afterEach(() => { useAppStore.setState({ workflows: original }); });
+
+  it('保留明确选择的 RunningHub 工作流，随同类型模型逐步传递', () => {
+    useAppStore.setState({ workflows: [workflow] });
+    const outputs = build(selected, { provider: 'general', model: 'general/unrelated' });
+    for (const data of outputs) {
+      expect(resolveGenerationSelection(data, useAppStore.getState())).toMatchObject({ ...selected, cloudWorkflow: true });
+    }
+  });
+
+  it('从源节点沿用工作流时不复制输入值，切回普通厂商不保留绑定', () => {
+    useAppStore.setState({ workflows: [workflow] });
+    const data = { ...selected, workflowInputs: { '1': '上次参数' } };
+    for (const output of build({}, data)) {
+      expect(output.workflowId).toBe('wf-rh');
+      expect(output.workflowInputs).toBeUndefined();
+    }
+    expect(build({ model: 'general/g', provider: 'general' }, data)[0].workflowId).toBeUndefined();
+  });
+
+  it('显式绑定残缺或冲突时不从旧模型或名称推断工作流', () => {
+    useAppStore.setState({ workflows: [workflow] });
+    for (const override of [
+      { workflowId: undefined }, { provider: undefined }, { model: undefined },
+      { workflowId: 'wrong' }, { model: 'runninghubwf/wrong' }, { provider: 'workflow-api' },
+    ]) {
+      expect(build({ ...selected, ...override }, selected).every(node => !node.workflowId)).toBe(true);
+    }
+  });
+
+  it('已删除、类型变化或替换为本地工作流时不沿用同名标识', () => {
+    for (const replacement of [[], [{ ...workflow, category: 'ai-video' as const }],
+      [{ ...workflow, adapterType: 'comfyui' as const, runninghub: undefined }]]) {
+      useAppStore.setState({ workflows: replacement });
+      expect(build(selected).every(node => !node.workflowId)).toBe(true);
+    }
+  });
 });
 
 describe('buildPresetSequencePlan', () => {

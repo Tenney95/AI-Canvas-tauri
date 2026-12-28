@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowDefinition } from '../../src/types';
+import { presetCloudWorkflowId, workflowExecution } from '../../src/services/workflowExecutionService';
 import { createAutodlH3WorkflowManifest } from '../../src/services/workflowApi/autodlWorkflowManifest';
 import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowApiDefinition';
 import { mediaProviderRegistry } from '../../src/services/ai/mediaProviderRegistry';
@@ -21,6 +22,19 @@ const input = { prompt: '海浪', rawWorkflowPrompt: '海浪', references: [] };
 const params = { prompt: '原始输入', model: 'workflow-api/wf', provider: 'workflow-api', workflowId: 'wf', nodeId: 'target' };
 
 describe('媒体分发与兼容性', () => {
+  it('快捷指令保留工作流 API 的原有提交路由，不接受同名的本地工作流', () => {
+    const installed: WorkflowDefinition = {
+      ...workflow, adapterType: 'workflow-api', workflowApi: createAutodlH3WorkflowManifest('test'),
+    };
+    const selection = workflowExecution(installed);
+    const id = presetCloudWorkflowId('ai-video', selection, [installed]);
+    expect(id).toBe(installed.id);
+    expect(resolveCloudMediaRoute('video', selection.provider, [installed].find(item => item.id === id)))
+      .toMatchObject({ adapter: 'workflow-api', id });
+    expect(presetCloudWorkflowId('ai-video', selection, [workflow])).toBeUndefined();
+    expect(presetCloudWorkflowId('ai-video', selection, [{ ...installed, workflowApi: undefined }])).toBeUndefined();
+  });
+
   it.each(['image', 'video', 'audio'] as const)('%s 区分旧本地工作流、RunningHub 和工作流 API', (kind) => {
     expect(resolveCloudMediaRoute(kind, 'comfyui', workflow)).toBeUndefined();
     expect(resolveCloudMediaRoute(kind, 'runninghubwf', workflow)).toBeUndefined();

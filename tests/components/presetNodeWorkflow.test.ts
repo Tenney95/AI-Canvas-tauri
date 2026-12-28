@@ -6,6 +6,7 @@ import { createPresetNode, executeToolbarPreset, resolveEffectiveModel, resolveP
 import type { BaseNodeData, UserPreset } from '../../src/types';
 import { useAppStore } from '../../src/store/useAppStore';
 import * as generationService from '../../src/services/generationService';
+import { createAutodlH3WorkflowManifest } from '../../src/services/workflowApi/autodlWorkflowManifest';
 
 const source = (data: Partial<BaseNodeData>) => ({
   id: 'node-src',
@@ -59,6 +60,46 @@ it('双面部特写预设沿用原快捷指令 ID，并将横版源图切换为 
   });
   expect(edge.source).toBe('node-src');
   expect(edge.target).toBe(node.id);
+});
+
+describe('基本指令沿用已选择的云工作流', () => {
+  const original = useAppStore.getState().workflows;
+  beforeEach(() => {
+    useAppStore.setState({ workflows: [
+      { id: 'a', name: '配音', category: 'ai-audio', fileName: '', fileContent: '', createdAt: 1,
+        adapterType: 'runninghub', runninghub: {
+          version: 1, kind: 'app', connectionId: 'runninghub', remoteId: '101', parameters: [],
+        } },
+      { id: 'v', name: '视频', category: 'ai-video', fileName: '', fileContent: '', createdAt: 1,
+        adapterType: 'workflow-api', workflowApi: createAutodlH3WorkflowManifest('test') },
+    ] });
+  });
+  afterEach(() => { useAppStore.setState({ workflows: original }); });
+
+  it.each([
+    ['source-audio', 'runninghubwf', 'a'],
+    ['ai-video', 'workflow-api', 'v'],
+  ] as const)('%s 保留执行标识，旧参数和上次结果不复制', (type, provider, workflowId) => {
+    const selection = { model: provider + '/' + workflowId, provider, workflowId };
+    const originalNode = source({ type, ...selection, workflowInputs: { '1': '旧输入' }, output: '旧输出' });
+    const { node } = createPresetNode(originalNode, resolved);
+    expect(node.data).toMatchObject(selection);
+    expect(node.data.workflowInputs).toBeUndefined();
+    expect(node.data.output).toBeUndefined();
+    expect(createPresetNode(originalNode, { ...resolved, override: { aspectRatio: '1:1' } }).node.data)
+      .toMatchObject(selection);
+  });
+
+  it('模型缺失、冲突或预设改用其他模型时不拼接旧绑定', () => {
+    const selection = { type: 'ai-video' as const, provider: 'workflow-api', workflowId: 'v', model: 'workflow-api/v' };
+    for (const data of [{ ...selection, workflowId: undefined }, { ...selection, model: 'workflow-api/a' },
+      { ...selection, provider: undefined }, { ...selection, type: 'ai-image' as const }]) {
+      expect(createPresetNode(source(data), resolved).node.data.workflowId).toBeUndefined();
+    }
+    for (const override of [{ model: 'general/video', provider: 'general' }, { model: 'workflow-api/other' }]) {
+      expect(createPresetNode(source(selection), { ...resolved, override }).node.data.workflowId).toBeUndefined();
+    }
+  });
 });
 
 describe('createPresetNode 派生 ComfyUI 工作流节点', () => {
