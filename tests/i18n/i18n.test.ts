@@ -61,6 +61,17 @@ describe('i18n runtime', () => {
     expect(t('模板单张上传上限：{size}', { size: '20 MB' })).toContain('20 MB');
   });
 
+  it.each(['en-US', 'ja-JP', 'ko-KR'])('TOS 上传表单的凭据和区域提示使用 %s', (locale) => {
+    setLocale(locale);
+    const keys = [
+      '私有 TOS 参考素材上传', 'TOS Access Key（AK）', '填写 TOS Access Key',
+      'TOS Secret Key（SK）', '填写 TOS Secret Key', '清除 TOS 配置',
+      '连接已保存，旧 TOS 凭据清理未完成',
+    ];
+    expect(keys.filter((key) => t(key) === key)).toEqual([]);
+    expect(t('北京（cn-beijing）')).toContain('cn-beijing');
+  });
+
   it('keeps unknown placeholders literal instead of printing undefined', () => {
     setLocale('en-US');
     expect(t('资产 · 新增短剧资产 ({count})')).toBe('Assets · {count} new drama asset(s)');
