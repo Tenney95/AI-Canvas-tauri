@@ -178,8 +178,9 @@ export default function App() {
   // 记住窗口尺寸；勾了「固定窗口比例」时还会把比例锁住
   const lockedAspect = useAppStore((s) => (s.config.windowAspectLocked ? s.config.windowAspectRatio ?? '16:9' : null));
   useMainWindowSize(parseAspectRatio(lockedAspect));
+  const mascotVisible = useAppStore((s) => s.config.mascotVisible);
   const {
-    constraintsRef: mascotDragConstraintsRef,
+    dragConstraints: mascotDragConstraints,
     x: mascotX,
     y: mascotY,
     handlePointerDownCapture: handleMascotPointerDownCapture,
@@ -188,7 +189,7 @@ export default function App() {
     handleDragEnd: handleMascotDragEnd,
     getDragForce: getMascotDragForce,
     consumeDragClick: consumeMascotDragClick,
-  } = useMascotDrag();
+  } = useMascotDrag(Boolean(mascotVisible));
 
   const featureVisibility = useAppStore(
     useShallow((state) => ({
@@ -648,7 +649,6 @@ export default function App() {
   const appearancePreview = useAppStore((s) => s.appearancePreview);
   const windowGlassFrame = useAppStore((s) => s.config.windowGlassFrame);
   const performanceMode = useAppStore((s) => s.config.performanceMode === true);
-  const mascotVisible = useAppStore((s) => s.config.mascotVisible);
   // 任意节点处于生成中 → 吉祥物切换为 LOADING 形态
   const mascotLoading = useAppStore(selectMascotLoading);
   const mascotStatus = useMascotStatus();
@@ -969,15 +969,12 @@ export default function App() {
       {/* 吉祥物 — 可拖动浮层，默认隐藏，Ctrl+Shift+M 切换 */}
       {mascotVisible && (
         <LazyLoadBoundary label="吉祥物">
-          <div
-            ref={mascotDragConstraintsRef}
-            className="pointer-events-none fixed inset-2 z-50"
-          >
+          <div className="pointer-events-none fixed inset-2 z-50">
             <motion.div
               className="pointer-events-auto absolute left-0 top-0 h-[100px] w-[100px] touch-none"
               style={{ x: mascotX, y: mascotY }}
               drag={!mascotShrink}
-              dragConstraints={mascotDragConstraintsRef}
+              dragConstraints={mascotDragConstraints}
               dragElastic={0}
               dragMomentum={false}
               onPointerDownCapture={handleMascotPointerDownCapture}

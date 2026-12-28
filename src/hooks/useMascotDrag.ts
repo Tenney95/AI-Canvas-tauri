@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -29,15 +30,17 @@ export interface MascotDragForce {
 }
 
 function getMovementBounds() {
-  if (typeof window === 'undefined') return { maxX: 0, maxY: 0 };
+  const span = VIEWPORT_INSET * 2 + MASCOT_SIZE;
   return {
-    maxX: Math.max(0, window.innerWidth - VIEWPORT_INSET * 2 - MASCOT_SIZE),
-    maxY: Math.max(0, window.innerHeight - VIEWPORT_INSET * 2 - MASCOT_SIZE),
+    left: 0,
+    top: 0,
+    right: typeof window === 'undefined' ? 0 : Math.max(0, window.innerWidth - span),
+    bottom: typeof window === 'undefined' ? 0 : Math.max(0, window.innerHeight - span),
   };
 }
 
-function getDefaultPosition(onStartPage: boolean): MascotPosition {
-  const { maxX, maxY } = getMovementBounds();
+function getDefaultPosition(onStartPage: boolean, bounds = getMovementBounds()): MascotPosition {
+  const { right: maxX, bottom: maxY } = bounds;
   const x = clamp(maxX - (DEFAULT_RIGHT - VIEWPORT_INSET), 0, maxX);
   // 启动页靠下停放，画布仍为底部工具和小地图留出空间。
   const bottom = onStartPage ? DEFAULT_RIGHT : CANVAS_BOTTOM;
@@ -56,12 +59,13 @@ function normalizePosition(position: MascotPosition | undefined): MascotPosition
   };
 }
 
-export function useMascotDrag() {
-  const constraintsRef = useRef<HTMLDivElement>(null);
+export function useMascotDrag(visible = true) {
+  // 数值边界与 x/y 共用左上角原点，避免 Motion 按容器 ref 再次缩放位移。
+  const [dragConstraints, setDragConstraints] = useState(getMovementBounds);
   const onStartPage = useAppStore((state) => state.currentProjectId === null);
   const storedPosition = useAppStore((state) => state.config.mascotPosition);
   const configHydrated = useAppStore((state) => state.configHydrated);
-  const initialPosition = normalizePosition(storedPosition) ?? getDefaultPosition(onStartPage);
+  const initialPosition = normalizePosition(storedPosition) ?? getDefaultPosition(onStartPage, dragConstraints);
   const relativePositionRef = useRef(initialPosition);
   const hasCustomPositionRef = useRef(Boolean(normalizePosition(storedPosition)));
   const dragStartRef = useRef({ x: 0, y: 0 });
@@ -72,14 +76,12 @@ export function useMascotDrag() {
     startX: number;
     startY: number;
   } | null>(null);
-  const initialBounds = getMovementBounds();
-  const x = useMotionValue(initialPosition.x * initialBounds.maxX);
-  const y = useMotionValue(initialPosition.y * initialBounds.maxY);
+  const x = useMotionValue(initialPosition.x * dragConstraints.right);
+  const y = useMotionValue(initialPosition.y * dragConstraints.bottom);
 
-  const applyRelativePosition = useCallback((position: MascotPosition) => {
-    const bounds = getMovementBounds();
-    x.set(position.x * bounds.maxX);
-    y.set(position.y * bounds.maxY);
+  const applyRelativePosition = useCallback((position: MascotPosition, bounds = getMovementBounds()) => {
+    x.set(position.x * bounds.right);
+    y.set(position.y * bounds.bottom);
   }, [x, y]);
 
   useEffect(() => {
@@ -100,17 +102,22 @@ export function useMascotDrag() {
   }, [applyRelativePosition, configHydrated, onStartPage, storedPosition]);
 
   useEffect(() => {
+    if (!visible) return;
     const handleResize = () => {
+      const bounds = getMovementBounds();
+      setDragConstraints((previous) =>
+        previous.right === bounds.right && previous.bottom === bounds.bottom ? previous : bounds);
       const nextPosition = hasCustomPositionRef.current
         ? relativePositionRef.current
-        : getDefaultPosition(onStartPage);
+        : getDefaultPosition(onStartPage, bounds);
       relativePositionRef.current = nextPosition;
-      applyRelativePosition(nextPosition);
+      applyRelativePosition(nextPosition, bounds);
     };
 
+    handleResize();
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [applyRelativePosition, onStartPage]);
+  }, [applyRelativePosition, onStartPage, visible]);
 
   useEffect(() => {
     const markDraggedPointer = (event: PointerEvent) => {
@@ -186,8 +193,8 @@ export function useMascotDrag() {
     suppressClickUntilRef.current = Date.now() + 300;
     const bounds = getMovementBounds();
     const position = {
-      x: bounds.maxX > 0 ? clamp(x.get() / bounds.maxX, 0, 1) : 0,
-      y: bounds.maxY > 0 ? clamp(y.get() / bounds.maxY, 0, 1) : 0,
+      x: bounds.right > 0 ? clamp(x.get() / bounds.right, 0, 1) : 0,
+      y: bounds.bottom > 0 ? clamp(y.get() / bounds.bottom, 0, 1) : 0,
     } satisfies MascotPosition;
     relativePositionRef.current = position;
     hasCustomPositionRef.current = true;
@@ -207,7 +214,7 @@ export function useMascotDrag() {
   const getDragForce = useCallback(() => dragForceRef.current, []);
 
   return {
-    constraintsRef,
+    dragConstraints,
     x,
     y,
     handlePointerDownCapture,
