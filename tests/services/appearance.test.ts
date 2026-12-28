@@ -377,6 +377,65 @@ describe('appearance themes', () => {
     }
   });
 
+  it.each(['standard-dark', 'standard-light'])('keeps edits to %s while untouched colors follow the system', (id) => {
+    let light = false;
+    const { root, values } = mountThemeRoot();
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: light }) });
+    try {
+      const theme = normalizeAppearanceTheme({
+        id, mode: 'system',
+        ui: { accent: '#3d2479', surface: '#4917ab' },
+        canvas: { kind: 'frosted-glass', gridVisible: false, gridColor: '#524365' },
+        node: { radius: 21, borderWidth: 2.5, selectedBorder: '#532951' },
+        edge: { color: '#236581', previewColor: '#467531' },
+        handle: { size: 53, hoverColor: '#237768' },
+        motion: { enabled: false },
+      });
+      const before = structuredClone(theme);
+      for (const systemLight of [false, true]) {
+        light = systemLight;
+        const palette = createBuiltinAppearanceThemes().find((item) => item.mode === (light ? 'light' : 'dark'))!;
+        const resolved = resolveAppearanceTheme(theme);
+        expect(resolved.ui).toMatchObject({ accent: '#3d2479', surface: '#4917ab', text: palette.ui.text });
+        expect(resolved.canvas).toMatchObject({ gridVisible: false, color: palette.canvas.color });
+        expect(resolved.node).toMatchObject({ background: palette.node.background, selectedBorder: '#532951' });
+        expect(resolved.edge.selectedColor).toBe(palette.edge.selectedColor);
+        expect(resolved.handle.color).toBe(palette.handle.color);
+        applyAppearanceTheme(theme);
+        expect(root.dataset).toMatchObject({ theme: palette.mode, appearanceCanvas: 'frosted-glass', appearanceMotion: 'reduced', edgeAnimation: 'off' });
+        expect(values.get('--brand')).toBe('#3d2479');
+        expect(values.get('--canvas-grid-color')).toBe('#524365');
+        expect(values.get('--appearance-node-radius')).toBe('21px');
+        expect(values.get('--appearance-node-border-width')).toBe('2.5px');
+        expect(values.get('--appearance-edge-color')).toBe('#236581');
+        expect(values.get('--appearance-edge-preview')).toBe('#467531');
+        expect(values.get('--appearance-handle-size')).toBe('53px');
+        expect(values.get('--appearance-handle-hover')).toBe('#237768');
+      }
+      expect(theme).toEqual(before);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps a custom solid canvas, handle image and the full canvas image snapshot in system mode', () => {
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    try {
+      const theme = normalizeAppearanceTheme({
+        id: 'standard-dark', mode: 'system',
+        canvas: { color: '#526594' },
+        handle: { ...BACKGROUND_IMAGE, opacity: 0.4 },
+      });
+      const resolved = resolveAppearanceTheme(theme);
+      expect(resolved.canvas).toMatchObject({ kind: 'color', color: '#526594' });
+      expect(resolved.handle).toMatchObject({ ...BACKGROUND_IMAGE, opacity: 0.4 });
+      const image = normalizeAppearanceTheme({ ...theme, canvas: BACKGROUND_IMAGE });
+      expect(resolveAppearanceTheme(image).canvas).toEqual(image.canvas);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores neutral canvas image adjustments for older snapshots', () => {
     const theme = normalizeAppearanceTheme({ canvas: { kind: 'image', imageDataUrl: BACKGROUND_IMAGE.imageDataUrl, imageOpacity: 0.4 } });
     expect(theme.canvas).toMatchObject({

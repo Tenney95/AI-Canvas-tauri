@@ -29,30 +29,31 @@ export function resolveAppearanceMode(mode: AppearanceMode | undefined): 'dark' 
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches) return 'light';
   return 'dark';
 }
-/** Resolve the complete built-in snapshot used by the system mode. */
+
+// 快照没有单独的编辑标记。只让仍等于原预设的配色跟随系统，保留尺寸、开关和图片等设置。
+function followSystemPalette<T extends object>(edited: T, original: T, palette: T): T {
+  const resolved = { ...edited };
+  for (const key of Object.keys(palette) as (keyof T)[]) {
+    if (typeof palette[key] === 'string' && edited[key] === original[key]) resolved[key] = palette[key];
+  }
+  return resolved;
+}
+
 export function resolveAppearanceTheme(theme: AppearanceTheme): AppearanceTheme {
   const normalized = normalizeAppearanceTheme(theme);
   if (normalized.mode === 'system' && (normalized.id === 'standard-dark' || normalized.id === 'standard-light')) {
     const systemTheme = getBuiltinAppearanceTheme(`standard-${resolveAppearanceMode('system')}`);
-    const { ui: originalUi, edge: originalEdge } = getBuiltinAppearanceTheme(normalized.id);
-    const edge = { ...systemTheme.edge, animationEnabled: normalized.edge.animationEnabled };
-    for (const key of ['selectedColor', 'flowColor'] as const) {
-      if (normalized.edge[key] !== originalEdge[key]) edge[key] = normalized.edge[key];
-    }
-    const customUi: Partial<Pick<AppearanceTheme['ui'], 'card' | 'hover' | 'border'>> = {};
-    for (const key of ['card', 'hover', 'border'] as const) {
-      if (normalized.ui[key] !== originalUi[key]) customUi[key] = normalized.ui[key];
-    }
+    const original = getBuiltinAppearanceTheme(normalized.id);
     return {
       ...systemTheme,
-      edge,
-      ui: { ...systemTheme.ui, ...customUi, button: normalized.ui.button, surfaceImage: normalized.ui.surfaceImage, canvasPanels: normalized.ui.canvasPanels,
-        inputBackground: normalized.ui.inputBackground,
-        windowFrame: normalized.ui.windowFrame,
-        liquidGlassEnabled: normalized.ui.liquidGlassEnabled,
-        glassOpacity: normalized.ui.glassOpacity, glassBlur: normalized.ui.glassBlur },
-      node: { ...systemTheme.node, backgroundImage: normalized.node.backgroundImage },
-      canvas: normalized.canvas.kind === 'image' ? normalized.canvas : systemTheme.canvas,
+      ui: followSystemPalette(normalized.ui, original.ui, systemTheme.ui),
+      canvas: normalized.canvas.kind === 'image'
+        ? normalized.canvas
+        : followSystemPalette(normalized.canvas, original.canvas, systemTheme.canvas),
+      node: followSystemPalette(normalized.node, original.node, systemTheme.node),
+      edge: followSystemPalette(normalized.edge, original.edge, systemTheme.edge),
+      handle: followSystemPalette(normalized.handle, original.handle, systemTheme.handle),
+      motion: normalized.motion,
     };
   }
   return normalized;
