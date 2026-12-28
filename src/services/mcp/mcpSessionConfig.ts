@@ -22,6 +22,13 @@ let sessionOnlyToken: SessionToken | null = null;
 let tokenInitialization: Promise<string> | null = null;
 let activeToken: (SessionToken & { sessionId: string }) | null = null;
 let tokenPersistence: McpTokenPersistence | null = null;
+const startListeners = new Set<(session: McpBridgeSessionInfo) => void>();
+
+/** 仅在本窗口通知已打开的设置面板，令牌仍按活动会话 ID 单独读取。 */
+export function subscribeMcpBridgeStarted(listener: (session: McpBridgeSessionInfo) => void): () => void {
+  startListeners.add(listener);
+  return () => { startListeners.delete(listener); };
+}
 
 export function getMcpTokenPersistence(): McpTokenPersistence | null {
   return tokenPersistence;
@@ -136,6 +143,11 @@ export async function startConfiguredMcpBridge(): Promise<{
   const transport = getConfiguredMcpTransport(config.mcpTransport);
   const session = await startMcpBridge(token, port, transport);
   activeToken = { token, persistence, sessionId: session.sessionId };
+  startListeners.forEach((listener) => {
+    try {
+      listener(session);
+    } catch { /* 面板异常不能把已启动的会话报告为失败。 */ }
+  });
   return { session, token };
 }
 

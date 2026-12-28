@@ -22,6 +22,7 @@ import {
   normalizeMcpPort,
   rotateMcpSessionToken,
   startConfiguredMcpBridge,
+  subscribeMcpBridgeStarted,
 } from '../../services/mcp/mcpSessionConfig';
 import { getMcpConnectionRequirements } from './mcpConnectionRequirements';
 import { getConfiguredMcpToolExposure } from '../../services/mcp/mcpToolCatalog';
@@ -53,9 +54,10 @@ export default function McpControlSettings() {
   useEffect(() => {
     if (!isTauri) return;
     let cancelled = false;
-    const revision = controlRevision.current;
-    getMcpBridgeStatus()
-      .then(async (status) => {
+    const refresh = async (query: Promise<McpBridgeSessionInfo | null>) => {
+      const revision = ++controlRevision.current;
+      try {
+        const status = await query;
         if (cancelled || revision !== controlRevision.current) return;
         setSession(status);
         setToken('');
@@ -67,14 +69,21 @@ export default function McpControlSettings() {
           setToken(runningToken ?? '');
           setTokenPersistence(getMcpTokenPersistence());
         }
-      })
-      .catch((readError: unknown) => {
+      } catch (readError) {
         if (!cancelled && revision === controlRevision.current) {
           setError(readError instanceof StorageError ? readError.message : t('无法读取 MCP 会话状态'));
         }
-      });
+      }
+    };
+    void refresh(getMcpBridgeStatus());
+    const unsubscribe = subscribeMcpBridgeStarted((started) => {
+      setError('');
+      setCopied(false);
+      void refresh(Promise.resolve(started));
+    });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [t]);
 

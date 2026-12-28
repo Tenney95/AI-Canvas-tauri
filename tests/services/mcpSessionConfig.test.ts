@@ -19,6 +19,22 @@ beforeEach(() => {
 });
 
 describe('MCP token persistence', () => {
+  it('notifies open panels only after a successful start and keeps the token out of the notification', async () => {
+    const service = await import('../../src/services/mcp/mcpSessionConfig');
+    mocks.read.mockResolvedValue(savedToken);
+    const listener = vi.fn();
+    const unsubscribe = service.subscribeMcpBridgeStarted(listener);
+    mocks.start.mockRejectedValueOnce(new Error('port occupied'));
+    await expect(service.startConfiguredMcpBridge()).rejects.toThrow('port occupied');
+    expect(listener).not.toHaveBeenCalled();
+    const { session } = await service.startConfiguredMcpBridge();
+    expect(listener.mock.calls).toEqual([[session]]);
+    expect(JSON.stringify(listener.mock.calls)).not.toContain(savedToken);
+    unsubscribe();
+    await service.startConfiguredMcpBridge();
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
   it('reads the winner after a cross-process creation conflict without retrying the write', async () => {
     const { StorageError } = await import('../../src/services/storageDiagnostics');
     mocks.read.mockResolvedValueOnce(null).mockResolvedValueOnce(savedToken);
