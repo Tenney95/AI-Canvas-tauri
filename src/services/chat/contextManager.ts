@@ -303,6 +303,15 @@ interface BuildResult {
   droppedHistoryCount: number;
 }
 
+function assertInputFits(tokens: number, inputBudget: number): void {
+  if (tokens > inputBudget) {
+    throw new ContextBudgetError(
+      'CONTEXT_INPUT_TOO_LARGE',
+      `当前消息与系统上下文估算约 ${tokens} token，超过模型输入预算 ${inputBudget}，请精简消息或更换更大上下文的模型`,
+    );
+  }
+}
+
 function buildMessages(
   systemPrompt: string,
   memoryBlock: string,
@@ -324,7 +333,10 @@ function buildMessages(
     ? PER_MESSAGE_OVERHEAD + estimateTokens(summaryContent)
     : 0;
   const userTokens = PER_MESSAGE_OVERHEAD + estimateTokens(userMessage);
-  const fixedTokens = systemTokens + memoryTokens + summaryTokens + userTokens;
+  // 压缩无法缩短系统规则、记忆和本轮输入。旧摘要仍可合并，留到压缩后再核对。
+  const requiredTokens = systemTokens + memoryTokens + userTokens;
+  assertInputFits(requiredTokens, inputBudget);
+  const fixedTokens = requiredTokens + summaryTokens;
 
   // 按完整轮次保留连续的最近历史，不跳过大消息后再塞入更早的小消息。
   let historyTokens = 0;
@@ -437,14 +449,7 @@ export async function assembleAgentContext(
     }).catch(() => { /* 预压缩失败不影响本次请求，下次达到 90% 时再强制压缩 */ });
   }
 
-  // 系统规则 + 记忆 + 摘要 + 用户消息本身超出预算：无法继续压缩，拒绝发送
-  const fixedOnly = buildMessages(systemPrompt, memoryBlock, summary, [], userMessage, spec.inputBudget);
-  if (fixedOnly.estimatedTokens > spec.inputBudget) {
-    throw new ContextBudgetError(
-      'CONTEXT_INPUT_TOO_LARGE',
-      `当前消息与系统上下文估算约 ${fixedOnly.estimatedTokens} token，超过模型输入预算 ${spec.inputBudget}，请精简消息或更换更大上下文的模型`,
-    );
-  }
+  assertInputFits(result.estimatedTokens, spec.inputBudget);
 
   return {
     messages: result.messages,

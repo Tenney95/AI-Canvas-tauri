@@ -308,6 +308,21 @@ describe('episode conversation compression recovery', () => {
 });
 
 describe('conversation continuity', () => {
+  it.each(['user', 'system'])('rejects oversized %s input before spending a request on history compression', async (role) => {
+    const history = Array.from({ length: 12 }, (_, i) => chat(i + 1, i % 2 ? 'assistant' : 'user', '保留原文'));
+    loadMessages.mockResolvedValue({ messages: history, total: history.length });
+    const { inputBudget } = resolveAssistantContextSpec('project-1');
+    const oversized = '长'.repeat(inputBudget);
+
+    await expect(assembleAgentContext({
+      conversationId: 'conversation-1', projectId: 'project-1',
+      systemPrompt: role === 'system' ? oversized : '规则',
+      userMessage: role === 'user' ? oversized : '继续',
+    })).rejects.toMatchObject({ code: 'CONTEXT_INPUT_TOO_LARGE' });
+    expect(stream).not.toHaveBeenCalled();
+    expect(useAppStore.getState().conversations[0].contextSummary).toBeUndefined();
+  });
+
   it('keeps this conversation history while skipping all project memory and prompt learning work', async () => {
     const memoryRank = vi.spyOn(memoryRetrieval, 'rankProjectMemories');
     vi.mocked(buildLearnedPromptContext).mockClear();
