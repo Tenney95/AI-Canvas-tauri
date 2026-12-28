@@ -13,6 +13,7 @@ fn main() {
   }
 
   // TODO: Remove in objc2 0.7.0, ref <https://github.com/madsmtm/objc2/issues/645>
+  println!("cargo:rustc-check-cfg=cfg(macos_12_unavailable)");
   #[cfg(target_os = "macos")]
   {
     if std::env::var("CARGO_CFG_DEBUG_ASSERTIONS").is_ok() {
