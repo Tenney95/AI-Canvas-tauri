@@ -652,6 +652,14 @@ fn valid_chat_window_session(session_id: &str) -> bool {
         && session_id.bytes().all(|value| value.is_ascii_alphanumeric() || value == b'_' || value == b'-')
 }
 
+fn chat_window_url(session_id: &str) -> Result<WebviewUrl, String> {
+    if !valid_chat_window_session(session_id) {
+        return Err("对话窗口会话无效".into());
+    }
+    // 由 Tauri 根据当前 devUrl 或打包资源解析，与主窗口保持同源。
+    Ok(WebviewUrl::App(format!("index.html?view=chat&session={session_id}").into()))
+}
+
 /// 同名窗口重建后旧请求不得关闭新实例；URL 由原生创建时绑定。
 fn chat_window_session_matches(url: &Url, session_id: &str) -> bool {
     if !valid_chat_window_session(session_id) { return false; }
@@ -671,9 +679,7 @@ fn ensure_chat_window_host(webview: &tauri::Webview) -> Result<(), String> {
 async fn open_chat_window(app: tauri::AppHandle, webview: tauri::Webview, session_id: String, reuse_existing: Option<bool>) -> Result<(), String> {
     ensure_chat_window_host(&webview)?;
     let _guard = CHAT_WINDOW_LIFECYCLE_LOCK.lock().await;
-    if !valid_chat_window_session(&session_id) {
-        return Err("对话窗口会话无效".to_string());
-    }
+    let url = chat_window_url(&session_id)?;
     // 复用当前窗口，保留输入、同步握手及位置锁；close 是异步事件，不能同名立即重建。
     if let Some(window) = app.get_webview_window("chat-assistant") {
         if !chat_window_session_matches(&window.url().map_err(|_| "无法核对对话窗口会话")?, &session_id) {
@@ -693,14 +699,6 @@ async fn open_chat_window(app: tauri::AppHandle, webview: tauri::Webview, sessio
     // Renderer 查询与原生命令之间旧窗口可能已释放；旧 nonce 只能复用，不能创建新实例。
     if reuse_existing.unwrap_or(false) { return Err("原对话窗口已关闭，请重新打开".into()); }
     CHAT_WINDOW_LOCKED.store(false, Ordering::Release);
-
-    #[cfg(debug_assertions)]
-    let url = WebviewUrl::External(
-        Url::parse(&format!("http://localhost:1420/?view=chat&session={session_id}"))
-            .map_err(|e| e.to_string())?,
-    );
-    #[cfg(not(debug_assertions))]
-    let url = WebviewUrl::App(format!("index.html?view=chat&session={session_id}").into());
 
     let main_window = app.get_webview_window("main");
     let (chat_width, chat_height) = load_chat_window_size(&app, main_window.as_ref());
@@ -798,8 +796,26 @@ async fn close_chat_window(app: tauri::AppHandle, webview: tauri::Webview, sessi
 
 #[cfg(test)]
 mod chat_window_session_tests {
-    use super::chat_window_session_matches;
+    use super::{chat_window_session_matches, chat_window_url, WebviewUrl};
     use url::Url;
+
+    #[test]
+    fn chat_window_uses_the_configured_app_origin_and_bound_session() {
+        let session = "session-1234";
+        let WebviewUrl::App(path) = chat_window_url(session).unwrap() else {
+            panic!("chat must use the configured app origin");
+        };
+        for base in ["http://localhost:1420/", "http://127.0.0.1:15527/", "tauri://localhost/"] {
+            let base = Url::parse(base).unwrap();
+            let resolved = base.join(path.to_str().unwrap()).unwrap();
+            assert_eq!(resolved.scheme(), base.scheme());
+            assert_eq!(resolved.host_str(), base.host_str());
+            assert_eq!(resolved.port(), base.port());
+            assert_eq!(resolved.path(), "/index.html");
+            assert!(chat_window_session_matches(&resolved, session));
+        }
+        assert!(chat_window_url("session-1234&view=main").is_err());
+    }
 
     #[test]
     fn only_bound_chat_instance_matches() {
