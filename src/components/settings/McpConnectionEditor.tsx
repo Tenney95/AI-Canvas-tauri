@@ -23,6 +23,7 @@ export default function McpConnectionEditor({ connection, onClose }: { connectio
   useEffect(() => () => abort.current?.abort(), []);
 
   const save = async (discover: boolean) => {
+    if (discover && !draft.enabled) return;
     setBusy(true); setError(''); setNotice('');
     abort.current?.abort();
     const controller = new AbortController();
@@ -31,7 +32,7 @@ export default function McpConnectionEditor({ connection, onClose }: { connectio
       const current = useAppStore.getState().config.mcpClientConnections?.find((item) => item.id === draft.id);
       const endpointChanged = draft.url.trim() !== current?.url || draft.authHeader !== current?.authHeader || !!token.trim() || clearToken;
       if (endpointChanged) setTools([]);
-      const next = { ...draft, enabled: discover ? true : draft.enabled, tools: endpointChanged ? {} : draft.tools };
+      const next = { ...draft, tools: endpointChanged ? {} : draft.tools };
       await saveMcpClientConnection(next, token, clearToken);
       if (controller.signal.aborted) return;
       const saved = useAppStore.getState().config.mcpClientConnections!.find((item) => item.id === draft.id)!;
@@ -80,7 +81,7 @@ export default function McpConnectionEditor({ connection, onClose }: { connectio
         {draft.hasSecret && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={clearToken} onChange={(event) => { setClearToken(event.target.checked); setToken(''); }} />{t("清除已保存的令牌")}</label>}
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />{t("允许助手选择此连接")}</label>
         <div className="ui-alert ui-alert--warning text-xs">{t("仅连接你信任的服务。工具参数会发送到该服务；外部写操作可能修改数据或产生费用。只读权限须由你确认。当前支持 Token 认证，OAuth 登录服务暂不支持。")}</div>
-        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => void save(true)}>{t("保存并读取工具")}</button>
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={!draft.enabled} onClick={() => void save(true)}>{t("保存并读取工具")}</button>
         {tools.length > 0 && <section className="space-y-2" aria-label={t("MCP 工具授权")}>
           <h4 className="text-sm font-medium">{t("工具授权")}</h4>
           <input className="ui-input ui-input--sm" aria-label={t("搜索 MCP 工具")} placeholder={t("搜索工具名称或说明")} value={query} onChange={(event) => setQuery(event.target.value)} />
