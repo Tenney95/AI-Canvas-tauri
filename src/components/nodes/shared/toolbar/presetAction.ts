@@ -8,7 +8,7 @@ import type { Node, Edge } from '@xyflow/react';
 import { getSlashCommands, fillTemplate } from '../slashCommands';
 import { generateId, useAppStore } from '../../../../store/useAppStore';
 import { derivedNodePlacement } from '../../../../store/store.utils';
-import { defaultModelGroups, isProviderCategoryVisible } from '../../../../services/ai/modelCatalog';
+import { defaultModelGroups, getConfiguredModelGroups, isProviderCategoryVisible } from '../../../../services/ai/modelCatalog';
 import { getModelPreferenceType, readNodeModelPreference } from '../../../../services/modelPreferenceService';
 import { isCodexTextRef } from '../../../../services/ai/codexTextModel';
 import { CODEX_EXTERNAL_PROVIDER_ID } from '../../../../types/externalAgent';
@@ -32,9 +32,10 @@ export function resolveEffectiveModel(nodeType: string, nodeData?: BaseNodeData)
   // 2) 只按完整引用恢复通用模型，同名型号可能来自不同连接。
   const generalModels = store.config?.generalModels || [];
   const preferred = readNodeModelPreference(nodeType as NodeType);
+  const preferenceType = getModelPreferenceType(nodeType as NodeType);
   if (preferred?.provider === 'general') {
     const choice = generalModels.find((gm) => `general/${gm.id}` === preferred.model);
-    if (choice && CATEGORY_TO_NODE_TYPES[choice.category]?.includes(getModelPreferenceType(nodeType as NodeType))
+    if (choice && CATEGORY_TO_NODE_TYPES[choice.category]?.includes(preferenceType)
       && isProviderCategoryVisible(store.config, choice.providerConfigId, choice.category)) {
       return preferred;
     }
@@ -42,6 +43,11 @@ export function resolveEffectiveModel(nodeType: string, nodeData?: BaseNodeData)
     for (const group of defaultModelGroups) {
       const m = group.models.find((m) => m.value === preferred.model && m.nodeTypes.includes(nodeType as NodeType));
       if (m) return { model: m.value, provider: m.provider };
+    }
+    // 拉取目录后新增的型号只存在于当前节点可选项中。
+    const configured = getConfiguredModelGroups(store.config, preferenceType);
+    if (configured.some((group) => group.models.some((m) => m.value === preferred.model && m.provider === preferred.provider))) {
+      return preferred;
     }
   }
   // 3) config generalModels

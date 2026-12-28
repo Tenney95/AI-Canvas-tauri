@@ -232,6 +232,25 @@ describe('reversePromptDraft', () => {
 });
 
 describe('resolveVisionTextModel', () => {
+  it('识图反推优先使用当前目录勾选的新增型号', () => {
+    const id = 'vendor/new-vision';
+    const provider = 'volcengine';
+    useAppStore.setState(({ config }) => ({ config: {
+      ...config,
+      providers: {
+        volcengine: {
+          name: '方舟', apiKey: 'key', baseUrl: 'https://gateway.test',
+          selectedModels: ['other-vision', id].map((value) => ({
+            id: value, provider, name: '识图', category: 'text', inputModalities: ['text', 'image'],
+          })),
+        },
+      },
+      generalModels: [],
+    } }));
+    saveModelPreference('ai-text', 'volcengine/' + id);
+    expect(resolveVisionTextModel()).toEqual({ model: 'volcengine/' + id, provider });
+  });
+
   it('两个通用模型都能看图时，按已保存的选择反推', async () => {
     setupTextModelAndNode('ai-image');
     useAppStore.setState(({ config }) => ({

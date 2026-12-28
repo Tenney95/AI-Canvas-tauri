@@ -104,6 +104,34 @@ describe('基本指令读取通用模型偏好', () => {
   });
 });
 
+describe('基本指令读取厂商新增型号', () => {
+  const original = useAppStore.getState();
+  afterEach(() => {
+    useAppStore.setState(original, true);
+    localStorage.removeItem('canvas-model-prefs');
+  });
+
+  it.each([
+    ['source-text', 'ai-text', 'text'],
+    ['source-image', 'ai-image', 'image'],
+    ['source-video', 'ai-video', 'video'],
+    ['source-audio', 'ai-audio', 'audio'],
+  ] as const)('%s 按当前目录解析带斜杠的型号', (type, generationType, category) => {
+    const id = 'vendor/new-' + category;
+    const provider = 'apimart';
+    const model = provider + '/' + id;
+    const entry = { id, name: '新增型号', provider, category };
+    const connection = { name: 'APIMart', apiKey: 'key', baseUrl: 'https://gateway.test', selectedModels: [entry] };
+    const config = { ...original.config, providers: { apimart: connection }, generalModels: [] };
+    useAppStore.setState({ config });
+    saveModelPreference(generationType, model);
+    expect(createPresetNode(source({ type }), resolved).node.data).toMatchObject({ model, provider });
+
+    useAppStore.setState({ config: { ...config, providers: { apimart: { ...connection, selectedModels: [] } } } });
+    expect(resolveEffectiveModel(type)).toBeNull();
+  });
+});
+
 describe('基本指令沿用已选择的云工作流', () => {
   const original = useAppStore.getState().workflows;
   beforeEach(() => {
