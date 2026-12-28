@@ -93,6 +93,49 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('Muse 状态与界面语言', () => {
+  const originalTranslate = driver.translate;
+  afterEach(() => { driver.translate = originalTranslate; });
+
+  it('切换语言不重新读取会话，仍接收本次验证结果', async () => {
+    let resolveVerify!: (value: unknown) => void;
+    driver.invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveVerify = resolve; }));
+    click('验证 / 刷新状态'); await settle();
+    expect(driver.invoke).toHaveBeenLastCalledWith('muse_auth_status', { verify: true });
+    driver.translate = (key) => `EN ${key}`;
+    render(); await settle();
+    resolveVerify({ ...stored, loggedIn: true, sessionState: 'verified' }); await settle();
+    expect(text(tree)).toContain('EN Muse 账号已登录');
+    expect(loginChanged).toHaveBeenLastCalledWith(true);
+    expect(credentialChanged).toHaveBeenLastCalledWith(true);
+    expect(driver.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('按新语言显示已有错误，不重试验证或回显原生错误', async () => {
+    driver.invoke.mockRejectedValueOnce(new Error('fixture-private-native-failure'));
+    click('验证 / 刷新状态'); await settle();
+    expect(text(tree)).toContain('无法读取 Muse 登录状态，请重试');
+    driver.translate = (key) => `JA ${key}`;
+    render(); await settle();
+    expect(text(tree)).toContain('JA 无法读取 Muse 登录状态，请重试');
+    expect(text(tree)).not.toContain('fixture-private-native-failure');
+    expect(driver.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('导入后切换语言只更新提示，保留待验证状态且不自动联网', async () => {
+    click('手动填写 Cookie'); enter('fixture-local-session');
+    click('保存 Cookie'); await settle();
+    driver.translate = (key) => `KO ${key}`;
+    render(); await settle();
+    expect(text(tree)).toContain('KO 会话已保存，尚未验证。');
+    expect(text(tree)).toContain('KO Muse 会话已保存，待验证');
+    expect(credentialChanged).toHaveBeenLastCalledWith(true);
+    expect(loginChanged).toHaveBeenLastCalledWith(false);
+    expect(input().props.value).toBe('');
+    expect(driver.invoke).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('Muse 手动 Cookie', () => {
   it('默认收起，导入后清空并恢复遮挡；仅凭据就绪，不谎称在线登录', async () => {
     expect(input()).toBeUndefined();

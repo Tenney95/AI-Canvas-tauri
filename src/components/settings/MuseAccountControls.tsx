@@ -93,7 +93,7 @@ export default function MuseAccountControls({ onLoggedInChange, onCredentialRead
   const desktop = isTauriEnv();
   const [status, setStatus] = useState<MuseAuthStatus>({ loggedIn: false, loginOpen: false });
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
+  const [messageKey, setMessageKey] = useState('');
   const [manualOpen, setManualOpen] = useState(false);
   const [cookie, setCookie] = useState('');
   const [showCookie, setShowCookie] = useState(false);
@@ -119,14 +119,14 @@ export default function MuseAccountControls({ onLoggedInChange, onCredentialRead
         const next = await invoke<MuseAuthStatus>('muse_auth_status', verify ? { verify: true } : {});
         if (mounted.current && identity === request.current) {
           applyStatus(next);
-          if (verify || next.loggedIn) setMessage('');
+          if (verify || next.loggedIn) setMessageKey('');
         }
       } catch {
         if (mounted.current && identity === request.current) {
           onLoggedInChange?.(false);
           setStatus((current) => ({ ...current, loggedIn: false,
             sessionState: current.credentialStored ? 'unverified' : 'missing' }));
-          setMessage(t('无法读取 Muse 登录状态，请重试'));
+          setMessageKey('无法读取 Muse 登录状态，请重试');
         }
       } finally {
         refreshing.current = null;
@@ -134,7 +134,7 @@ export default function MuseAccountControls({ onLoggedInChange, onCredentialRead
     })();
     refreshing.current = pending;
     return pending;
-  }, [applyStatus, desktop, onLoggedInChange, t]);
+  }, [applyStatus, desktop, onLoggedInChange]);
 
   useEffect(() => {
     mounted.current = true;
@@ -175,7 +175,7 @@ export default function MuseAccountControls({ onLoggedInChange, onCredentialRead
         setCookie('');
         setShowCookie(false);
       }
-      setMessage('');
+      setMessageKey('');
     } catch (error) {
       const code = typeof error === 'string' ? error : error instanceof Error ? error.message : undefined;
       const errorMessage = code === 'muse_webview_init_timeout'
@@ -183,7 +183,7 @@ export default function MuseAccountControls({ onLoggedInChange, onCredentialRead
         : code === 'muse_webview_init_failed'
           ? 'Muse 原生浏览器初始化失败，请重试登录或手动填写 Cookie。'
           : 'Muse 操作未完成，请检查官网窗口或稍后重试';
-      if (mounted.current) setMessage(t(errorMessage));
+      if (mounted.current) setMessageKey(errorMessage);
       const identity = request.current;
       try {
         const next = await invoke<MuseAuthStatus>('muse_auth_status', {});
@@ -210,9 +210,9 @@ export default function MuseAccountControls({ onLoggedInChange, onCredentialRead
       setShowCookie(false);
       setPollLogin(false);
       applyStatus(next);
-      setMessage(t('会话已保存，尚未验证。可以先保存连接，再点击“验证 / 刷新状态”检查登录。'));
+      setMessageKey('会话已保存，尚未验证。可以先保存连接，再点击“验证 / 刷新状态”检查登录。');
     } catch {
-      if (mounted.current) setMessage(t('Cookie 保存失败，请检查格式或稍后重试。'));
+      if (mounted.current) setMessageKey('Cookie 保存失败，请检查格式或稍后重试。');
     } finally {
       actionInFlight.current = false;
       if (mounted.current) setBusy(false);
@@ -312,7 +312,7 @@ export default function MuseAccountControls({ onLoggedInChange, onCredentialRead
           {t('已在 Muse 核对，解除占用')}
         </AnimatedButton>
       </div>}
-      <span className="ui-hint" role="status" aria-live="polite">{status.loginState === 'waiting-login' ? statusMessage : message || statusMessage}</span>
+      <span className="ui-hint" role="status" aria-live="polite">{status.loginState === 'waiting-login' || !messageKey ? statusMessage : t(messageKey)}</span>
       {navigationLines.length > 0 && <div className="ui-hint flex flex-wrap gap-x-3 gap-y-1" aria-label={t('Muse 原生导航诊断')}>
         {navigationLines.map((line) => <span key={line.label}>{t(line.label)}{line.code ? `：${line.code}` : ''}</span>)}
       </div>}
