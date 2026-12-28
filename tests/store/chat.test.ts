@@ -91,6 +91,76 @@ beforeEach(() => {
   chatWindowMocks.sessionId.mockReset().mockReturnValue('old-window-session');
 });
 
+describe('离开项目前的对话写入', () => {
+  const waitForWrites = () => useAppStore.getState().waitForPendingChatWrites(useAppStore.getState().currentProjectId);
+
+  it('同时等作品和旧画布的写入，隔离其他工程，完成后不再等待', async () => {
+    const projectId = 'p2-show';
+    const canvas = (id: string): NativeProjectViewItem => ({
+      id, name: id, parentId: projectId, createdAt: 1, updatedAt: 1,
+      nativeView: { projectId, canvasId: id, episodeId: 'episode-' + id },
+    });
+    const conversations = [projectId, 'c2-first', 'p2-other'].map((owner, index) =>
+      ({ ...conversation('conv-' + index, 1), projectId: owner }));
+    useAppStore.setState({ projects: [canvas('c2-first'), canvas('c2-current')], currentProjectId: 'c2-current', conversations });
+    let finishOwner!: () => void, finishOld!: () => void, finishOther!: () => void;
+    historyMocks.saveConversation.mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishOwner = () => resolve(undefined); }));
+    historyMocks.persistMessage
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishOld = () => resolve(undefined); }))
+      .mockImplementationOnce(() => new Promise<undefined>((resolve) => { finishOther = () => resolve(undefined); }));
+    for (const conv of conversations) useAppStore.getState().addMessage(message('m-' + conv.id, conv.id));
+    const finished = vi.fn();
+    const waiting = waitForWrites()?.then(finished);
+    finishOld();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(finished).not.toHaveBeenCalled();
+    finishOwner();
+    await waiting;
+    expect(finished).toHaveBeenCalledWith(true);
+    expect(waitForWrites()).toBeUndefined();
+    useAppStore.setState({ currentProjectId: 'p2-other' });
+    const other = waitForWrites();
+    finishOther();
+    await expect(other).resolves.toBe(true);
+  });
+
+  it('离开时立即保存节流中的正文，原定时器不能再写一次，也不提前写入其他项目', async () => {
+    vi.useFakeTimers();
+    try {
+      const active = conversation('active', 1);
+      const other = { ...conversation('other', 1), projectId: 'project-2' };
+      useAppStore.setState({ conversations: [active, other], messages: [message('a', active.id), message('b', other.id)] });
+      historyMocks.persistMessage.mockClear();
+      useAppStore.getState().updateMessageTransient('a', { content: '首段' });
+      useAppStore.getState().updateMessageTransient('a', { content: '完整内容' });
+      useAppStore.getState().updateMessageTransient('b', { content: '后台任务' });
+      await expect(waitForWrites()).resolves.toBe(true);
+      expect(historyMocks.persistMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'a', content: '完整内容' }), 'project-1', active.id);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(historyMocks.persistMessage).toHaveBeenCalledTimes(2);
+      expect(historyMocks.persistMessage).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'b' }), 'project-2', other.id);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('等待过程中补交的最终消息失败也会报告，后续新写入仍能正常完成', async () => {
+    const active = conversation('active', 1);
+    let finish!: () => void, fail!: () => void;
+    useAppStore.setState({ conversations: [active] });
+    historyMocks.persistMessage
+      .mockImplementationOnce(() => new Promise<undefined>((resolve) => { finish = () => resolve(undefined); }))
+      .mockImplementationOnce(() => new Promise<undefined>((_, reject) => { fail = () => reject(new Error('写入失败')); }));
+    useAppStore.getState().addMessage(message('a', active.id));
+    const waiting = waitForWrites();
+    useAppStore.getState().updateMessage('a', { content: '修订' });
+    fail();
+    finish();
+    await expect(waiting).resolves.toBe(false);
+    useAppStore.getState().updateMessage('a', { content: '再次保存' });
+    await expect(waitForWrites()).resolves.toBe(true);
+  });
+});
+
 describe('新项目画布版本与派生结果', () => {
   it('编辑后同步运行时上下文，使旧结果失效且新操作仍可登记', () => {
     useAppStore.setState({ currentProjectId: 'canvas-a', projectLoadStatus: 'ready', switchingProjectName: null,

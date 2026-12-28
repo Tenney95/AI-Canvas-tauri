@@ -92,6 +92,15 @@ export function createProjectNavigationActions(
   } = context;
   const loadNativeEntry = (projectId: string) => loadProjectCatalog(projectId)
     .catch((error: unknown) => readNativeEntryAfterCatalogError(projectId, error));
+  // 项目保存期间可能又收到最终回复。保存前后都只等原项目，未装配对话的独立项目 Store 无需等待。
+  const pendingChat = (source: AppState) => source.waitForPendingChatWrites?.(source.currentProjectId);
+  const canLeaveAfterChat = (source: AppState, saved: boolean, failure: string) => {
+    const current = get();
+    if (current.currentProjectId !== source.currentProjectId || current.projectLoadStatus !== source.projectLoadStatus
+      || hasMediaImportBlockingNavigation(current)) return false;
+    if (!saved) current.showToast(failure, 'error');
+    return saved;
+  };
   // 恢复和移除都要排除同作品的传输、文件发布及分集读写，排队后重新核验草稿和任务。
   const withFolderChange = async (projectId: string, busy: string, apply: () => Promise<boolean>) => {
     const release = beginFolderRelocation(projectId);
@@ -179,8 +188,11 @@ export function createProjectNavigationActions(
         const createSequence = beginProjectSwitch();
         const isLatestCreate = () => !options?.signal?.aborted && createSequence === getProjectSwitchSequence()
           && (!leavingReadonly || !get().hasUnsavedNativeProjectWriteBlock());
+        const writes = pendingChat(current);
         await waitForLoadingPaint();
-        if (!isLatestCreate()) return undefined;
+        const written = !writes || await writes;
+        const saveError = '当前项目保存失败，已取消新建项目';
+        if (!isLatestCreate() || !canLeaveAfterChat(current, written, saveError)) return undefined;
         const previousProjectId = get().currentProjectId;
 
         if (previousProjectId && !leavingReadonly) {
@@ -189,11 +201,9 @@ export function createProjectNavigationActions(
             persistSnapshot: true,
           });
           const savedProjectId = await get().saveCurrentProject();
-          if (!isLatestCreate()) return undefined;
-          if (savedProjectId !== previousProjectId) {
-            get().showToast('当前项目保存失败，已取消新建项目', 'error');
-            return undefined;
-          }
+          const finalWrites = pendingChat(current);
+          const saved = savedProjectId === previousProjectId && (!finalWrites || await finalWrites);
+          if (!isLatestCreate() || !canLeaveAfterChat(current, saved, saveError)) return undefined;
         }
 
         let defaultName: string;
@@ -304,6 +314,12 @@ export function createProjectNavigationActions(
         && (!leavingReadonly || !get().hasUnsavedNativeProjectWriteBlock());
       set({ switchingProjectName: t('正在打开项目文件夹') });
       try {
+        const saveError = t('当前项目保存失败，已取消打开项目');
+        const writes = pendingChat(current);
+        if (writes) {
+          const written = await writes;
+          if (!isLatestOpen() || !canLeaveAfterChat(current, written, saveError)) return undefined;
+        }
         const previousProjectId = get().currentProjectId;
         if (previousProjectId && !leavingReadonly && get().projectLoadStatus === 'ready') {
           void get().captureCurrentProjectSnapshot({
@@ -311,11 +327,9 @@ export function createProjectNavigationActions(
             persistSnapshot: true,
           });
           const savedProjectId = await get().saveCurrentProject();
-          if (!isLatestOpen()) return undefined;
-          if (savedProjectId !== previousProjectId) {
-            get().showToast(t('当前项目保存失败，已取消打开项目'), 'error');
-            return undefined;
-          }
+          const finalWrites = pendingChat(current);
+          const saved = savedProjectId === previousProjectId && (!finalWrites || await finalWrites);
+          if (!isLatestOpen() || !canLeaveAfterChat(current, saved, saveError)) return undefined;
         }
         const { opened, overview } = await openExternalFolderProjectRepo(input);
         if (!isLatestOpen()) return undefined;
@@ -763,6 +777,12 @@ export function createProjectNavigationActions(
       set({ switchingProjectName: get().projects.find((p) => p.id === id)?.name ?? '' });
       let openingFolder = false;
       try {
+        const saveError = '当前项目保存失败，已取消项目切换';
+        const writes = pendingChat(source);
+        if (writes) {
+          const written = await writes;
+          if (!isLatestSwitch() || !canLeaveAfterChat(source, written, saveError)) return;
+        }
         if (get().projectLoadStatus === 'ready') {
           if (options?.captureSnapshot) {
             void get().captureCurrentProjectSnapshot({
@@ -771,11 +791,9 @@ export function createProjectNavigationActions(
             });
           }
           const savedId = await get().saveCurrentProject();
-          if (!isLatestSwitch()) return;
-          if (currentProjectId && savedId !== currentProjectId) {
-            get().showToast('当前项目保存失败，已取消项目切换', 'error');
-            return;
-          }
+          const finalWrites = pendingChat(source);
+          const saved = !currentProjectId || (savedId === currentProjectId && (!finalWrites || await finalWrites));
+          if (!isLatestSwitch() || !canLeaveAfterChat(source, saved, saveError)) return;
         }
         assertCanReplaceSource();
 
@@ -843,8 +861,11 @@ export function createProjectNavigationActions(
       set({ isReturningToStartPage: true });
       try {
         // 先绘制返回状态。缩略图是派生预览，不能阻塞必要保存和导航。
+        const writes = pendingChat(state);
         await waitForLoadingPaint();
-        if (get().currentProjectId !== projectId || getProjectSwitchSequence() !== sequence) return false;
+        const written = !writes || await writes;
+        const saveError = '返回启动页失败，已保留当前画布，请重试';
+        if (getProjectSwitchSequence() !== sequence || !canLeaveAfterChat(state, written, saveError)) return false;
         const savingState = get();
         let savedId: string | undefined;
         if (leavingReadonly) {
@@ -856,7 +877,10 @@ export function createProjectNavigationActions(
           void get().captureCurrentProjectSnapshot({ allowProjectChange: true, persistSnapshot: true }).catch(() => undefined);
           savedId = await saving;
         }
-        if (savedId !== projectId || get().currentProjectId !== projectId || getProjectSwitchSequence() !== sequence) return false;
+        if (savedId !== projectId) return false;
+        const finalWrites = pendingChat(state);
+        const finalWritten = !finalWrites || await finalWrites;
+        if (getProjectSwitchSequence() !== sequence || !canLeaveAfterChat(state, finalWritten, saveError)) return false;
         const latest = get();
         // 保存期间 MCP 或生成任务仍可回填；卸载前必须确认没有落在这次快照之后的新内容。
         if (latest.nodes !== savingState.nodes || latest.edges !== savingState.edges

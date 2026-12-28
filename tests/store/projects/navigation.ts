@@ -1,5 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { registerScriptWorkbenchAppClose } from '../../../src/services/scriptWorkbenchAppClose';
+import * as chatHistory from '../../../src/services/chat/chatHistoryService';
+import * as folderRegistry from '../../../src/services/projectStore/registryCache';
+import * as folderProjects from '../../../src/services/projectStore/folderProjectRepository';
 import type { BaseNodeData } from '../../../src/types';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { subscribeManualProjectSaveSuccess } from '../../../src/store/store.projects';
@@ -14,6 +17,97 @@ export function registerProjectSwitchTests({
   seedNativeStandalone,
   openNativeStandalone,
 }: ProjectNavigationFixture) {
+  it.each(['return', 'switch', 'create', 'open'] as const)('keeps the project when a pending chat write fails during %s', async (action) => {
+    const old = await openNativeStandalone(80, '原项目');
+    const next = seedNativeStandalone(81, '新项目');
+    const showToast = vi.fn();
+    const save = vi.fn(async () => old.canvasId);
+    const open = vi.spyOn(folderProjects, 'openExternalFolderProject').mockRejectedValue(new Error('不应打开'));
+    const enabled = vi.spyOn(folderRegistry, 'isFolderStoreEnabled').mockReturnValue(action === 'open');
+    let rejectWrite!: () => void;
+    const writing = vi.spyOn(chatHistory, 'persistMessage').mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      rejectWrite = () => reject(new Error('模拟消息保存失败'));
+    }));
+    try {
+      useAppStore.setState((state) => ({
+        projects: [...state.projects, { id: next.canvasId, name: 'New', createdAt: 2, updatedAt: 2, nativeView: { projectId: next.projectId, canvasId: next.canvasId, episodeId: null } }],
+        saveCurrentProject: save, saveCurrentProjectSilent: save, showToast,
+      }));
+      const state = useAppStore.getState();
+      state.addMessage({ id: 'last', conversationId: 'control', role: 'assistant', status: 'done', content: '最后一条', timestamp: 1 });
+      const leaving = action === 'return' ? state.returnToStartPage()
+        : action === 'open' ? state.openExternalFolderProject({ mode: 'open', candidate: { candidateId: 'candidate' } })
+        : action === 'create' ? state.createProject('其他') : state.switchProject(next.canvasId);
+      await vi.advanceTimersByTimeAsync(100);
+      rejectWrite();
+      expect(await leaving).toBe(action === 'return' ? false : undefined);
+      expect(save).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining('失败'), 'error');
+      expect(useAppStore.getState()).toMatchObject({
+        currentProjectId: old.canvasId, switchingProjectName: null, isCreatingProject: false, isReturningToStartPage: false,
+        messages: [expect.objectContaining({ id: 'last' })],
+      });
+    } finally {
+      writing.mockRestore();
+      enabled.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it.each([true, false])('waits for a final reply queued during the project save (success=%s)', async (success) => {
+    const old = await openNativeStandalone(84, '等待最终回复');
+    let finish!: () => void;
+    const writing = vi.spyOn(chatHistory, 'persistMessage').mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = () => success ? resolve() : reject(new Error('模拟最终回复保存失败'));
+    }));
+    const showToast = vi.fn();
+    try {
+      useAppStore.setState({
+        showToast,
+        messages: [{ id: 'streaming', conversationId: 'control', role: 'assistant', status: 'executing', content: '', timestamp: 1 }],
+        saveCurrentProjectSilent: async () => {
+          useAppStore.getState().updateMessage('streaming', { status: 'done', content: '最终回复' });
+          return old.canvasId;
+        },
+      });
+      const leaving = useAppStore.getState().returnToStartPage();
+      await vi.advanceTimersByTimeAsync(100);
+      const before = useAppStore.getState().currentProjectId;
+      finish();
+      expect(await leaving).toBe(success);
+      expect(before).toBe(old.canvasId);
+      expect(useAppStore.getState().currentProjectId).toBe(success ? null : old.canvasId);
+      if (!success) expect(showToast).toHaveBeenCalledWith(expect.stringContaining('失败'), 'error');
+    } finally { writing.mockRestore(); }
+  });
+
+  it.each([true, false])('checks cancellation again after saving a pending conversation (aborted=%s)', async (aborted) => {
+    const old = await openNativeStandalone(82, '旧画布');
+    const next = seedNativeStandalone(83, '目标画布');
+    const save = vi.fn(async () => old.canvasId);
+    useAppStore.setState((state) => ({
+      projects: [...state.projects, { id: next.canvasId, name: 'New', createdAt: 2, updatedAt: 2, nativeView: { projectId: next.projectId, canvasId: next.canvasId, episodeId: null } }],
+      saveCurrentProject: save,
+    }));
+    let finish!: () => void;
+    const writing = vi.spyOn(chatHistory, 'saveConversation').mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    try {
+      useAppStore.getState().createConversation(old.canvasId);
+      expect(writing).toHaveBeenCalledWith(expect.objectContaining({ projectId: old.projectId }));
+      const controller = new AbortController();
+      const switching = useAppStore.getState().switchProject(next.canvasId, { signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(0);
+      if (aborted) controller.abort();
+      const before = save.mock.calls.length;
+      finish();
+      expect(await switching).toBe(aborted ? undefined : next.canvasId);
+      expect(before).toBe(0);
+      expect(save).toHaveBeenCalledTimes(aborted ? 0 : 1);
+      expect(useAppStore.getState().currentProjectId).toBe(aborted ? old.canvasId : next.canvasId);
+    } finally { writing.mockRestore(); }
+  });
+
   it('keeps unsaved canvas data and reports no opened project when saving before switching fails', async () => {
     const old = await openNativeStandalone(30, 'Old');
     const next = seedNativeStandalone(31, 'New');
