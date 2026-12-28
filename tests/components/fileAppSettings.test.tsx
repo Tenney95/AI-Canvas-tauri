@@ -1,25 +1,25 @@
 /** 真实设置组件和重试交互，目录选择、升级和设置保存均使用隔离替身。 */
 import { act } from 'react';
+import { setLocale, t } from '../../src/i18n';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHostRenderer, node, nodes, text, type HostNode } from './reactHostRenderer';
 import type { BatchUpgradeSummary } from '../../src/services/projectStore/legacyNativeUpgrade';
 
 const io = vi.hoisted(() => ({
+  detectBlender: vi.fn(), chooseBlender: vi.fn(),
   upgrade: vi.fn(), pick: vi.fn(), updateConfig: vi.fn(), saveConfig: vi.fn(), refreshProjectCatalog: vi.fn(), showToast: vi.fn(),
 }));
 vi.mock('../../src/store/useAppStore', () => {
   const state = { ...io, config: { baseDataDir: 'D:/旧目录' }, currentProjectId: null };
   return { useAppStore: Object.assign(<T,>(selector: (value: typeof state) => T) => selector(state), { getState: () => state }) };
 });
-vi.mock('../../src/i18n', () => {
-  const t = (key: string, args?: Record<string, string>) => key.replace(/\{(\w+)\}/g, (_, name) => args?.[name] ?? '');
-  return { t, useT: () => t };
-});
 vi.mock('../../src/services/fileService', () => ({
   getAppExecutableDir: async () => null, getDefaultBaseDir: async () => null, isTauriEnv: () => true,
   PROJECT_DISK_CHANGED_EVENT: 'test-disk-change',
 }));
-vi.mock('../../src/services/director/directorBlenderRuntimeService', () => ({ detectDirectorBlenderInstallation: async () => null }));
+vi.mock('../../src/services/director/directorBlenderRuntimeService', () => ({
+  detectDirectorBlenderInstallation: io.detectBlender, chooseDirectorBlenderInstallation: io.chooseBlender,
+}));
 vi.mock('../../src/services/projectStore/client', () => ({ projectStorePickDirectory: io.pick }));
 vi.mock('../../src/services/projectStore/legacyNativeUpgrade', () => ({ upgradeAllLegacyNativeProjectsToFolder: io.upgrade }));
 
@@ -43,6 +43,7 @@ async function click(label: string) {
 }
 beforeEach(async () => {
   vi.resetAllMocks();
+  io.detectBlender.mockResolvedValue(null);
   io.pick.mockResolvedValue({ candidateId: 'new-root', path: 'D:/作品', displayName: '作品' });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
@@ -52,7 +53,50 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await act(async () => { renderer.updateContainer(null, root, null); });
+  setLocale('zh-CN');
   vi.unstubAllGlobals();
+});
+
+it('检测与手动选择按当前语言显示 Blender 桌面限制，切换语言不重复调用运行时', async () => {
+  const reason = 'Blender 导演运行时仅支持 Tauri 桌面端';
+  await act(async () => { renderer.updateContainer(<FileAppSettings active={false} />, root, null); });
+  io.detectBlender.mockRejectedValueOnce(new Error(reason));
+  await act(async () => { renderer.updateContainer(<FileAppSettings active />, root, null); });
+  expect(text(container)).toContain(reason);
+  await act(async () => { setLocale('en-US'); });
+  expect(t(reason)).not.toBe(reason);
+  expect(text(container)).toContain(t(reason));
+  io.chooseBlender.mockRejectedValueOnce(new Error(reason));
+  await click(t('选择 Blender'));
+  expect(text(container)).toContain(t(reason));
+  for (const locale of ['ja-JP', 'ko-KR', 'zh-CN']) {
+    await act(async () => { setLocale(locale); });
+    if (locale !== 'zh-CN') expect(t(reason)).not.toBe(reason);
+    expect(text(container)).toContain(t(reason));
+  }
+  expect(io.detectBlender).toHaveBeenCalledTimes(2);
+  expect(io.chooseBlender).toHaveBeenCalledTimes(1);
+});
+
+it('Blender 选择失败时只翻译已知提示，取消选择仍不提示', async () => {
+  io.chooseBlender.mockRejectedValueOnce(null);
+  await click('选择 Blender');
+  await act(async () => { setLocale('ja-JP'); });
+  expect(text(container)).toContain(t('Blender 选择失败'));
+  for (const reason of ['无法打开 Blender 文件选择器', 'Blender 安装候选格式无效']) {
+    io.chooseBlender.mockRejectedValueOnce(new Error(reason));
+    await click(t('选择 Blender'));
+    expect(t(reason)).not.toBe(reason);
+    expect(text(container)).toContain(t(reason));
+  }
+  for (const reason of ['toString', '保存', 'Blender detail 110']) {
+    io.chooseBlender.mockRejectedValueOnce(new Error(reason));
+    await click(t('选择 Blender'));
+    expect(nodes(container).some(item => item.props.role === 'alert' && text(item) === reason)).toBe(true);
+  }
+  io.chooseBlender.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
+  await click(t('选择 Blender'));
+  expect(nodes(container).some(item => item.props.role === 'alert')).toBe(false);
 });
 
 it('原位升级展示全部失败项，单项重试只更新该行，保留未重试项目', async () => {

@@ -28,6 +28,7 @@ import {
   detectDirectorBlenderInstallation,
   type DirectorBlenderInstallationCandidate,
 } from '../../services/director/directorBlenderRuntimeService';
+import { BLENDER_RUNTIME_UNAVAILABLE_REASON } from '../../services/director/directorRuntimeRegistry';
 import AnimatedButton from '../shared/AnimatedButton';
 import ProjectDirectoryRulesHint from '../shared/ProjectDirectoryRulesHint';
 import { t as translate, useT } from '../../i18n';
@@ -42,6 +43,11 @@ interface ExternalEditorRow {
   description: string;
   onChoose: () => Promise<void>;
 }
+
+const blenderInstallationMessages = new Set([
+  BLENDER_RUNTIME_UNAVAILABLE_REASON, 'Blender 安装检测失败', 'Blender 选择失败',
+  'Blender 原生运行时调用失败', 'Blender 安装候选格式无效', 'Blender 安装发现结果格式无效', '无法打开 Blender 文件选择器',
+]);
 
 function formatBlenderInstallation(candidate: DirectorBlenderInstallationCandidate): string {
   const version = candidate.versionHint?.trim();
@@ -186,7 +192,7 @@ export default function FileAppSettings({ active }: { active: boolean }) {
       .catch((error) => {
         if (cancelled) return;
         setBlenderInstallation(null);
-        setBlenderError(error instanceof Error ? error.message : translate('Blender 安装检测失败'));
+        setBlenderError(error instanceof Error ? error.message : 'Blender 安装检测失败');
       })
       .finally(() => {
         if (!cancelled) setBlenderLoading(false);
@@ -246,7 +252,7 @@ export default function FileAppSettings({ active }: { active: boolean }) {
       setBlenderInstallation(await chooseDirectorBlenderInstallation());
     } catch (error) {
       if (!(error instanceof Error && error.name === 'AbortError')) {
-        setBlenderError(error instanceof Error ? error.message : t('Blender 选择失败'));
+        setBlenderError(error instanceof Error ? error.message : 'Blender 选择失败');
       }
     } finally {
       setBlenderLoading(false);
@@ -504,7 +510,7 @@ export default function FileAppSettings({ active }: { active: boolean }) {
             </p>
             {blenderError && (
               <p className="mt-1 text-[11px] leading-relaxed text-red-400" role="alert">
-                {blenderError}
+                {blenderInstallationMessages.has(blenderError) ? t(blenderError) : blenderError}
               </p>
             )}
           </div>
