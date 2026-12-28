@@ -106,6 +106,13 @@ describe('Responses native request and non-stream response', () => {
 });
 
 describe('Responses SSE', () => {
+  it.each(['SSE', 'JSON'])('keeps %s usage on an empty completion without publishing a result or history', async (mode) => {
+    const config = options();
+    const empty = mode === 'SSE' ? parseStream(sse([terminal([])]), config) : parseNonStream(Response.json(completed([])), config);
+    await expect(empty).rejects.toThrow('模型未返回回复正文');
+    expect(config.onEvent.mock.calls.map(([event]) => event)).toEqual([{ type: 'usage', inputTokens: 123, outputTokens: 45 }]);
+  });
+
   it.each([1, 7, 16384])('handles UTF-8 and CRLF split into %s byte chunks, terminal text and usage exactly once', async (chunkSize) => {
     const config = options();
     const response = sse([

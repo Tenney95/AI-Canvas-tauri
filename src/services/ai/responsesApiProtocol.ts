@@ -206,11 +206,9 @@ export async function parseResponsesStream(response: Response, options: Response
         const delta = parsed.reasoning.slice(reasoning.length);
         if (delta) onEvent({ type: 'reasoning.delta', delta, source: 'openai-responses' });
       }
-      if (parsed.finishReason !== 'length' && !text.trim() && !parsed.toolCalls.length) {
-        throw new Error('模型未返回回复正文或有效工具调用，请检查 Responses 协议配置');
-      }
       if (signal?.aborted) return;
-      if (parsed.finishReason === 'stop') {
+      const empty = parsed.finishReason !== 'length' && !text.trim() && !parsed.toolCalls.length;
+      if (!empty && parsed.finishReason === 'stop') {
         onEvent({ type: 'responses.context', output: readResponsesContext(result) });
         for (const call of parsed.toolCalls) {
           if (signal?.aborted) return;
@@ -220,6 +218,7 @@ export async function parseResponsesStream(response: Response, options: Response
       if (parsed.inputTokens !== undefined || parsed.outputTokens !== undefined) {
         onEvent({ type: 'usage', inputTokens: parsed.inputTokens, outputTokens: parsed.outputTokens });
       }
+      if (empty) throw new Error('模型未返回回复正文或有效工具调用，请检查 Responses 协议配置');
       finished = true;
       onEvent({ type: 'done', finishReason: parsed.finishReason });
     }

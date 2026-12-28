@@ -116,8 +116,9 @@ interface AnthropicToolCallBuffer extends BufferedToolCall {
 
 class ProviderStreamPayloadError extends Error {}
 
-function assertAssistantOutput(text: string, toolCallCount: number): void {
+function assertAssistantOutput(text: string, toolCallCount: number, onEmpty?: () => void): void {
   if (!text.trim() && toolCallCount === 0) {
+    onEmpty?.();
     throw new ProviderStreamPayloadError('模型未返回回复正文或有效工具调用，请重试或检查模型接口的协议配置。');
   }
 }
@@ -541,8 +542,14 @@ export async function parseNonStream(
     throw new ProviderStreamPayloadError(readChatApiErrorMessage(payload) || '模型请求失败');
   }
   const parsed = parseChatApiResponse(payload, options.protocol);
+  // 有效的协议响应可能消耗了额度却没有可用正文。照常拒绝空回复，但保留厂商明确给出的用量。
+  const emitUsage = () => {
+    if (parsed.inputTokens !== undefined || parsed.outputTokens !== undefined) {
+      onEvent({ type: 'usage', inputTokens: parsed.inputTokens, outputTokens: parsed.outputTokens });
+    }
+  };
   if (parsed.finishReason !== 'length' || options.protocol !== 'openai-responses') {
-    assertAssistantOutput(parsed.text, parsed.toolCalls.length);
+    assertAssistantOutput(parsed.text, parsed.toolCalls.length, emitUsage);
   }
   if (options.protocol === 'openai-responses' && parsed.finishReason === 'stop') {
     onEvent({ type: 'responses.context', output: readResponsesContext(payload) });
@@ -551,13 +558,7 @@ export async function parseNonStream(
   if (parsed.reasoning) onEvent({ type: 'reasoning.delta', delta: parsed.reasoning, source: options.protocol ?? 'openai-compatible' });
   if (parsed.text) onEvent({ type: 'text.delta', delta: parsed.text });
   for (const call of parsed.toolCalls) onEvent({ type: 'tool.call.final', call });
-  if (parsed.inputTokens !== undefined || parsed.outputTokens !== undefined) {
-    onEvent({
-      type: 'usage',
-      inputTokens: parsed.inputTokens,
-      outputTokens: parsed.outputTokens,
-    });
-  }
+  emitUsage();
   onEvent({ type: 'done', finishReason: parsed.finishReason });
   return parsed.text;
 }

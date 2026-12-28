@@ -62,6 +62,27 @@ describe('Chat Completions 流式用量', () => {
   });
 });
 
+describe('空回复的已报告用量', () => {
+  it.each([
+    ['openai-compatible', { choices: [{ message: { content: '' } }], usage: { prompt_tokens: 7, completion_tokens: 0 } }],
+    ['anthropic-compatible', { content: [], usage: { input_tokens: 7, output_tokens: 0 } }],
+    ['gemini-native', { candidates: [], usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 0 } }],
+  ] as const)('%s 退回 JSON 时只记录用量，不发布成功或正文', async (protocol, body) => {
+    const events: AssistantStreamEvent[] = [];
+    await expect(parseNonStream(Response.json(body), { protocol, onEvent: (event) => events.push(event) }))
+      .rejects.toThrow('模型未返回回复正文');
+    expect(events).toEqual([{ type: 'usage', inputTokens: 7, outputTokens: 0 }]);
+  });
+
+  it('空回复不编造用量，也不采信供应商错误体中的统计', async () => {
+    for (const body of [{ choices: [] }, { error: { message: '失败' }, usage: { prompt_tokens: 8 } }]) {
+      const events: AssistantStreamEvent[] = [];
+      await expect(parseNonStream(Response.json(body), { onEvent: (event) => events.push(event) })).rejects.toThrow();
+      expect(events).toEqual([]);
+    }
+  });
+});
+
 describe('provider reasoning stays outside the answer', () => {
   const samples: Array<{ protocol: ChatApiProtocol; chunks: unknown[]; body: unknown }> = [
     { protocol: 'openai-compatible', chunks: [
