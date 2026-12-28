@@ -1000,7 +1000,7 @@ curl https://gateway.example.com/v1/images/generations \\
     useAppStore.getState().saveProviderConfig('custom-relay', {
       name: '我的中转站',
       apiKey: 'relay-secret-value',
-      // 末尾斜杠与大小写差异不应导致判成两个网关
+      // 末尾斜杠与主机名大小写差异不应导致判成两个网关
       baseUrl: 'https://Gateway.example.com/v1/',
       catalogId: 'custom-openai',
       selectedModels: [{ id: 'text-a', name: 'Text A', category: 'text', provider: 'custom-relay' }],
@@ -1023,6 +1023,66 @@ curl https://gateway.example.com/v1/images/generations \\
     });
     expect(providers['custom-relay'].selectedModels?.map((model) => model.id))
       .toEqual(['text-a', 'image-pro']);
+  });
+
+  describe('按自定义连接的网关路径区分草稿', () => {
+    const existingUrl = 'https://gateway.example.com/Studio/v1';
+    const draftUrl = 'https://gateway.example.com/studio/v1';
+
+    beforeEach(() => {
+      useAppStore.getState().saveProviderConfig('custom-original', {
+        name: '原连接', catalogId: 'custom-openai', baseUrl: existingUrl,
+        apiKey: 'original-key', selectedModels: [],
+      });
+    });
+
+    async function previewStudio(connectionId?: string) {
+      const input = previewInput(connectionId);
+      const [model] = input.models;
+      const preview = await getAgentTool('provider_config_preview')!.execute(context, {
+        ...input, baseUrl: draftUrl,
+        models: [{ ...model, submitRequest: model.submitRequest.replace('/v1/', '/studio/v1/') }],
+      });
+      expect(preview.status).toBe('success');
+      return { draftId: readDraftId(preview.modelContent) };
+    }
+
+    it('路径仅大小写不同时新建连接，保留原连接的凭据和选型', async () => {
+      const input = await previewStudio('custom-new');
+      const tool = getAgentTool('provider_config_apply')!;
+      expect(tool.summarizeInput!(input)).toContain('新建连接');
+      expect((await tool.execute(context, input)).status).toBe('success');
+      const { providers } = useAppStore.getState().config;
+      expect(providers['custom-original']).toMatchObject({ baseUrl: existingUrl, apiKey: 'original-key', selectedModels: [] });
+      expect(providers['custom-new']).toMatchObject({
+        baseUrl: draftUrl, apiKey: '', selectedModels: [{ id: 'image-pro', provider: 'custom-new' }],
+      });
+    });
+
+    it('同一主机有多个连接时并入路径大小写相同的连接', async () => {
+      useAppStore.getState().saveProviderConfig('custom-match', {
+        name: '匹配连接', catalogId: 'custom-openai', baseUrl: draftUrl,
+        apiKey: 'matching-key', selectedModels: [],
+      });
+      const input = await previewStudio();
+      const tool = getAgentTool('provider_config_apply')!;
+      expect(tool.summarizeInput!(input)).toContain('并入已有连接“匹配连接”');
+      expect((await tool.execute(context, input)).status).toBe('success');
+      const { providers } = useAppStore.getState().config;
+      expect(providers['custom-original'].selectedModels).toEqual([]);
+      expect(providers['custom-match']).toMatchObject({
+        apiKey: 'matching-key', selectedModels: [{ id: 'image-pro', provider: 'custom-match' }],
+      });
+    });
+
+    it('显式指定的连接路径大小写不符时拒绝合并', async () => {
+      const input = await previewStudio('custom-original');
+      const tool = getAgentTool('provider_config_apply')!;
+      expect(tool.authorize?.(context, input)?.allowed).toBe(false);
+      expect((await tool.execute(context, input)).summary).toContain('不同网关');
+      expect(useAppStore.getState().config.providers['custom-original'].selectedModels).toEqual([]);
+      expect(fileMocks.saveConfig).not.toHaveBeenCalled();
+    });
   });
 
   it('同一 Base URL 的不同聊天协议保持为独立连接并显示在审批卡', async () => {

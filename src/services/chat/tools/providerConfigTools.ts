@@ -207,18 +207,6 @@ function createProviderConfigDraftWithConversationFallback(
 
 
 /**
- * 合并已有连接时的匹配键。走和设置页同一套规范化，
- * 否则 `gw.example.com/v1/` 与 `https://gw.example.com/v1` 会被当成两个中转站，
- * 用户界面上就多出一条重复连接。
- */
-function normalizeBaseUrlForMatch(
-  value: string | undefined,
-  chatApiProtocol: ChatApiProtocol,
-): string {
-  return normalizeBaseUrl(value, chatApiProtocol).toLowerCase();
-}
-
-/**
  * 找出草稿应该落到哪个连接。
  *
  * 先按 connectionId 精确匹配；匹配不到再按 Base URL 找已有的自定义连接——助手每轮
@@ -230,11 +218,12 @@ function resolveTargetConnection(draft: ProviderConfigDraft) {
   const byId = providers[draft.connectionId];
   if (byId) return { connectionId: draft.connectionId, existing: byId };
   const draftProtocol = resolveChatApiProtocol(draft.config.chatApiProtocol);
-  const draftBaseUrl = normalizeBaseUrlForMatch(draft.baseUrl, draftProtocol);
+  // 与设置页共用地址规范化。主机名忽略大小写，网关路径可能区分大小写。
+  const draftBaseUrl = normalizeBaseUrl(draft.baseUrl, draftProtocol);
   const matched = Object.entries(providers).find(([, provider]) => (
     provider.catalogId === 'custom-openai'
     && resolveChatApiProtocol(provider.chatApiProtocol) === draftProtocol
-    && normalizeBaseUrlForMatch(provider.baseUrl, draftProtocol) === draftBaseUrl
+    && normalizeBaseUrl(provider.baseUrl, draftProtocol) === draftBaseUrl
   ));
   return matched
     ? { connectionId: matched[0], existing: matched[1] }
@@ -264,8 +253,7 @@ function planProviderConfigMerge(draft: ProviderConfigDraft) {
   }
   if (
     existing.baseUrl
-    && normalizeBaseUrlForMatch(existing.baseUrl, draftProtocol)
-      !== normalizeBaseUrlForMatch(draft.baseUrl, draftProtocol)
+    && normalizeBaseUrl(existing.baseUrl, draftProtocol) !== normalizeBaseUrl(draft.baseUrl, draftProtocol)
   ) {
     throw new Error(
       `连接“${existing.name}”当前的 Base URL 是 ${existing.baseUrl}，与本次草稿的 ${draft.baseUrl} 不一致；`
