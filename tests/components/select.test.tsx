@@ -353,7 +353,10 @@ describe('共享 Select 迁移语义', () => {
         const file = `${directory}/${entry.name}`;
         if (entry.isDirectory()) { scan(file); continue; }
         if (!file.endsWith('.tsx')) continue;
-        const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+        const text = readFileSync(file, 'utf8');
+        // 跳过没有候选标签的文件。尖括号后有注释时仍交给 TypeScript 解析。
+        if (!/<\s*(?:[sS]elect\b|\/[/*])/.test(text)) continue;
+        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
         function visit(node: ts.Node) {
           if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
             if (node.tagName.getText(source) === 'select') natives.push(file);
