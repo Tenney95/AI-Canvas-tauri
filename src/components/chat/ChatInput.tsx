@@ -849,7 +849,8 @@ export default function ChatInput({
       aria-haspopup="menu" aria-expanded={!disabled && !!shortcutMenuAnchor}
       aria-label={hasActiveTask ? t('将消息加入队列') : t('发送消息')}
       title={`${hasActiveTask ? t('当前任务完成后发送') : t('发送消息')} · ${getPromptSubmitShortcutHint(submitShortcut)} · ${t('右键设置发送快捷键')}`}>
-      <Icon icon={hasActiveTask ? 'mdi:playlist-plus' : 'lucide:arrow-up'} width={16} height={16} aria-hidden="true" />
+      {/* 输入框失焦时图标路径可能重建，让按钮始终接收按下和松开。 */}
+      <Icon icon={hasActiveTask ? 'mdi:playlist-plus' : 'lucide:arrow-up'} className="pointer-events-none" width={16} height={16} aria-hidden="true" />
     </button>
   );
 
