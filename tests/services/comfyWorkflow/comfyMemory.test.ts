@@ -2,6 +2,7 @@
  * comfyMemory — 回归测试：ComfyUI memory resources。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ComfyMemoryPolicy } from '../../../src/types';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('../../../src/services/ai/httpTransport', () => ({ corsSafeFetch: mocks.fetch }));
@@ -62,6 +63,17 @@ describe('ComfyUI memory resources', () => {
     expect(isLoopbackComfyUrl('http://[::1]:8188')).toBe(true);
     expect(isLoopbackComfyUrl('http://192.168.1.20:8188')).toBe(false);
     expect(isLoopbackComfyUrl('not-a-url')).toBe(false);
+  });
+
+  it.each([
+    undefined, 'smart', '', 'disabled', 'false', 'SMART', 'free-memory ', true, {},
+  ])('未明确启用自动释放时不查询队列或卸载模型，配置为 %j', async (saved) => {
+    mocks.fetch
+      .mockResolvedValueOnce(json({ queue_running: [], queue_pending: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    await expect(maybeAutoReleaseComfyMemory('http://localhost:8188', saved as ComfyMemoryPolicy | undefined))
+      .resolves.toBe('disabled');
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   it('never changes a remote server automatically', async () => {

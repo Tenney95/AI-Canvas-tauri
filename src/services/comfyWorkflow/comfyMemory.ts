@@ -124,7 +124,7 @@ export async function maybeAutoReleaseComfyMemory(
   policy: ComfyMemoryPolicy | undefined,
   signal?: AbortSignal,
 ): Promise<ComfyAutoReleaseResult> {
-  if (!policy || policy === 'smart') return 'disabled';
+  if (policy !== 'unload-models' && policy !== 'free-memory') return 'disabled';
   if (!isLoopbackComfyUrl(baseUrl)) return 'skipped-remote';
 
   const queue = await withComfyQueryTimeout(async (querySignal) => {
