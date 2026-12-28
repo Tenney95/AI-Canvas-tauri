@@ -396,6 +396,27 @@ describe('model protocol editor interactions', () => {
     }
   });
 
+  it('uses the edited trial prompt as a single user message unless messages are explicitly supplied', async () => {
+    props.model = { id: 'local', name: 'Local', category: 'text', provider: 'custom',
+      executionProfile: { preset: 'openai-chat' } };
+    driver.execute.mockResolvedValue({ text: 'ok' });
+    render();
+    const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+    const edited = { ...JSON.parse(String(trial.props.value)), prompt: '核对提示词' };
+    change(trial, JSON.stringify(edited));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ prompt: edited.prompt, messages: [{ role: 'user', content: edited.prompt }] }),
+    }));
+    const messages = [{ role: 'system', content: '规则' }, { role: 'user', content: '显式消息' }];
+    change(trial, JSON.stringify({ ...edited, messages }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ prompt: edited.prompt, messages }),
+    }));
+  });
+
   it('uses the current connection draft for text previews and trials without rewriting the variables', async () => {
     const messages = [
       { role: 'system', content: 'first' }, { role: 'user', content: 'question' }, { role: 'system', content: 'second' },

@@ -85,6 +85,8 @@ export function createPreviewVariables(model: ProviderModelSelection, mode: 'pre
     prompt: 'A cinematic product shot',
   };
   if (model.category === 'text') {
+    // 试跑只预填一个输入源，避免示例 messages 盖过用户改写的 prompt。
+    if (mode === 'trial') return { model: model.id, prompt: '介绍这个模型', stream: false };
     return {
       ...common,
       messages: [{ role: 'user', content: '介绍这个模型' }],
@@ -325,6 +327,9 @@ export function useProtocolTrial({
         throw new Error(t('当前模型未启用图片输入，请移除图片或选择支持图片输入的文本模型'));
       }
       variables = workflowMode ? parsed : { ...parsed, model: model.id };
+      if (!workflowMode && model.category === 'text' && variables.messages === undefined && typeof variables.prompt === 'string') {
+        variables.messages = [{ role: 'user', content: variables.prompt }];
+      }
     } catch (parseError) {
       setTestRun({
         status: 'error',
