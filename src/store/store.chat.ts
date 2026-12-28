@@ -214,6 +214,29 @@ function messagePreview(content: string): string {
   return safe.length > 60 ? safe.slice(0, 60) + '…' : safe;
 }
 
+function completedPreview(message: ChatMessage): string | undefined {
+  switch (message.status) {
+    case 'done':
+    case 'partial':
+    case 'interrupted':
+    case 'error':
+    case 'canceled':
+      return messagePreview(message.content);
+    default:
+      return undefined;
+  }
+}
+
+function latestPreviewUpdate(state: AppState, message: ChatMessage): ChatConversation | undefined {
+  const conversation = state.conversations.find((item) => item.id === message.conversationId);
+  if (!conversation || conversation.deletedAt || conversation.lastMessageAt !== message.timestamp) return;
+  // 用户消息和助手占位可能同毫秒创建，最后一条以列表中的消息 ID 为准。
+  if (state.messages.findLast((item) => item.conversationId === message.conversationId)?.id !== message.id) return;
+  const preview = completedPreview(message);
+  if (preview === undefined || preview === conversation.lastMessagePreview) return;
+  return { ...conversation, lastMessagePreview: preview };
+}
+
 function persistMsg(m: ChatMessage, projectId: string) {
   chatHistoryService.persistMessage(m, projectId, m.conversationId).catch((e) =>
     console.warn('[chat.persist] 消息保存失败:', e),
@@ -690,11 +713,16 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
         || !isConversationInCurrentChatScope(current, conversation)) return;
       // 旧版本只在修改模式等设置时保存统计。首次读取以全量计数为准，避开并发新消息。
       const last = messages.at(-1);
-      const restored = last?.conversationId === conversationId && !conversation.deletedAt && total > conversation.messageCount
+      let restored: ChatConversation | undefined;
+      if (last?.conversationId === conversationId && !conversation.deletedAt && total >= conversation.messageCount
         && last.timestamp >= (conversation.lastMessageAt ?? 0)
-        && !current.messages.some((item) => item.conversationId === conversationId)
-        ? { ...conversation, messageCount: total, lastMessageAt: last.timestamp, updatedAt: Math.max(conversation.updatedAt, last.timestamp) }
-        : undefined;
+        && !current.messages.some((item) => item.conversationId === conversationId)) {
+        const preview = completedPreview(last);
+        if (total > conversation.messageCount || (!conversation.lastMessagePreview && preview)) {
+          restored = { ...conversation, messageCount: total, lastMessageAt: last.timestamp,
+            lastMessagePreview: preview ?? conversation.lastMessagePreview, updatedAt: Math.max(conversation.updatedAt, last.timestamp) };
+        }
+      }
       if (restored) persistConv(restored);
       set((state) => ({
         ...(restored ? { conversations: state.conversations.map((item) => item === conversation ? restored : item) } : {}),
@@ -813,6 +841,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
   updateMessage: (id, partial, options) => {
     cancelScheduledMessagePersist(id);
     let changed: ChatMessage | undefined;
+    let summary: ChatConversation | undefined;
     set((s) => {
       const result = mergeMessage(s.messages, id, partial);
       if (!result && s.chatHistoryPage) {
@@ -824,8 +853,16 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       }
       if (!result) return s;
       changed = result.changed;
+      if (options?.persistence !== 'manual' && (partial.status !== undefined || partial.content !== undefined)) {
+        const updated = latestPreviewUpdate(s, changed);
+        if (updated) {
+          summary = updated;
+          return { messages: result.messages, conversations: s.conversations.map((item) => item.id === updated.id ? updated : item) };
+        }
+      }
       return { messages: result.messages };
     });
+    if (summary) persistConv(summary);
     if (changed && options?.persistence !== 'manual') {
       const projectId = resolveMessageProjectId(get(), changed.conversationId);
       if (projectId) persistMsg(changed, projectId);

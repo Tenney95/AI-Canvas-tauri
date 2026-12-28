@@ -316,6 +316,52 @@ describe('会话消息统计', () => {
     historyMocks.persistMessage.mockClear();
   });
 
+  it('流式回复完成后同步可搜索的预览，脱敏后再截断，不逐段写会话', () => {
+    const chat = conversation('stream', 1);
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    const state = useAppStore.getState();
+    const reply = { ...message('reply', chat.id), timestamp: 10, content: '', status: 'streaming' as const };
+    state.addMessage(reply);
+    historyMocks.saveConversation.mockClear();
+    state.updateMessageTransient(reply.id, { content: '收到' });
+    state.updateMessage(reply.id, { content: '计算中', status: 'streaming' });
+    expect(historyMocks.saveConversation).not.toHaveBeenCalled();
+    const text = '可搜索 @file{grant-abc:测试} /Users/qa/file.txt sk-abcdefghijklmno ' + '风'.repeat(80);
+    state.updateMessage(reply.id, { content: text, status: 'done' });
+    const current = useAppStore.getState().conversations[0];
+    expect(current.lastMessagePreview).toMatch(/^可搜索 .*本地路径.*已脱敏密钥.*…$/);
+    expect(current.lastMessagePreview).toHaveLength(61);
+    expect(current.lastMessagePreview).not.toMatch(/grant-|Users|sk-abc/);
+    expect(useAppStore.getState().messages[0].content).toBe(text);
+    expect(current.messageCount).toBe(2);
+    expect(historyMocks.saveConversation).toHaveBeenLastCalledWith(current);
+    state.updateMessage(reply.id, { finishReason: 'stop' });
+    expect(historyMocks.saveConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('回读已有计数但没有预览的旧记录时恢复末条回复，保留原有排序时间', async () => {
+    const chat = { ...conversation('old-preview', 23), lastMessageAt: 12, lastMessagePreview: '' };
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    historyMocks.loadMessages.mockResolvedValueOnce({ messages: [{ ...message('末条回复', chat.id), timestamp: 12 }], total: 1 });
+    await useAppStore.getState().loadConversationMessages(chat.id);
+    const restored = useAppStore.getState().conversations[0];
+    expect(restored).toMatchObject({ lastMessagePreview: '末条回复', updatedAt: 23, messageCount: 1 });
+    expect(historyMocks.saveConversation).toHaveBeenLastCalledWith(restored);
+  });
+
+  it('同一毫秒的较早回复和手动持久化消息均不能覆盖最新预览', () => {
+    const chat = conversation('same-timestamp', 1);
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    const state = useAppStore.getState();
+    state.addMessage(message('第一条', chat.id));
+    state.addMessage(message('第二条', chat.id));
+    historyMocks.saveConversation.mockClear();
+    state.updateMessage('第一条', { content: '较早消息的迟到结果' });
+    state.updateMessage('第二条', { content: '由投影负责' }, { persistence: 'manual' });
+    expect(useAppStore.getState().conversations[0].lastMessagePreview).toBe('第二条');
+    expect(historyMocks.saveConversation).not.toHaveBeenCalled();
+  });
+
   it('新增消息和清空时同步持久化总数与最近时间，保留模式和置顶', () => {
     const chat = { ...conversation('totals', 1), messageCount: 0, agentMode: 'plan' as const, pinned: true };
     useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
