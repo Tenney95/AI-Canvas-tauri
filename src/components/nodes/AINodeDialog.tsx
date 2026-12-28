@@ -102,7 +102,9 @@ function AINodeDialog() {
   const performanceMode = useAppStore((s) => s.config.performanceMode === true);
   const nodeData = node?.data;
   const isCinema = nodeData?.type === 'ai-director' && nodeData.directorRuntimeKind === 'ai-cinema';
-  const projectText = useAppStore((s) => isCinema
+  const isPrevis = nodeData?.type === 'ai-director' && nodeData.directorRuntimeKind === 'ai-threejs';
+  const directorInput = isPrevis || isCinema;
+  const projectText = useAppStore((s) => directorInput
     ? s.projects.find((p) => p.id === s.currentProjectId)?.settings?.defaultModels?.text : undefined);
   const metasoResolution = useAppStore((s) => nodeData?.provider === 'general' && !nodeData.workflowId
     ? resolveMetasoNodeVideoResolution(nodeData.model, s.config, nodeData.seedanceResolution) : undefined);
@@ -120,8 +122,9 @@ function AINodeDialog() {
   const cloudVideoPreview = useResourceVideoPreview(JSON.stringify([currentProjectId, activeNodeId]),
     (cloudOutputs ?? []).flatMap((output, index) => output.kind === 'video' ? [`${output.url}:${index}`] : []));
   const nodeType = data?.type;
-  const isPrevis = nodeType === 'ai-director' && data?.directorRuntimeKind === 'ai-threejs';
-  const directorInput = isPrevis || isCinema;
+  // 显式清空后 model 为 ''，与生成入口一样停止跟随工程默认值。
+  const previsDefault = isPrevis && nodeData.model === undefined && !nodeData.directorPrevisModel
+    ? parseProjectModelRef(projectText) : undefined;
   const directorDialogBlocked = (node?.type === 'ai-director' || nodeType === 'ai-director') && !directorInput;
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -1197,8 +1200,8 @@ function AINodeDialog() {
             prompt={data.prompt ?? (isPrevis ? data.directorPrevisPrompt : undefined) ?? ''}
             placeholder={isCinema ? t('描述主体、场景和运镜，可按 @ 引用素材。生成 5–15 秒的电影动画。')
               : isPrevis ? t('按 @ 引用连线图片或完整分镜表，描述空间、人物走位和运镜；') : t('按 @ 引用素材；连线素材需 @ 后才会传给模型，仅连线不生效；\n描述想要生成的内容；\n/ 呼出指令；')}
-            selectedModel={data.model ?? (isPrevis ? data.directorPrevisModel : undefined)}
-            selectedProvider={data.provider || (isPrevis ? data.directorPrevisProvider : undefined)}
+            selectedModel={previsDefault?.model ?? data.model ?? (isPrevis ? data.directorPrevisModel : undefined)}
+            selectedProvider={previsDefault?.provider || data.provider || (isPrevis ? data.directorPrevisProvider : undefined)}
             selectedWorkflowId={data.workflowId}
             costEstimate={<VolcengineCostEstimate data={data} onOpenRecords={() => setBillingOpen(true)} />}
             animationAction={data.animationAction ?? 'idle'}

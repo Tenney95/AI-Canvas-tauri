@@ -951,11 +951,7 @@ describe('critical canvas node interactions', () => {
     expect(GroupNode({ id: 'group-a', data: group.data, selected: false })).not.toBeNull();
   });
 
-  it.each([
-    { runtime: 'lightweight-web', expanded: false }, { runtime: 'lightweight-web', expanded: true },
-    { runtime: 'blender', expanded: false }, { runtime: 'blender', expanded: true },
-    { runtime: undefined, expanded: false }, { runtime: undefined, expanded: true },
-  ])('hides director input in runtime=$runtime, expanded=$expanded, including a live runtime switch', async ({ runtime, expanded }) => {
+  async function directorInputFixture(expanded: boolean) {
     const store = createStore([{
       id: 'director', type: 'ai-director', position: { x: 0, y: 0 },
       data: { type: 'ai-director', directorRuntimeKind: 'ai-threejs', status: 'idle' },
@@ -974,6 +970,40 @@ describe('critical canvas node interactions', () => {
       updatePendingTask: vi.fn(), removePendingTask: vi.fn(),
     }));
     const AINodeDialog = (await import('../../src/components/nodes/AINodeDialog')).default as unknown as () => unknown;
+    return { AINodeDialog, store, layoutEffects };
+  }
+
+  it('镜头预演跟随当前工程的默认文本模型，保留手动选择和主动清空', async () => {
+    const { AINodeDialog, store } = await directorInputFixture(false);
+    const panel = () => findElement(AINodeDialog(), (element) => componentName(element) === 'PromptPanelMock').props;
+    const director = store.nodes[0];
+    store.projects = [
+      { id: 'other', settings: { defaultModels: { text: 'general/other' } } },
+      { id: 'project-a', settings: { defaultModels: { text: 'general/first' } } },
+    ];
+    expect(panel()).toMatchObject({ selectedModel: 'general/first', selectedProvider: 'general' });
+    store.projects[1].settings = { defaultModels: { text: 'apimart/second' } };
+    expect(panel()).toMatchObject({ selectedModel: 'apimart/second', selectedProvider: 'apimart' });
+    expect(director.data.model).toBeUndefined();
+    expect(director.data.directorPrevisModel).toBeUndefined();
+
+    director.data = { ...director.data, directorPrevisModel: 'general/legacy', directorPrevisProvider: 'general' };
+    expect(panel()).toMatchObject({ selectedModel: 'general/legacy', selectedProvider: 'general' });
+    director.data = { ...director.data, model: 'general/manual', provider: 'general' };
+    expect(panel()).toMatchObject({ selectedModel: 'general/manual', selectedProvider: 'general' });
+    director.data = { ...director.data, model: '', provider: undefined, directorPrevisModel: '', directorPrevisProvider: undefined };
+    expect(panel()).toMatchObject({ selectedModel: '', selectedProvider: undefined });
+
+    director.data = { ...director.data, directorRuntimeKind: 'ai-cinema', directorCinemaModel: 'general/movie' };
+    expect(panel()).toMatchObject({ selectedModel: 'general/movie', selectedProvider: 'general' });
+  });
+
+  it.each([
+    { runtime: 'lightweight-web', expanded: false }, { runtime: 'lightweight-web', expanded: true },
+    { runtime: 'blender', expanded: false }, { runtime: 'blender', expanded: true },
+    { runtime: undefined, expanded: false }, { runtime: undefined, expanded: true },
+  ])('hides director input in runtime=$runtime, expanded=$expanded, including a live runtime switch', async ({ runtime, expanded }) => {
+    const { AINodeDialog, store, layoutEffects } = await directorInputFixture(expanded);
     expect(findElement(AINodeDialog(), (element) => componentName(element) === 'PromptPanelMock')).toBeDefined();
     for (const status of ['idle', 'loading', 'success', 'error']) {
       store.nodes[0].data = { ...store.nodes[0].data, directorRuntimeKind: runtime, status, imageUrl: 'frame.png', model: 'general/text', provider: 'general' };
