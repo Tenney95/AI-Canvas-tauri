@@ -137,9 +137,11 @@ export async function initPlugin(root, template = 'node-tool') {
   return buildPlugin(root);
 }
 
-export async function buildPlugin(root) {
+export async function buildPlugin(root, onManifestRead) {
   const parser = await manifestParser();
-  const raw = JSON.parse(utf8.decode(await boundedFile(root, 'manifest.json', 64 * 1024)));
+  const manifestText = utf8.decode(await boundedFile(root, 'manifest.json', 64 * 1024));
+  onManifestRead?.(manifestText);
+  const raw = JSON.parse(manifestText);
   const manifest = parser.parsePluginManifest(raw && JSON.stringify(raw));
   if (manifest.runtime !== 'javascript') throw new Error('构建命令仅处理 JavaScript；Python 包可以使用 check 校验');
   const configFile = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);
@@ -196,14 +198,27 @@ async function main() {
     console.log('插件校验完成；在插件设置中安装或重新载入此目录。');
     return;
   }
-  // 编辑中的错误不会结束监听，修好后仍能继续构建。
-  try { await buildPlugin(root); console.log('构建完成，可重新载入插件。'); }
-  catch (error) { console.error(errorMessage(error, root)); }
+  const readManifest = () => boundedFile(root, 'manifest.json', 64 * 1024).then((bytes) => utf8.decode(bytes)).catch(() => '');
+  let lastManifest = '';
+  const buildOnce = async () => {
+    let attempted = '';
+    try {
+      await buildPlugin(root, (manifest) => { attempted = manifest; });
+      lastManifest = await readManifest();
+      console.log('构建完成，可重新载入插件。');
+      return true;
+    } catch (error) {
+      // 只记下构建真正读到的版本，不能把期间保存的修正当作已处理。
+      lastManifest = attempted;
+      console.error(errorMessage(error, root));
+      return false;
+    }
+  };
+  const started = await buildOnce();
   let timer;
   let running = false;
   let dirty = false;
   const changedPaths = new Set();
-  let lastManifest = await text(join(root, 'manifest.json')).catch(() => '');
   const resourcePaths = () => {
     try { return new Set((JSON.parse(lastManifest).resources ?? []).map((resource) => resource.path)); }
     catch { return new Set(); }
@@ -214,13 +229,12 @@ async function main() {
     running = true;
     do {
       dirty = false;
-      try { await buildPlugin(root); console.log('构建完成，可重新载入插件。'); }
-      catch (error) { console.error(errorMessage(error, root)); }
+      await buildOnce();
+      declaredResources = resourcePaths();
     } while (dirty);
     running = false;
   };
-  // Windows 的 8.3 临时目录别名与通知中的完整名称可能不同，监听前统一真实路径。
-  const watcher = watch(await realpath(root), { recursive: true }, (_event, filename) => {
+  const onChange = (_event, filename) => {
     const path = String(filename ?? '').replaceAll('\\', '/');
     if (!['manifest.json', 'tsconfig.json', 'host.d.ts'].includes(path)
       && !path.startsWith('src/') && !declaredResources.has(path)) return;
@@ -230,12 +244,14 @@ async function main() {
     timer = setTimeout(async () => {
       const onlyManifest = changedPaths.size === 1 && changedPaths.has('manifest.json');
       changedPaths.clear();
-      if (onlyManifest && await text(join(root, 'manifest.json')).catch(() => '') === lastManifest) return;
+      if (onlyManifest && await readManifest() === lastManifest) return;
       await rebuild();
-      lastManifest = await text(join(root, 'manifest.json')).catch(() => '');
-      declaredResources = resourcePaths();
     }, 150);
-  });
+  };
+  // Windows 的 8.3 临时目录别名与通知中的完整名称可能不同，监听前统一真实路径。
+  const watcher = watch(await realpath(root), { recursive: true }, onChange);
+  // 启动失败后补查一次监听建立前后的保存，与真实文件事件共享防抖。
+  if (!started) onChange('change', 'manifest.json');
   process.once('SIGINT', () => { watcher.close(); clearTimeout(timer); });
   console.log('监听已启动；保存源码或清单后自动重建。');
 }

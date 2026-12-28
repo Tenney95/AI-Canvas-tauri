@@ -71,7 +71,7 @@ describe('plugin developer CLI', () => {
     } finally { await rm(temporary, { recursive: true, force: true }); }
   }, 25000);
 
-  it('keeps watching after startup errors and rebuilds when an unchanged manifest follows a source edit', async () => {
+  it.each(['normal', 'during-read', 'missed-event'])('keeps watching after startup errors and rebuilds when an unchanged manifest follows a source edit (%s)', async (timing) => {
     const temporary = await mkdtemp(join(tmpdir(), 'ai-canvas-plugin-watch-'));
     const root = join(temporary, 'plugin');
     let child;
@@ -80,7 +80,36 @@ describe('plugin developer CLI', () => {
       await initPlugin(root);
       const manifest = await readFile(join(root, 'manifest.json'), 'utf8');
       await writeFile(join(root, 'manifest.json'), '{', 'utf8');
-      child = spawn(process.execPath, [fileURLToPath(new URL('../../scripts/plugin-dev.mjs', import.meta.url)), 'watch', root], {
+      // 只在这个子进程中固定两种时序。使用真实目录、构建和监听，避免靠延时碰运气。
+      const preload = timing === 'during-read' ? `
+        import fs from 'node:fs/promises';
+        import { basename } from 'node:path';
+        import { syncBuiltinESMExports } from 'node:module';
+        const read = fs.readFile;
+        fs.readFile = async (file, ...args) => {
+          const bytes = await read(file, ...args);
+          if (typeof file === 'string' && basename(file) === 'manifest.json' && String(bytes) === '{') {
+            await fs.writeFile(file, ${JSON.stringify(manifest)});
+          }
+          return bytes;
+        };
+        syncBuiltinESMExports();
+      ` : timing === 'missed-event' ? `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const watch = fs.watch;
+        fs.watch = (dir, options, callback) => {
+          let starting = true;
+          return watch(dir, options, (event, file) => {
+            if (starting && String(file) === 'manifest.json') return;
+            starting = false;
+            callback(event, file);
+          });
+        };
+        syncBuiltinESMExports();
+      ` : '';
+      const args = preload ? ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64')] : [];
+      child = spawn(process.execPath, [...args, fileURLToPath(new URL('../../scripts/plugin-dev.mjs', import.meta.url)), 'watch', root], {
         cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
       });
       exited = new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
@@ -104,7 +133,7 @@ describe('plugin developer CLI', () => {
       });
       await waitOutput('监听已启动');
       expect(output).not.toContain(root);
-      await writeFile(join(root, 'manifest.json'), manifest, 'utf8');
+      if (timing !== 'during-read') await writeFile(join(root, 'manifest.json'), manifest, 'utf8');
       await waitOutput('构建完成');
       const before = await readFile(join(root, 'main.js'), 'utf8');
       const failureOffset = output.length;
