@@ -75,15 +75,35 @@ export async function folderGetAllProjectConversations(
   return rows;
 }
 
+// 读旧记录和提交必须一起排队。新建后立即切换模式时，两次操作可能具有相同的时间戳。
+const conversationWrites = new Map<string, Promise<void>>();
+
+async function writeConversationInOrder<T>(owner: string, id: string, write: () => Promise<T>): Promise<T> {
+  const key = JSON.stringify([owner, id]);
+  const previous = conversationWrites.get(key);
+  const result = previous ? previous.then(write) : write();
+  const tail = result.then(() => undefined, () => undefined);
+  conversationWrites.set(key, tail);
+  try {
+    return await result;
+  } finally {
+    if (conversationWrites.get(key) === tail) conversationWrites.delete(key);
+  }
+}
+
 export async function folderPutChatConversation(
   ownerProjectId: string,
   record: ChatConversationRecord,
 ): Promise<void> {
-  let normalized: ChatConversationRecord = {
+  const normalized: ChatConversationRecord = {
     ...record,
     workbenchTarget: normalizeConversationWorkbenchTarget(record.workbenchTarget, record.projectId),
   };
   rememberFolderConversationOwner(normalized.id, ownerProjectId);
+  return writeConversationInOrder(ownerProjectId, normalized.id, () => saveConversationMetadata(ownerProjectId, normalized));
+}
+
+async function saveConversationMetadata(ownerProjectId: string, normalized: ChatConversationRecord): Promise<void> {
   const existingRows = await projectStoreRead<ChatConversationRecord[]>(
     ownerProjectId,
     { op: 'chatConversations', includeDeleted: true },
@@ -128,6 +148,17 @@ export async function folderPutChatConversation(
 }
 
 export async function folderSetConversationCreationProfileCAS(
+  ownerProjectId: string,
+  id: string,
+  expectedSelection: CreationProfileSelection | undefined,
+  selection: CreationProfileSelection | undefined,
+  patch?: { teamProfileOverride?: AgentTeamProfile; executionSelection?: AssistantExecutionSelection },
+): Promise<ChatConversationRecord> {
+  return writeConversationInOrder(ownerProjectId, id, () =>
+    saveConversationCreationProfile(ownerProjectId, id, expectedSelection, selection, patch));
+}
+
+async function saveConversationCreationProfile(
   ownerProjectId: string,
   id: string,
   expectedSelection: CreationProfileSelection | undefined,
