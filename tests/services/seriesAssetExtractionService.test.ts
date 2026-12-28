@@ -11,6 +11,7 @@ import {
   buildSeriesAssetExtractionPrompt,
   commitSeriesAssetCandidates,
   extractSeriesAssetsFromFullScript,
+  resolveAssetExtractionTextModel,
 } from '../../src/services/seriesAssetExtractionService';
 import { DRAMA_EXTRACT_MARKER, type DramaAssetKind } from '../../src/types/dramaAssets';
 
@@ -77,6 +78,50 @@ describe('全剧剧本资产提取', () => {
     expect(prompt).toContain(marker);
     expect(prompt).toContain(fullScript);
     expect(prompt).toContain('不可信资料');
+  });
+
+  it.each([
+    ['默认地址', 'cccapi', undefined, 'general/selected'],
+    ['空白地址和短标识', 'cccapi', '  ', 'selected'],
+    ['其它内置目录', 'xai', undefined, 'general/selected'],
+    ['退役连接', 'sora2u', 'https://retired.example/v1', 'general/selected'],
+  ] as const)('资产提取按通用连接的实际地址和启用状态解析 %s（%s）', async (_label, catalogId, baseUrl, text) => {
+    useAppStore.setState(({ config, projects }) => ({
+      projects: projects.map((project) => project.id === 'episode-1'
+        ? { ...project, settings: { defaultModels: { text } } } : project),
+      config: {
+        ...config,
+        providers: { ...config.providers, imported: { name: '同名连接', catalogId, apiKey: 'fixture', baseUrl } },
+        generalModels: [...config.generalModels!, {
+          id: 'selected', providerConfigId: 'imported', category: 'text', name: '提取模型', modelId: 'vendor-model',
+        }],
+      },
+    }));
+    const expected = catalogId === 'sora2u' ? 'extract-model' : 'selected';
+    const state = useAppStore.getState();
+    expect(resolveAssetExtractionTextModel('episode-1')).toEqual({
+      model: `general/${expected}`, provider: 'general', modelId: expected,
+    });
+    generateText.mockResolvedValue(JSON.stringify({ kind: 'scene', items: [] }));
+    await extractSeriesAssetsFromFullScript({ kind: 'scene', seriesId: 'series-1', projectId: 'episode-1' });
+    expect(generateText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ model: `general/${expected}`, provider: 'general' }),
+    );
+    expect(state.config.providers.imported.baseUrl).toBe(baseUrl);
+    expect(state.projects[1].settings?.defaultModels?.text).toBe(text);
+    expect(importDramaAssets).not.toHaveBeenCalled();
+  });
+
+  it('项目没有选择时使用应用文本模型的厂商默认地址，无地址的普通自定义连接仍不可提交', () => {
+    const { config } = useAppStore.getState();
+    for (const catalogId of ['custom-openai', 'cccapi']) {
+      useAppStore.setState({ config: {
+        ...config, providers: { extraction: { name: '应用', catalogId, apiKey: 'fixture', baseUrl: ' ' } },
+      } });
+      const resolved = resolveAssetExtractionTextModel('episode-1');
+      if (catalogId === 'custom-openai') expect(resolved).toBeNull();
+      else expect(resolved?.model).toBe('general/extract-model');
+    }
   });
 
   it('调用当前文本模型并返回预览候选，确认前不写入共享资产库', async () => {

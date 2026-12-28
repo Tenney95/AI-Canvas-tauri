@@ -14,6 +14,7 @@ import { seriesOwnerId } from '../store/store.utils';
 import type { DramaAsset, DramaAssetKind } from '../types/dramaAssets';
 import { extractJsonObject, parseDramaExtractResponse, type DramaExtractParseResult } from './dramaAssetExtract';
 import { generateText } from './ai/generateText';
+import { resolveGeneralModelEndpoint } from './ai/helpers';
 import { isCodexTextRef, parseCodexTextRef } from './ai/codexTextModel';
 import { CODEX_EXTERNAL_PROVIDER_ID } from '../types/externalAgent';
 import { getAssistantTextModelCandidates } from './projectSettingsService';
@@ -126,8 +127,8 @@ export function resolveAssetExtractionTextModel(projectId: string): { model: str
       model.id === generalId && model.category === 'text'
     ));
     if (general) {
-      const connection = state.config.providers[general.providerConfigId];
-      if (general.modelId.trim() && connection?.baseUrl?.trim()) {
+      const provider = state.config.providers[general.providerConfigId];
+      if (general.modelId.trim() && resolveGeneralModelEndpoint(general.providerConfigId, provider)?.baseUrl) {
         return { model: `general/${general.id}`, provider: 'general', modelId: general.id };
       }
     }
