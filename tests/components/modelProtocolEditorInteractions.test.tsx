@@ -180,6 +180,45 @@ describe('model protocol editor interactions', () => {
     expect(props.onChange).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['成功状态', 'done, ready', { response: { successValues: ['done', 'ready'] } }],
+    ['失败状态', 'failed,error', { response: { failureValues: ['failed', 'error'] } }],
+    ['重试 HTTP 状态码', '429,503', { retry: { httpStatuses: [429, 503] } }],
+  ] as const)('逐字输入%s时保留分隔符，保存分开的轮询选项', async (label, text, expected) => {
+    props.model.category = 'video';
+    const protocol = getDefaultCustomProtocol('video');
+    protocol.submit.path = '/custom-videos';
+    protocol.poll!.path = '/custom-videos/{{submit.task_id}}';
+    props.model.executionProfile = { preset: 'custom', protocol };
+    render();
+    await click(find((element) => element.props.role === 'tab' && element.props.children === '表单'));
+    const input = () => {
+      const field = find((item) => item.type === 'label' && elements(item.props.children)
+        .some((child) => child.type === 'span' && child.props.children === label));
+      return elements(field.props.children).find((item) => item.type === 'input')!;
+    };
+    change(input(), '');
+    for (const character of text) {
+      change(input(), String(input().props.value) + character);
+    }
+    expect(props.onValidityChange).toHaveBeenLastCalledWith(true);
+    expect(vi.mocked(props.onChange).mock.calls.at(-1)?.[0]?.protocol?.poll).toMatchObject(expected);
+    expect(input().props.value).toBe(text);
+    (input().props.onBlur as () => void)();
+    render();
+    expect(input().props.value).toBe(text.split(',').map((value) => value.trim()).join(', '));
+    if (label === '重试 HTTP 状态码') {
+      const calls = vi.mocked(props.onChange).mock.calls.length;
+      change(input(), '429,600');
+      expect(props.onValidityChange).toHaveBeenLastCalledWith(false);
+      expect(props.onChange).toHaveBeenCalledTimes(calls);
+      change(input(), '429, 502, 504');
+      expect(vi.mocked(props.onChange).mock.calls.at(-1)?.[0]?.protocol?.poll?.retry?.httpStatuses)
+        .toEqual([429, 502, 504]);
+    }
+    expect(driver.execute).not.toHaveBeenCalled();
+  });
+
   it('maps keyframes and image, video and audio references in the video JSON and form editors', async () => {
     props.model.category = 'video';
     const protocol = getDefaultCustomProtocol('video');

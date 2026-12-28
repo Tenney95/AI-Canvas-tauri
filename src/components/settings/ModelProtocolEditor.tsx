@@ -3,7 +3,7 @@
  */
 import Select from '../shared/Select';
 import { Icon } from '@iconify/react';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { type ChangeEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ImageReferenceRequestMode,
   ProviderModelSelection,
@@ -122,6 +122,26 @@ function ProtocolVariablePanel({ variables, textareaId, onInsert, t, submitTaskI
       ><code className="font-mono">{`{{${variable}}}`}</code></button>)}
     </div>
   </aside>;
+}
+
+/** 键入逗号时别用已去空项的数组覆盖输入框。协议仍逐次校验，失焦后显示规范值。 */
+function useProtocolListInput<T extends string | number>(
+  values: readonly T[] | undefined,
+  parse: (item: string) => T,
+  apply: (items: T[]) => void,
+) {
+  const [draft, setDraft] = useState<{ text: string; normalized: string } | null>(null);
+  const normalized = values?.join(', ') ?? '';
+  return {
+    value: draft?.normalized === normalized ? draft.text : normalized,
+    onChange: (event: ChangeEvent<HTMLInputElement>) => {
+      const text = event.target.value;
+      const items = text.split(',').map((item) => item.trim()).filter(Boolean).map(parse);
+      setDraft({ text, normalized: items.join(', ') });
+      apply(items);
+    },
+    onBlur: () => setDraft(null),
+  };
 }
 
 function JsonDraftField({
@@ -493,6 +513,12 @@ export default function ModelProtocolEditor({
     ...getDefaultModelProtocolPollRetryConfig(),
     ...poll?.retry,
   };
+  const successInput = useProtocolListInput(pollResponse?.successValues, String,
+    (successValues) => formActions().updatePollResponse({ successValues }));
+  const failureInput = useProtocolListInput(pollResponse?.failureValues, String,
+    (failureValues) => formActions().updatePollResponse({ failureValues }));
+  const retryStatusInput = useProtocolListInput(pollRetry.httpStatuses, Number,
+    (httpStatuses) => formActions().updatePollRetry({ httpStatuses }));
   const showReferenceRequest = model.category === 'image' && !workflowMode
     && (preset === 'openai-image' || preset === 'legacy');
   const fileFields = !workflowMode && (model.category === 'image' || model.category === 'video')
@@ -1062,11 +1088,11 @@ export default function ModelProtocolEditor({
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('成功状态')}</span>
-                    <input value={pollResponse?.successValues.join(', ') ?? ''} onChange={(event) => formActions().updatePollResponse({ successValues: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} />
+                    <input {...successInput} />
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('失败状态')}</span>
-                    <input value={pollResponse?.failureValues.join(', ') ?? ''} onChange={(event) => formActions().updatePollResponse({ failureValues: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} />
+                    <input {...failureInput} />
                   </label>
                 </div>
                 <label className="provider-protocol-field">
@@ -1219,16 +1245,7 @@ export default function ModelProtocolEditor({
                       </label>
                       <label className="provider-protocol-field">
                         <span>{t('重试 HTTP 状态码')}</span>
-                        <input
-                          value={pollRetry.httpStatuses.join(', ')}
-                          onChange={(event) => formActions().updatePollRetry({
-                            httpStatuses: event.target.value
-                              .split(',')
-                              .map((item) => item.trim())
-                              .filter(Boolean)
-                              .map(Number),
-                          })}
-                        />
+                        <input {...retryStatusInput} />
                       </label>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
