@@ -365,9 +365,12 @@ export async function openExternalFolderProject(input: {
 /** 激活已登记目录项目的单活动常驻会话（若已是当前活动项目则零开销复用）。 */
 export async function activateRegisteredFolderProject(
   projectId: string,
+  assertCurrent?: () => void,
 ): Promise<OpenedProjectResult> {
   await ensureFolderRegistryLoaded();
   return serializeProjectTransfers(projectId, async () => {
+    // 恢复原工程时，等待传输的这段时间内可能已有新导航接管。
+    assertCurrent?.();
     const opened = await projectStoreRegisterOpen({ projectId, mode: 'open-registered' });
     if (opened.entry.projectId !== projectId) throw new Error('登记项目身份已变化');
     rememberFolderRegistryEntry(opened.entry, Boolean(opened.manifest.cover));

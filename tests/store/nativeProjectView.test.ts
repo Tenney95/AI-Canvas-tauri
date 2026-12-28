@@ -267,6 +267,30 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     return { store, entry, overview, read, check };
   }
 
+  it.each(['中断', '已接管', '成功'] as const)('从首页打开目录工程时只释放本次中断的连接（%s）', async (result) => {
+    const { store, overview, check } = await lastCanvasFixture();
+    const registry = await import('../../src/services/projectStore/registryCache');
+    const repository = await import('../../src/services/projectStore/folderProjectRepository');
+    vi.spyOn(registry, 'isFolderStoreEnabled').mockReturnValue(true);
+    const close = vi.spyOn(repository, 'closeActiveFolderProject').mockResolvedValue();
+    const restore = vi.spyOn(repository, 'activateRegisteredFolderProject');
+    const controller = new AbortController();
+    check.mockImplementationOnce(async () => {
+      registry.setActiveFolderProjectId(result === '已接管' ? '其他工程' : projectId);
+      if (result !== '成功') controller.abort();
+      return overview;
+    });
+    try {
+      await expect(store.getState().switchProject(canvasB, { signal: controller.signal }))
+        .resolves.toBe(result === '成功' ? canvasB : undefined);
+      expect(check).toHaveBeenCalledOnce();
+      expect(restore).not.toHaveBeenCalled();
+      if (result === '中断') expect(close).toHaveBeenCalledExactlyOnceWith(projectId);
+      else expect(close).not.toHaveBeenCalled();
+      expect(store.getState().currentProjectId).toBe(result === '成功' ? canvasB : null);
+    } finally { registry.setActiveFolderProjectId(null); }
+  });
+
   it('目录仅上次画布不同，复核目标作品一次后仍打开指定分集', async () => {
     const { store, entry, read, check } = await lastCanvasFixture();
     await expect(store.getState().switchProject(canvasB)).resolves.toBe(canvasB);

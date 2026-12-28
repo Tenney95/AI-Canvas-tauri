@@ -2,7 +2,8 @@ import { webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { activateRegisteredFolderProject } from '../../src/services/projectStore/folderProjectRepository';
-import { forgetFolderRegistryEntry, getActiveFolderProjectId, setActiveFolderProjectId } from '../../src/services/projectStore/registryCache';
+import { ensureFolderRegistryLoaded, forgetFolderRegistryEntry, getActiveFolderProjectId, setActiveFolderProjectId } from '../../src/services/projectStore/registryCache';
+import { serializeProjectTransfers } from '../../src/services/projectStore/transferGuard';
 import type { ProjectCommitBatch, ProjectReadQuery } from '../../src/services/projectStore/types';
 import {
   CANVASES, createNativeProject, openNativeProjectDatabase, request, saveNativeProjectView, TRANSFER, transact, withNativeImageMoveFence,
@@ -247,6 +248,36 @@ it('AC-6 reserves the move until the physical owner releases it and recovers ver
   expect(staleMove).not.toHaveBeenCalled();
   expect(marker).toBeUndefined();
   console.info('TRANSFER_FENCE_RELEASED', result);
+});
+
+it('AC-6 排队恢复原工程时，等前一项传输结束再核对导航，失效时不重连', async () => {
+  await ensureFolderRegistryLoaded();
+  const transferDone = serializeProjectTransfers(projectId, async () => {
+    await Promise.resolve();
+    setActiveFolderProjectId(otherId);
+  });
+  const restore = activateRegisteredFolderProject(projectId, () => {
+    if (getActiveFolderProjectId() === otherId) throw new Error('导航已被接管');
+  });
+  await transferDone;
+  await expect(restore).rejects.toThrow('导航已被接管');
+  expect(ipc.open).not.toHaveBeenCalled();
+  expect(ipc.read).not.toHaveBeenCalled();
+  expect(ipc.commit).not.toHaveBeenCalled();
+  expect(getActiveFolderProjectId()).toBe(otherId);
+});
+
+it('AC-6 排队恢复原工程通过复核后仍要核验传输锁，拒绝不会阻塞后一次激活', async () => {
+  await transfer({ kind: 'native-shared-sync', phase: 'prepared' });
+  const cancelled = new Error('原画布已变化');
+  await expect(activateRegisteredFolderProject(projectId, () => { throw cancelled; })).rejects.toBe(cancelled);
+  const assertCurrent = vi.fn();
+  await activateRegisteredFolderProject(projectId, assertCurrent);
+  expect(assertCurrent).toHaveBeenCalledTimes(1);
+  expect(assertCurrent).toHaveBeenCalledBefore(ipc.open);
+  expect(ipc.open).toHaveBeenCalledExactlyOnceWith({ projectId, mode: 'open-registered' });
+  expect(marker?.key).toBe(key);
+  expect(getActiveFolderProjectId()).toBe(projectId);
 });
 
 it('AC-6 cannot reactivate a stale project after a switch during the lock check', async () => {

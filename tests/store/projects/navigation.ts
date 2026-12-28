@@ -134,6 +134,91 @@ export function registerProjectSwitchTests({
     expect(useAppStore.getState().loadConversationsForProject).toHaveBeenCalledWith(seeded.canvasId);
   });
 
+  it.each(['取消切换', '读取失败', '新建失败', '文件夹失败', '重连失败', '等待中换画布', '等待中换工程', '新导航接管', '切换成功'] as const)(
+    '目录连接恢复只处理被中断的原画布（%s）', async (scenario) => {
+      const old = await openNativeStandalone(85, '原项目');
+      const next = seedNativeStandalone(86, '目标项目');
+      const showToast = vi.fn();
+      useAppStore.setState((state) => ({
+        projects: [...state.projects, { id: next.canvasId, name: '目标项目', createdAt: 2, updatedAt: 2,
+          nativeView: { projectId: next.projectId, canvasId: next.canvasId, episodeId: null } }],
+        saveCurrentProject: vi.fn(async () => old.canvasId), showToast,
+      }));
+      const controller = new AbortController();
+      const enabled = vi.spyOn(folderRegistry, 'isFolderStoreEnabled').mockReturnValue(true);
+      const registered = vi.spyOn(folderRegistry, 'isRegisteredFolderProject').mockReturnValue(true);
+      const failure = new Error('读取目标工程失败');
+      folderRegistry.setActiveFolderProjectId(old.projectId);
+      const create = vi.spyOn(folderProjects, 'createFolderProject').mockImplementation(async ({ projectId }) => {
+        folderRegistry.setActiveFolderProjectId(projectId!);
+        throw failure;
+      });
+      const open = vi.spyOn(folderProjects, 'openExternalFolderProject').mockImplementation(async () => {
+        folderRegistry.setActiveFolderProjectId(next.projectId);
+        throw failure;
+      });
+      const defaultRead = nativeMocks.readView.getMockImplementation()!;
+      nativeMocks.readView.mockImplementationOnce(async (id: string, canvasId?: string) => {
+        folderRegistry.setActiveFolderProjectId(id);
+        if (scenario === '新导航接管') {
+          await useAppStore.getState().switchProject(old.canvasId);
+          folderRegistry.setActiveFolderProjectId(old.projectId);
+        } else if (scenario === '取消切换' || scenario === '重连失败') controller.abort();
+        else if (scenario !== '切换成功') throw failure;
+        return defaultRead(id, canvasId);
+      });
+      const reopened = vi.fn();
+      const restore = vi.spyOn(folderProjects, 'activateRegisteredFolderProject').mockImplementation(async (id, assertCurrent) => {
+        const state = useAppStore.getState();
+        if (scenario === '等待中换画布') useAppStore.setState({ currentProjectId: next.canvasId });
+        if (scenario === '等待中换工程') folderRegistry.setActiveFolderProjectId('other');
+        assertCurrent?.();
+        reopened(id, state.isCreatingProject || state.switchingProjectName !== null);
+        if (scenario === '重连失败') throw new Error('磁盘离线');
+        folderRegistry.setActiveFolderProjectId(id);
+        return {
+          entry: { projectId: id, rootPath: 'fixture', storageFormat: 'folder-v1', origin: 'managed',
+            name: '原项目', kind: 'standalone', updatedAt: 1, lastOpenedAt: 1 },
+          manifest: { format: 'ai-canvas-project', schemaVersion: 2, projectId: id, name: '原项目', kind: 'standalone', db: 'db', updatedAt: 1 },
+        };
+      });
+      try {
+        const state = useAppStore.getState();
+        if (scenario === '新建失败') {
+          const creating = state.createProject('另建');
+          await vi.advanceTimersByTimeAsync(100);
+          await expect(creating).resolves.toBeUndefined();
+          expect(create).toHaveBeenCalledOnce();
+        } else if (scenario === '文件夹失败') {
+          await expect(state.openExternalFolderProject({ mode: 'open', candidate: { candidateId: 'folder' } })).rejects.toBe(failure);
+        } else {
+          await expect(state.switchProject(next.canvasId, { signal: controller.signal }))
+            .resolves.toBe(scenario === '切换成功' ? next.canvasId : undefined);
+        }
+        expect(useAppStore.getState()).toMatchObject({ switchingProjectName: null, isCreatingProject: false });
+        if (scenario === '切换成功' || scenario === '新导航接管') {
+          expect(restore).not.toHaveBeenCalled();
+          expect(useAppStore.getState().currentProjectId).toBe(scenario === '切换成功' ? next.canvasId : old.canvasId);
+          return;
+        }
+        expect(restore).toHaveBeenCalledExactlyOnceWith(old.projectId, expect.any(Function));
+        if (scenario === '等待中换工程' || scenario === '等待中换画布') {
+          expect(reopened).not.toHaveBeenCalled();
+          expect(folderRegistry.getActiveFolderProjectId()).toBe(scenario === '等待中换工程' ? 'other' : next.projectId);
+          return;
+        }
+        expect(reopened).toHaveBeenCalledExactlyOnceWith(old.projectId, true);
+        expect(useAppStore.getState().currentProjectId).toBe(old.canvasId);
+        expect(folderRegistry.getActiveFolderProjectId()).toBe(scenario === '重连失败' ? next.projectId : old.projectId);
+        if (scenario === '重连失败') expect(showToast).toHaveBeenCalledWith(expect.stringContaining('目录当前不可用'), 'error');
+        if (scenario === '取消切换') expect(showToast).not.toHaveBeenCalled();
+      } finally {
+        folderRegistry.setActiveFolderProjectId(null);
+        for (const mock of [enabled, registered, restore, open, create]) mock.mockRestore();
+      }
+    },
+  );
+
   it('does not apply a project load after the navigation signal is cancelled and clears the overlay', async () => {
     const old = await openNativeStandalone(33, 'Old');
     const next = seedNativeStandalone(34, 'New');

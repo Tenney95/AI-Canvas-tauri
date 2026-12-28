@@ -16,6 +16,7 @@ import {
 import {
   beginFolderRelocation,
   captureFolderOwnerIndexes,
+  getActiveFolderProjectId,
   getConnectedFolderProjectId,
   registerFolderProjectMembers,
   replaceFolderLocation,
@@ -100,6 +101,44 @@ export function createProjectNavigationActions(
       || hasMediaImportBlockingNavigation(current)) return false;
     if (!saved) current.showToast(failure, 'error');
     return saved;
+  };
+  // 原生单连接会先于画布切换。只有发起导航的视图仍在时，才撤销这次未交付的连接。
+  const prepareFolderRecovery = (source: AppState, sequence: number, targetOwner?: string) => {
+    if (!isFolderStoreEnabled()) return;
+    const selected = source.currentProjectId;
+    const binding = (state: AppState) => nativeBinding(state.projects.find((item) => item.id === selected));
+    const before = binding(source);
+    const owner = getActiveFolderProjectId();
+    if (getConnectedFolderProjectId() !== owner || (owner ? owner !== before?.projectId : isRegisteredFolderProject(before?.projectId))) return;
+    const root = owner && getRegisteredFolderEntry(owner)?.rootPath;
+    const runtime = nativeRuntime.get(get);
+    const ownsView = () => {
+      const current = get(), view = binding(current);
+      return sequence === getProjectSwitchSequence() && current.currentProjectId === selected
+        && nativeRuntime.get(get) === runtime && view?.projectId === before?.projectId
+        && view?.canvasId === before?.canvasId && view?.episodeId === before?.episodeId;
+    };
+    return async (target = targetOwner) => {
+      const connected = getConnectedFolderProjectId();
+      if (!ownsView() || (connected && target && connected !== target && connected !== owner)) return;
+      try {
+        if (!owner) {
+          if (connected) await closeActiveFolderProject(connected);
+          return;
+        }
+        if (getActiveFolderProjectId() === owner) return;
+        await activateRegisteredFolderProject(owner, () => {
+          if (!ownsView() || getConnectedFolderProjectId() !== connected || !isRegisteredFolderProject(owner)
+            || projectImportsApplying.has(owner) || getRegisteredFolderEntry(owner)?.rootPath !== root) {
+            throw new Error('项目切换已取消');
+          }
+        });
+      } catch {
+        if (ownsView()) get().showToast(owner
+          ? t('项目目录当前不可用：{name}', { name: source.projectName })
+          : t('打开项目文件夹失败，请重试'), 'error');
+      }
+    };
   };
   // 恢复和移除都要排除同作品的传输、文件发布及分集读写，排队后重新核验草稿和任务。
   const withFolderChange = async (projectId: string, busy: string, apply: () => Promise<boolean>) => {
@@ -221,11 +260,13 @@ export function createProjectNavigationActions(
         }
         const projectId = `p2-${crypto.randomUUID()}`, canvasId = `c2-${crypto.randomUUID()}`;
         let stage: ProjectCreateStage = 'check-id';
+        let recover: ReturnType<typeof prepareFolderRecovery>;
         try {
           const [owner, canvas] = await Promise.all([resolveProjectModel(projectId), resolveProjectModel(canvasId)]);
           if (owner.dataModel !== 'missing' || canvas.dataModel !== 'missing') throw new Error('项目身份已被占用');
           stage = 'create-storage';
           if (isFolderStoreEnabled()) {
+            recover = prepareFolderRecovery(current, createSequence, projectId);
             await createFolderProject({
               projectId,
               canvasId,
@@ -251,6 +292,7 @@ export function createProjectNavigationActions(
           if (!isLatestCreate()) return options?.signal?.aborted ? undefined : canvasId;
           stage = 'open-canvas';
           await activateNativeProject(set, get, entry, canvasId, () => { if (!isLatestCreate()) throw new Error('项目创建已取消'); });
+          recover = undefined;
           // 启动初始化已被本次创建取代，不能在下次挂载时重新载入旧目录覆盖新画布。
           if (projectInitializations.has(get)) set({ projectInitialized: true });
           rememberActiveProject(canvasId);
@@ -263,6 +305,8 @@ export function createProjectNavigationActions(
             get().showToast(formatProjectCreateError(stage, error), 'error');
           }
           return undefined;
+        } finally {
+          if (recover) await recover();
         }
       } finally {
         set({ isCreatingProject: false });
@@ -313,6 +357,8 @@ export function createProjectNavigationActions(
       const isLatestOpen = () => openSequence === getProjectSwitchSequence()
         && (!leavingReadonly || !get().hasUnsavedNativeProjectWriteBlock());
       set({ switchingProjectName: t('正在打开项目文件夹') });
+      let recover: ReturnType<typeof prepareFolderRecovery>;
+      let targetOwner: string | undefined;
       try {
         const saveError = t('当前项目保存失败，已取消打开项目');
         const writes = pendingChat(current);
@@ -331,7 +377,9 @@ export function createProjectNavigationActions(
           const saved = savedProjectId === previousProjectId && (!finalWrites || await finalWrites);
           if (!isLatestOpen() || !canLeaveAfterChat(current, saved, saveError)) return undefined;
         }
+        recover = prepareFolderRecovery(current, openSequence);
         const { opened, overview } = await openExternalFolderProjectRepo(input);
+        targetOwner = opened.entry.projectId;
         if (!isLatestOpen()) return undefined;
         const projectId = opened.entry.projectId;
         const targetId = opened.initialCanvasId
@@ -354,6 +402,7 @@ export function createProjectNavigationActions(
         const openedId = await activateNativeProject(set, get, entry, targetId, () => {
           if (!isLatestOpen()) throw new Error(t('打开项目已取消'));
         });
+        recover = undefined;
         if (projectInitializations.has(get)) set({ projectInitialized: true });
         rememberActiveProject(openedId);
         get().loadConversationsForProject(openedId).catch((e) => console.warn('[打开文件夹项目] 加载会话失败:', e));
@@ -368,6 +417,7 @@ export function createProjectNavigationActions(
         }
         throw error;
       } finally {
+        if (recover) await recover(targetOwner);
         if (openSequence === getProjectSwitchSequence()) set({ switchingProjectName: null });
       }
     },
@@ -776,6 +826,7 @@ export function createProjectNavigationActions(
       // 遮罩由 switchingProjectName 驱动；后来的切换会接管它，所以只有最新一次负责收尾。
       set({ switchingProjectName: get().projects.find((p) => p.id === id)?.name ?? '' });
       let openingFolder = false;
+      let recover: ReturnType<typeof prepareFolderRecovery>;
       try {
         const saveError = '当前项目保存失败，已取消项目切换';
         const writes = pendingChat(source);
@@ -810,7 +861,9 @@ export function createProjectNavigationActions(
         const entry = await loadNativeEntry(native.projectId);
         if (!isLatestSwitch()) return;
         if (!entry) throw new Error('项目已不存在');
+        recover = prepareFolderRecovery(source, switchSequence, native.projectId);
         const openedId = await activateNativeProject(set, get, entry, id, assertCanReplaceSource);
+        recover = undefined;
         openingFolder = false;
         rememberActiveProject(openedId);
         get().loadConversationsForProject(openedId).catch((e) => console.warn('[切换项目] 加载会话失败:', e));
@@ -828,6 +881,7 @@ export function createProjectNavigationActions(
         get().showToast(error instanceof Error ? error.message : '项目切换失败，已保留当前画布', 'error');
         return undefined;
       } finally {
+        if (recover) await recover();
         if (switchSequence === getProjectSwitchSequence()) set({ switchingProjectName: null });
       }
     },
