@@ -77,6 +77,15 @@ describe('真实图片试跑参数', () => {
     expect(await buildImageTestVariables(model, explicit, false)).toMatchObject({ ...explicit, imageBackground: 'transparent' });
     expect(await buildImageTestVariables({ ...model, imageCapability: undefined }, explicit, false)).toEqual(explicit);
   });
+  it('自定义协议也在请求前检查参考图下限、上限和纯文生图限制', async () => {
+    const limited = { ...model, imageCapability: { minImageReferences: 1, maxImageReferences: 2 } };
+    const imageUrls = ['https://cdn.local/1.png', 'https://cdn.local/2.png'];
+    await expect(buildImageTestVariables(limited, {}, false)).rejects.toThrow('至少需要 1 张');
+    await expect(buildImageTestVariables(limited, { imageUrls: [...imageUrls, imageUrls[0]] }, false)).rejects.toThrow('最多支持 2 张');
+    await expect(buildImageTestVariables(limited, { imageUrls }, false)).resolves.toMatchObject({ imageUrls });
+    const textOnly = { ...model, imageCapability: { supportsImageReference: false } };
+    await expect(buildImageTestVariables(textOnly, { imageUrls }, false)).rejects.toThrow('不支持参考图');
+  });
 });
 
 describe('真实视频试跑素材场景', () => {

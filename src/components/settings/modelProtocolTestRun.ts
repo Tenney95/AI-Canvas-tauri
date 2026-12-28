@@ -3,12 +3,12 @@
  */
 import type { ProviderModelSelection } from '../../types';
 import type { MediaReference, ModelProtocolPresetId, NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../types/aiTypes';
-import { parseModelExecutionProtocol, type ModelProtocolVariables } from '../../services/ai/modelProtocol';
+import { modelProtocolUsesVariable, parseModelExecutionProtocol, type ModelProtocolVariables } from '../../services/ai/modelProtocol';
 import type { PluginModelProtocolReference } from '../../types/plugin';
 import { parsePluginProtocolReference } from '../../services/plugins/pluginProtocolPresetService';
 import { assertConfiguredImageReferences, resolveConfiguredImageParameters } from '../../services/ai/modelCapabilityValidation';
 import { assertImagePromptLength, imagePromptCharacterLimit } from '../../services/ai/imagePromptLimits';
-import { resolveImageTemplateDimensions } from '../../services/ai/imageModelTemplates';
+import { buildGoogleImageParts, readGoogleImagePartsReferenceUrls, resolveImageTemplateDimensions } from '../../services/ai/imageModelTemplates';
 import { klingImageReferenceValue, klingKeyframeVariables, resolveKlingInlineReferences } from '../../services/ai/providers/klingImageResponse';
 import type { ChatApiMessage } from '../../services/ai/chatApiProtocol';
 import { resolveCanonicalVideoRequest } from '../../services/ai/videoRequestResolver';
@@ -174,7 +174,7 @@ export async function buildVideoTestVariables(
   return { ...overrides, ...(klingFrameMode ? klingKeyframeVariables(variables, klingFrameMode) : variables) };
 }
 
-export function trialImageUrls(overrides: ModelProtocolVariables): string[] {
+function trialImageUrls(overrides: ModelProtocolVariables): string[] {
   const urls = overrides.imageUrls ?? [];
   if (!Array.isArray(urls) || !urls.every((url) => typeof url === 'string')) throw new Error('试跑参考图需要使用 imageUrls 字符串数组');
   return urls;
@@ -182,21 +182,29 @@ export function trialImageUrls(overrides: ModelProtocolVariables): string[] {
 
 export async function buildImageTestVariables(
   model: ProviderModelSelection,
-  overrides: ModelProtocolVariables,
+  input: ModelProtocolVariables,
   kling: boolean,
   signal?: AbortSignal,
   catalogId?: string,
+  submit?: NormalizedModelExecutionProtocol['submit'],
 ): Promise<ModelProtocolVariables> {
   const capability = model.imageCapability;
+  const usesGoogleParts = submit && modelProtocolUsesVariable(JSON.stringify(submit), 'googleImageParts');
+  if (capability) {
+    // 手填原生 parts 时按实际图片块计数，文本块不占参考图名额。
+    const count = usesGoogleParts && input.googleImageParts !== undefined
+      ? readGoogleImagePartsReferenceUrls(input.googleImageParts).filter(Boolean).length
+      : Array.isArray(input.imageUrls) ? input.imageUrls.length : trialImageUrls(input).length;
+    assertConfiguredImageReferences(capability, count);
+  }
+  const prompt = typeof input.prompt === 'string' ? input.prompt : '';
+  const overrides = usesGoogleParts && input.googleImageParts === undefined
+    ? { ...input, googleImageParts: buildGoogleImageParts(prompt, trialImageUrls(input)) } : input;
   if (catalogId === 'beatapi' && isBeatapiTask(model.id, 'image')) {
-    const urls = trialImageUrls(overrides);
-    if (capability) assertConfiguredImageReferences(capability, urls.length);
-    assertBeatapiImageReferences(model.id, urls);
+    assertBeatapiImageReferences(model.id, trialImageUrls(overrides));
   }
   if (catalogId === 'imagineart') {
-    const urls = trialImageUrls(overrides);
-    if (capability) assertConfiguredImageReferences(capability, urls.length);
-    assertImagineArtImageUrls(model.id, urls, 'request');
+    assertImagineArtImageUrls(model.id, trialImageUrls(overrides), 'request');
   }
   if (!capability) return overrides;
   const n = overrides.n ?? capability.minBatchCount ?? 1;
@@ -206,7 +214,6 @@ export async function buildImageTestVariables(
     imageSize: stringValue(overrides.imageSize), aspectRatio: stringValue(overrides.aspectRatio),
     imageQuality: stringValue(overrides.imageQuality), imageBackground: stringValue(overrides.imageBackground), count: n,
   });
-  const prompt = stringValue(overrides.prompt) ?? '';
   if (kling && !prompt.trim()) throw new Error('提示词不能为空');
   assertImagePromptLength(model.name, prompt, imagePromptCharacterLimit(model.id, model.executionProfile?.preset,
     kling ? 'kling' : undefined, capability, prompt));
@@ -221,7 +228,6 @@ export async function buildImageTestVariables(
   };
   if (!kling) return variables;
   const images = trialImageUrls(overrides).map((url) => /^data:image\//i.test(url) ? url : realMediaUrl(url));
-  assertConfiguredImageReferences(capability, images.length);
   const inline = await resolveKlingInlineReferences(images, signal);
   return { ...variables, imageUrls: inline.map(klingImageReferenceValue) };
 }

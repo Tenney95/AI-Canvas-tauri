@@ -519,6 +519,27 @@ describe('model protocol editor interactions', () => {
     }));
   });
 
+  it('counts only inline images in explicitly edited Google parts against the configured reference limits', async () => {
+    props.model = { ...props.model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
+    render();
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.body = { contents: [{ role: 'user', parts: '{{googleImageParts}}' }] };
+    change(protocolField(), JSON.stringify(protocol));
+    const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+    const text = { text: '编辑参考图' };
+    const image = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+    change(trial, JSON.stringify({ googleImageParts: [text] }));
+    await click(button('试跑'));
+    expect(driver.execute).not.toHaveBeenCalled();
+    change(trial, JSON.stringify({ googleImageParts: [text, image] }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledTimes(1);
+    change(trial, JSON.stringify({ googleImageParts: [text, image, image] }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks placeholder trial media locally and does not report text-only media results as success', async () => {
     render();
     const trialLabel = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));

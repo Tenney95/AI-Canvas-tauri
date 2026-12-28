@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObj
 import type { ProviderModelSelection } from '../../../types';
 import type { NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../../types/aiTypes';
 import {
-  modelProtocolUsesVariable,
   previewModelProtocolRequest,
   previewModelProtocolResponse,
   type ModelProtocolRequestPreview,
@@ -17,7 +16,6 @@ import {
   describeProtocolTestRunBlocker,
   resolveProtocolTestRunDraft,
   nativeProtocolTestMessages,
-  trialImageUrls,
   type ProtocolChoice,
   type VideoTestReferences,
   type VideoTestScenario,
@@ -382,11 +380,7 @@ export function useProtocolTrial({
             ...model,
             imageCapability: { ...verified, ...resolveEffectivePromptLimits(verified, model.imageCapability) },
           } : model;
-          variables = await buildImageTestVariables(testModel, variables, Boolean(kling), controller.signal, catalogId);
-          if (variables.googleImageParts === undefined && modelProtocolUsesVariable(JSON.stringify(currentProtocol.submit), 'googleImageParts')) {
-            const prompt = typeof variables.prompt === 'string' ? variables.prompt : '';
-            variables.googleImageParts = buildGoogleImageParts(prompt, trialImageUrls(variables));
-          }
+          variables = await buildImageTestVariables(testModel, variables, Boolean(kling), controller.signal, catalogId, currentProtocol.submit);
         }
         const { protocol: submitProtocol, variables: submitVariables } = !workflowMode && preset === 'custom' && currentProtocol.submit.bodyEncoding === 'multipart'
           && (model.category === 'image' || model.category === 'video')
