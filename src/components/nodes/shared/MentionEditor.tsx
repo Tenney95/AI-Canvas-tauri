@@ -13,6 +13,7 @@ import { getCanvasNodeById } from '../../../utils/canvasRenderProjection';
 import { Icon } from '@iconify/react';
 import { getAssetUrlFromPath, getFileCategory } from '../../../services/fileService';
 import { fadeFast } from '../../../utils/motion';
+import { createFrameCoalescer } from '../../../utils/frameCoalescer';
 import { calcAnchoredPosition, calcFixedPosition } from '../../../utils/popupPosition';
 import { resolveMentionPreview } from './connectedNodesPreviewInteractions';
 import { readMentionPreviewSource, resolveDramaMentionPreview, type MentionChipPreview, type MentionPreviewSource } from './mentionEditorPreview';
@@ -198,9 +199,7 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
   const mentionEditorWrapRef = useRef<HTMLDivElement>(null);
   const mentionDropdownRef = useRef<HTMLDivElement>(null);
   const [mentionDropdownPosition, setMentionDropdownPosition] = useState(INITIAL_MENTION_POSITION);
-  const mentionDropdownWasOpen = useRef(false);
-  const mentionDropdownHeightRef = useRef<number | null>(null);
-  const [mentionDropdownResizing, setMentionDropdownResizing] = useState(false);
+  const mentionDropdownSize = useRef<{ width: number; height: number } | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   useComfyDomImageSources(editorRef);
   const input = useMentionInputState(editorRef, prompt, disabled);
@@ -217,11 +216,13 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     source: MentionPreviewSource; key: string; x: number; y: number; width: number;
     ownerNodeId?: string; ownerProjectId: string | null; assetUrl?: string; assetUnavailable?: boolean;
   } | null>(null);
-  const { nodes, edges, referenceNodes, previewNodes, currentEditorData, selectedWorkflow, dramaAssets, globalCharacters, globalScenes, globalProps, globalDramaAssetsLoading, globalDramaAssetsError, currentProjectId } = useAppStore(
+  const { nodes, edges, dialogPosition, referenceNodes, previewNodes, currentEditorData, selectedWorkflow, dramaAssets, globalCharacters, globalScenes, globalProps, globalDramaAssetsLoading, globalDramaAssetsError, currentProjectId } = useAppStore(
     useShallow((state) => ({
       // 完整节点只供展开候选和预览读取，展示投影不参与业务写回。
       nodes: showMention ? state.nodes : EMPTY_CANVAS_NODES,
       edges: showMention ? state.edges : EMPTY_CANVAS_EDGES,
+      // 画布平移结束后再校准，避免跟随每帧视口变化读取光标位置。
+      dialogPosition: showMention && nodeId && state.activeNodeId === nodeId ? state.dialogPosition : null,
       referenceNodes: selectReferenceNodes(state.nodes),
       previewNodes: chipTip ? state.nodes : EMPTY_CANVAS_NODES,
       currentEditorData: nodeId ? getCanvasNodeById(state.nodes, nodeId)?.data : undefined,
@@ -1142,13 +1143,10 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
       ?? savedRange?.getBoundingClientRect()
       ?? editorRef.current?.getBoundingClientRect()
       ?? wrapRect;
-    const safePosition = calcAnchoredPosition(
-      caretRect,
-      dropdown.offsetWidth,
-      mentionDropdownHeightRef.current ?? dropdown.offsetHeight,
-      8,
-      12,
-    );
+    const width = dropdown.offsetWidth;
+    const height = dropdown.offsetHeight;
+    mentionDropdownSize.current = { width, height };
+    const safePosition = calcAnchoredPosition(caretRect, width, height, 8, 12);
     const nextPosition = {
       left: Math.round(safePosition.left - (portalDropdown ? 0 : wrapRect.left)),
       top: Math.round(safePosition.top - (portalDropdown ? 0 : wrapRect.top)),
@@ -1158,36 +1156,17 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     ));
   }, [portalDropdown, savedMentionRangeRef]);
 
-  const handleMentionHeightChange = useCallback((height: number, animated: boolean) => {
-    mentionDropdownHeightRef.current = height;
-    setMentionDropdownResizing(animated);
-    updateMentionDropdownPosition();
-  }, [updateMentionDropdownPosition]);
+  const dropdownVisible = showMention && !disabled;
 
+  // 首次显示、移动光标或切换内容时在绘制前落位。后续异步尺寸变化由外层统一监听。
   useLayoutEffect(() => {
-    if (!showMention) {
-      if (!mentionDropdownWasOpen.current) return;
-      mentionDropdownWasOpen.current = false;
-      mentionDropdownHeightRef.current = null;
-      setMentionDropdownResizing(false);
+    if (!dropdownVisible) {
+      if (!mentionDropdownSize.current) return;
+      mentionDropdownSize.current = null;
       setMentionDropdownPosition(INITIAL_MENTION_POSITION);
-      return undefined;
+      return;
     }
-    mentionDropdownWasOpen.current = true;
-    const dropdown = mentionDropdownRef.current;
-    const resizeObserver = typeof ResizeObserver === 'undefined'
-      ? null
-      : new ResizeObserver(updateMentionDropdownPosition);
-    if (dropdown) resizeObserver?.observe(dropdown);
-
     updateMentionDropdownPosition();
-    window.addEventListener('resize', updateMentionDropdownPosition);
-    window.addEventListener('scroll', updateMentionDropdownPosition, true);
-    return () => {
-      resizeObserver?.disconnect();
-      window.removeEventListener('resize', updateMentionDropdownPosition);
-      window.removeEventListener('scroll', updateMentionDropdownPosition, true);
-    };
   }, [
     assetTabItems.length,
     dramaKindChips.length,
@@ -1197,9 +1176,37 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     resourceSearchExpanded,
     resourceSearchItems.length,
     nodeTabItems.length,
-    showMention,
+    dropdownVisible,
+    dialogPosition,
     updateMentionDropdownPosition,
   ]);
+
+  useLayoutEffect(() => {
+    const dropdown = mentionDropdownRef.current;
+    if (!dropdownVisible || !dropdown) return;
+    const frame = createFrameCoalescer<void>(updateMentionDropdownPosition);
+    const schedule = () => frame.schedule();
+    const handleScroll = (event: Event) => {
+      if (event.target !== window && dropdown.contains(event.target as globalThis.Node)) return;
+      schedule();
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(([entry]) => {
+      // 首次通知和已同步定位的内容无需再读光标与容器的布局。
+      const box = entry?.borderBoxSize?.[0];
+      const measured = mentionDropdownSize.current;
+      if (box && measured && Math.round(box.inlineSize) === measured.width && Math.round(box.blockSize) === measured.height) return;
+      schedule();
+    });
+    observer?.observe(dropdown);
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', handleScroll, true);
+      frame.cancel();
+    };
+  }, [dropdownVisible, updateMentionDropdownPosition]);
 
   const renderMentionDropdown = (dropdown: React.ReactElement) => (
     portalDropdown ? createPortal(dropdown, document.body) : dropdown
@@ -1407,16 +1414,15 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
       )}
 
       {/* @ Mention Dropdown */}
-      {showMention && !disabled && renderMentionDropdown(
+      {dropdownVisible && renderMentionDropdown(
         <div
           ref={mentionDropdownRef}
           data-mention-picker-open=""
-          className={`mention-dropdown${mentionDropdownResizing ? ' is-resizing' : ''} ${portalDropdown ? 'fixed z-[10000]' : 'absolute z-50'} w-[336px] max-w-[calc(100vw-24px)] [&>.mention-picker]:max-h-[calc(100vh-24px)] [&>.mention-picker]:overflow-hidden [&_.mention-picker-grid]:min-h-0`}
+          className={`mention-dropdown ${portalDropdown ? 'fixed z-[10000]' : 'absolute z-50'} w-[336px] max-w-[calc(100vw-24px)] [&>.mention-picker]:max-h-[calc(100vh-24px)] [&>.mention-picker]:overflow-hidden [&_.mention-picker-grid]:min-h-0`}
           style={{ left: mentionDropdownPosition.left, top: mentionDropdownPosition.top }}
         >
           <MentionPicker
             ariaLabel={t('引用节点或资产')}
-            onHeightChange={handleMentionHeightChange}
             search={{
               expanded: resourceSearchExpanded,
               onExpandedChange: (expanded) => {

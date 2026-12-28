@@ -76,7 +76,7 @@ import { captureMentionEditorSnapshot } from '../../src/components/nodes/shared/
 import { resolveCanvasMentionNodes, resolveDramaMentionItems, resolveWorkflowMentionNodes } from '../../src/components/nodes/shared/mentionEditorSources';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown; ref?: { current: unknown } }>;
-const root = { innerHTML: '', childNodes: [] as unknown[], querySelectorAll: () => [], contains: () => true, focus: () => {},
+const root = { innerHTML: '', childNodes: [] as unknown[], querySelectorAll: () => [], contains: () => true, focus: () => {}, blur: () => {},
   addEventListener: () => {}, removeEventListener: () => {},
   classList: { contains: () => false }, ownerDocument: { getSelection: () => null }, replaceChildren: vi.fn() };
 let prompt = '';
@@ -91,24 +91,27 @@ function elements(value: unknown): Element[] {
   if (!value || typeof value !== 'object' || !('props' in value)) return [];
   const element = value as Element; return [element, ...elements(element.props.children)];
 }
-function render(extra: Partial<ComponentProps<typeof MentionEditor>> = {}) {
+function render(extra: Partial<ComponentProps<typeof MentionEditor>> = {}, attach?: (tree: unknown) => void) {
   driver.stateIndex = driver.refIndex = driver.memoIndex = driver.layoutIndex = 0;
   const tree = MentionEditor({ value: prompt, nodeId: 'editor', selectedWorkflowId: 'selected', onChange, ...extra });
   const textbox = elements(tree).find((element) => element.props.role === 'textbox')!;
   textbox.props.ref!.current = root;
+  attach?.(tree);
   driver.pending.splice(0).forEach((effect) => effect()); return { tree, textbox };
 }
 function updateNode(id: string, data: Partial<BaseNodeData>) {
   driver.state.nodes = driver.state.nodes.map((item) => item.id === id ? { ...item, data: { ...item.data, ...data } } : item);
 }
-function openMenu() {
+function openMenu(attach?: (tree: unknown) => void, portalDropdown = false) {
   const { textbox } = render();
   const text = { nodeType: 3, textContent: '@', cloneNode: () => ({ nodeType: 3, textContent: '@' }) };
   root.innerHTML = '@'; root.childNodes = [text];
-  const range = { startContainer: text, startOffset: 1, cloneRange: () => ({ startContainer: text, startOffset: 1 }) };
+  const range = { startContainer: text, startOffset: 1, cloneRange: () => ({
+    startContainer: text, startOffset: 1, getClientRects: () => [{ left: 220, top: 480, bottom: 500 }],
+  }) };
   vi.stubGlobal('window', { ...window, getSelection: () => ({ rangeCount: 1, getRangeAt: () => range }) });
   (textbox.props.onInput as (event: unknown) => void)({ nativeEvent: { inputType: 'insertText' } });
-  return render();
+  return render({ portalDropdown }, attach);
 }
 function picker(tree: unknown) { return elements(tree).find((element) => element.type === 'mention-picker')!.props; }
 
@@ -301,6 +304,71 @@ describe('MentionEditor subscription boundaries', () => {
     expect(captureMentionEditorSnapshot).toHaveBeenCalledTimes(afterComposition + 1);
     driver.state.globalCharacters = [{ ...driver.state.dramaAssets.characters[0], imageUrl: 'asset://global.png' }]; render();
     expect(captureMentionEditorSnapshot).toHaveBeenCalledTimes(afterComposition + 2);
+  });
+
+  it.each([true, false])('observes the outer popup once, coalesces positioning and cancels on close (portal=%s)', (portalDropdown) => {
+    const listeners = new Map<string, (event: Event) => void>();
+    Object.assign(window, {
+      innerWidth: 1000, innerHeight: 800,
+      addEventListener: (name: string, handler: (event: Event) => void) => listeners.set(name, handler),
+      removeEventListener: (name: string) => listeners.delete(name),
+    });
+    let notify!: ResizeObserverCallback;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { notify = callback; }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    let flush!: FrameRequestCallback;
+    const request = vi.fn((callback: FrameRequestCallback) => { flush = callback; return 5; });
+    const cancel = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', request);
+    vi.stubGlobal('cancelAnimationFrame', cancel);
+    const measure = vi.fn(() => ({ left: 100, top: 320 }));
+    const grid = {};
+    const dropdown = { offsetWidth: 336, offsetHeight: 190, contains: (target: unknown) => target === grid };
+    const attach = (tree: unknown) => {
+      const elementsInEditor = elements(tree);
+      elementsInEditor.find((el) => String(el.props.className).startsWith('mention-editor-wrap'))!.props.ref!.current = { getBoundingClientRect: measure };
+      const menu = elementsInEditor.find((el) => el.props['data-mention-picker-open'] !== undefined);
+      if (menu) menu.props.ref!.current = dropdown;
+    };
+    driver.state.activeNodeId = 'editor';
+    const view = openMenu(attach, portalDropdown);
+    expect(observe).toHaveBeenCalledExactlyOnceWith(dropdown);
+    (picker(view.tree).search as { onExpandedChange: (expanded: boolean) => void }).onExpandedChange(true);
+    render({ portalDropdown }, attach);
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(disconnect).not.toHaveBeenCalled();
+    measure.mockClear();
+    driver.state.dialogPosition = { x: 320, y: 200 };
+    render({ portalDropdown }, attach);
+    expect(measure).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledTimes(1);
+    const resize = () => notify([{ borderBoxSize: [{ inlineSize: dropdown.offsetWidth, blockSize: dropdown.offsetHeight }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    measure.mockClear();
+    resize();
+    listeners.get('scroll')!({ target: grid } as Event);
+    expect(request).not.toHaveBeenCalled();
+    dropdown.offsetHeight = 270;
+    resize();
+    listeners.get('resize')!(new Event('resize'));
+    listeners.get('scroll')!({ target: window } as unknown as Event);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(measure).not.toHaveBeenCalled();
+    flush(0);
+    expect(measure).toHaveBeenCalledOnce();
+    const positioned = render({ portalDropdown }, attach);
+    const menu = elements(positioned.tree).find((el) => el.props['data-mention-picker-open'] !== undefined);
+    expect(menu?.props.style).toEqual(portalDropdown ? { left: 220, top: 202 } : { left: 120, top: -118 });
+    listeners.get('resize')!(new Event('resize'));
+    render({ portalDropdown, disabled: true });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(5);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(listeners.has('scroll')).toBe(false);
+    expect(listeners.has('resize')).toBe(false);
   });
 
   it('prepares full connected/group and project search candidates only while the menu is open', () => {

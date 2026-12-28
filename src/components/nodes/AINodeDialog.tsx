@@ -282,14 +282,19 @@ function AINodeDialog() {
       cancelAnimationFrame(scheduledFrame);
       scheduledFrame = requestAnimationFrame(revealDialog);
     };
+    const handleViewportResize = () => {
+      // 视口偏好会在调整窗口结束后重新居中。合并连续 resize，待居中后再核对一次边界。
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(scheduleUpdate, CANVAS_PAN_DURATION_MS);
+    };
     const observer = new ResizeObserver(scheduleUpdate);
     observer.observe(panel);
     const appBox = document.querySelector<HTMLElement>('.app-box');
     if (appBox) observer.observe(appBox);
     scheduleUpdate();
     if (readMotionLevel() === 'full') settleTimer = window.setTimeout(scheduleUpdate, CANVAS_PAN_DURATION_MS);
-    window.addEventListener('resize', scheduleUpdate);
-    window.visualViewport?.addEventListener('resize', scheduleUpdate);
+    window.addEventListener('resize', handleViewportResize);
+    window.visualViewport?.addEventListener('resize', handleViewportResize);
 
     return () => {
       disposed = true;
@@ -299,8 +304,8 @@ function AINodeDialog() {
       panel.style.removeProperty('translate');
       panel.style.removeProperty('transition');
       observer.disconnect();
-      window.removeEventListener('resize', scheduleUpdate);
-      window.visualViewport?.removeEventListener('resize', scheduleUpdate);
+      window.removeEventListener('resize', handleViewportResize);
+      window.visualViewport?.removeEventListener('resize', handleViewportResize);
     };
   }, [activeNodeId, currentProjectId, isExpanded]);
 

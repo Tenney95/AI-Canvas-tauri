@@ -20,6 +20,7 @@ describe('canvas controls and motion', () => {
     ['ui-kit-selection', /\.ui-switch[^,]*::after/, 'transform'],
     ['ui-kit-selection', /\.ui-tabs__indicator\[data-travel\]/, 'transform'],
     ['prompt', /\.(prompt-submit-wrap|image-batch-clip|image-batch-menu)\b/, 'transform'],
+    ['mention-picker', /\.mention-(dropdown|picker)\b/, 'transform'],
     ['sidebar', /\.sidebar-floating\b/, 'translate'],
     ['range-controls', /::-(webkit-slider-thumb|moz-range-thumb)/, 'transform'],
   ] as const)('keeps %s %s transitions off layout properties', (file, selector, movement) => {
@@ -32,6 +33,21 @@ describe('canvas controls and motion', () => {
     for (const value of transitions) {
       expect(value).not.toMatch(/\b(all|width|height|left|top|right|bottom|inset)\b/);
     }
+  });
+
+  it('does not start a one-frame transition on immediate viewport and menu updates', () => {
+    const source = readFileSync(new URL('../../src/styles/base.css', import.meta.url), 'utf8');
+    const modes = new Set<string>();
+    parse(source).walkRules((rule) => {
+      const mode = rule.selector.startsWith('html[data-performance-mode] *') ? 'performance'
+        : rule.parent?.type === 'atrule' && rule.parent.params === '(prefers-reduced-motion: reduce)' ? 'reduced' : null;
+      if (!mode) return;
+      rule.walkDecls('transition-duration', (decl) => {
+        modes.add(mode);
+        expect(decl.value).toBe('0s');
+      });
+    });
+    expect(modes).toEqual(new Set(['performance', 'reduced']));
   });
 
   it.each(['visible', 'hidden', 'disabled'] as const)('reflects the grid state on its UI Kit button (%s)', (gridState) => {

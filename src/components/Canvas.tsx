@@ -542,6 +542,22 @@ function CanvasInner({ onReady }: CanvasProps) {
   }, [autoFitCanvas, restoreInitialView]);
 
   // ── Keep anchored overlays visible by panning the whole canvas ──
+  const finishCanvasPan = useCallback(() => {
+    const pan = activeCanvasPanRef.current;
+    if (!pan) return;
+    activeCanvasPanRef.current = null;
+    const viewport = reactFlowInstance.getViewport();
+    const progress = { deltaX: viewport.x - pan.startX, deltaY: viewport.y - pan.startY };
+    pan.detail.onProgress?.(progress);
+    pan.detail.onComplete?.(progress);
+  }, [activeCanvasPanRef, reactFlowInstance]);
+
+  const handleMoveEnd = useCallback<typeof handleCanvasViewportMoveEnd>((event, viewport) => {
+    // 窗口缩放、侧栏改宽等可能中断补间，旧 setViewport 的 Promise 未必能完成。
+    finishCanvasPan();
+    handleCanvasViewportMoveEnd(event, viewport);
+  }, [finishCanvasPan, handleCanvasViewportMoveEnd]);
+
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<CanvasPanByDetail>).detail;
@@ -573,15 +589,7 @@ function CanvasInner({ onReady }: CanvasProps) {
           interpolate: 'linear',
         },
       ).finally(() => {
-        if (activeCanvasPanRef.current !== activePan) return;
-        const finalViewport = reactFlowInstance.getViewport();
-        const progress = {
-          deltaX: finalViewport.x - activePan.startX,
-          deltaY: finalViewport.y - activePan.startY,
-        };
-        detail.onProgress?.(progress);
-        detail.onComplete?.(progress);
-        activeCanvasPanRef.current = null;
+        if (activeCanvasPanRef.current === activePan) finishCanvasPan();
       });
     };
 
@@ -590,7 +598,7 @@ function CanvasInner({ onReady }: CanvasProps) {
       activeCanvasPanRef.current = null;
       window.removeEventListener(CANVAS_PAN_BY_EVENT, handler);
     };
-  }, [activeCanvasPanRef, cancelFocus, reactFlowInstance]);
+  }, [activeCanvasPanRef, cancelFocus, finishCanvasPan, reactFlowInstance]);
 
   // ── Focus node events (history / Agent-created node batch) ──
   useEffect(() => {
@@ -1113,7 +1121,7 @@ function CanvasInner({ onReady }: CanvasProps) {
         onContextMenu={(e) => e.preventDefault()}
         onMove={handleCanvasViewportMove}
         onMoveStart={handleCanvasViewportMoveStart}
-        onMoveEnd={handleCanvasViewportMoveEnd}
+        onMoveEnd={handleMoveEnd}
         onPaneClick={handleCanvasPaneClick}
         onMouseMove={handleCanvasPointer}
         onMouseUp={handleCanvasPointer}

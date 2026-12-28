@@ -812,7 +812,7 @@ html[data-performance-mode] *:not(.animate-spin):not(.animate-pulse):not([class*
   animation-iteration-count: 1 !important;
   scroll-behavior: auto !important;
   transition-delay: 0s !important;
-  transition-duration: 0.01ms !important;
+  transition-duration: 0s !important;
 }
 
 html[data-performance-mode] *::before,
@@ -821,7 +821,7 @@ html[data-performance-mode] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-delay: 0s !important;
-  transition-duration: 0.01ms !important;
+  transition-duration: 0s !important;
 }
 
 html[data-performance-mode] :is(.shadow-lg, .shadow-xl, .shadow-2xl) {
@@ -1321,11 +1321,12 @@ html[data-appearance-motion='reduced'] .anim-btn { transition: none; }
     animation-iteration-count: 1 !important;
   }
 
+  /* 非零过渡会让本应即时定位的视口、菜单和滚动条在下一帧才落位。 */
   *,
   *::before,
   *::after {
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
   }
 
   .anim-btn:hover:not(:disabled),
