@@ -197,8 +197,11 @@ async function waitForResult(options, request, remaining, signal) {
     if (initialProgress) continue;
     // 宿主长等待占用的时间计入间隔，旧宿主若立即返回也不会忙轮询。
     const elapsed = performance.now() - start;
-    const pause = Math.min(remaining(), Math.max(0, options.intervalMs - elapsed));
-    if (pause > 0) await delay(Math.ceil(pause), undefined, { signal });
+    const budgetLeft = remaining();
+    const pause = Math.min(budgetLeft, Math.max(0, Math.ceil(options.intervalMs - elapsed)));
+    if (pause > 0) await delay(pause, undefined, { signal });
+    // 最后一次等待已用完预算。计时器可能提前不足 1 ms 唤醒，不能再发起查询。
+    if (pause === budgetLeft) break;
   }
   if (!last) throw new LoopbackError('MCP_RESPONSE_TIMEOUT');
   return { ...last, timedOut: true };

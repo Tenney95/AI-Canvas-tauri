@@ -225,6 +225,21 @@ describe('AI Canvas CLI commands', () => {
     expect(client.request).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps the last result when the final timer wakes a fraction of a millisecond early', async () => {
+    const options = parseCli(['task', 'wait', 't', '--timeout-ms', '100'], env);
+    let elapsed = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    const client = { request: vi.fn(async () => {
+      elapsed = elapsed ? 100 : 99.75;
+      return success({ task: { id: 't', status: 'running' } }, project);
+    }) };
+    try {
+      const result = await executeCli(options, client);
+      expect(result).toMatchObject({ timedOut: true });
+      expect(client.request).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); }
+  });
+
   it('long polls immediately after the initial progress report, even with a short deadline', async () => {
     const task = (status) => success({ task: { id: 't', status, steps: [{ status: 'succeeded', title: 'hidden' }] } }, project);
     const client = { request: vi.fn().mockResolvedValueOnce(task('running')).mockResolvedValueOnce(task('completed')) };
