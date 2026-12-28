@@ -1065,6 +1065,36 @@ describe('declarative model execution protocol', () => {
     expect(redactModelProtocolError('request denied', apiKey)).toBe('request denied');
   });
 
+  it.each([0, false, 701, true, 'specific', null, ''])('reports the configured error scalar %j on a definitive rejection', async (value) => {
+    const protocol: ModelExecutionProtocol = {
+      version: 2, mode: 'sync', submit: { method: 'POST', path: '/generate' },
+      response: { type: 'json', errorPath: 'faults[0].code', result: { textPath: 'answer' } },
+    };
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      status: 'failed', faults: [{ code: value }], error: { message: 'fallback' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(executeModelProtocol({ protocol, apiKey: 'fixture', baseUrl: 'https://gateway.example/v1', variables: {} }))
+      .rejects.toMatchObject({
+        name: 'ModelProtocolHttpError', status: 200, definitiveFailure: true,
+        message: value === null || value === '' ? 'fallback' : String(value),
+      });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, false, 701, true, 'specific', null, ''])('reports the configured error scalar %j on a failed task', async (value) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ status: 'failed', faults: [{ code: value }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const detail = value === null || value === '' ? 'failed' : String(value);
+    await expect(pollResolvedModelProtocol({
+      url: 'https://gateway.example/v1/tasks/original', method: 'GET', intervalMs: 1,
+      statusPath: 'status', successValues: ['completed'], failureValues: ['failed'],
+      errorPath: 'faults.0.code', resultTextPath: 'answer',
+    }, 'fixture', undefined, 'https://gateway.example/v1'))
+      .rejects.toMatchObject({ name: 'PollTaskFailedError', message: `模型任务失败：${detail}` });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('https://gateway.example/v1/tasks/original', expect.objectContaining({ method: 'GET' }));
+  });
+
   it.each(['json', 'text', 'binary'] as const)('redacts echoed credentials from synchronous %s failures', async (type) => {
     const apiKey = 'fixture+private/key=';
     const protocol: ModelExecutionProtocol = {

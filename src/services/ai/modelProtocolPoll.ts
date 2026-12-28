@@ -23,6 +23,7 @@ import {
   ModelProtocolHttpError,
   fetchSameOriginResultUrls,
   normalizeBase64Result,
+  readConfiguredErrorMessage,
   readJsonResponse,
   readSandTaskResponse,
   readMagiGatewayTaskResponse,
@@ -535,7 +536,7 @@ async function pollResolvedModelProtocolRequest(
     isFailed: (payload) => {
       const status = readStatus(payload);
       if (!failureValues.has(status)) return null;
-      const detail = (poll.errorPath ? readModelProtocolFirstScalar(payload, poll.errorPath) : undefined)
+      const detail = readConfiguredErrorMessage(payload, poll.errorPath)
         || (tianheTaskId ? readModelProtocolFirstScalar(payload, 'task.error.message') : undefined);
       return redactModelProtocolErrorText(`模型任务失败：${detail || status}`, apiKey);
     },

@@ -134,6 +134,12 @@ async function readBoundedVideoTaskJson(response: Response, providerName: string
   }
 }
 
+export function readConfiguredErrorMessage(payload: unknown, errorPath?: string): string | undefined {
+  if (!errorPath || (!isRecord(payload) && !Array.isArray(payload))) return undefined;
+  const value = readModelProtocolFirstScalar(payload, errorPath);
+  return value === undefined || value === null ? undefined : String(value);
+}
+
 /** 仅在提交没有交付结果或任务 ID 时调用，不能把可用结果旁的诊断字段当成拒绝。 */
 export function throwIfDefinitiveModelResponseFailure(
   payload: unknown,
@@ -142,8 +148,7 @@ export function throwIfDefinitiveModelResponseFailure(
   apiKey = '',
 ): void {
   if (!classifyHttpResponseFailure(status, payload)) return;
-  const configured = errorPath && (isRecord(payload) || Array.isArray(payload))
-    ? readModelProtocolFirstScalar(payload, errorPath) : undefined;
+  const configured = readConfiguredErrorMessage(payload, errorPath);
   const record = isRecord(payload) ? payload : undefined;
   const error = record && isRecord(record.error) ? record.error : undefined;
   const detail = [configured, error?.message, record?.message, record?.msg]
@@ -168,11 +173,9 @@ export async function readJsonResponse(
       payload = null;
     }
     if (debug) logAiResponse(response, payload ?? rawText, debug);
-    const configuredMessage = errorPath && (isRecord(payload) || Array.isArray(payload))
-      ? readModelProtocolFirstScalar(payload, errorPath)
-      : undefined;
-    const message = configuredMessage !== undefined && configuredMessage !== null
-      ? String(configuredMessage)
+    const configuredMessage = readConfiguredErrorMessage(payload, errorPath);
+    const message = configuredMessage !== undefined
+      ? configuredMessage
       : isRecord(payload) && isRecord(payload.error) && typeof payload.error.message === 'string'
         ? payload.error.message
         : isRecord(payload) && typeof payload.message === 'string'
