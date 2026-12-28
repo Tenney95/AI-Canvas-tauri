@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useReactFlow, type FitViewOptions, type Viewport } from '@xyflow/react';
 import { useAppStore } from '../store/useAppStore';
+import { readMotionLevel } from '../utils/motion';
+import { playNodeFocusPulse } from '../utils/nodeAnimations';
 import type { CanvasViewportMode } from '../types';
 import { readCanvasViewport, restoreCanvasViewport, saveCanvasViewport, type SavedCanvasViewport } from '../services/canvasViewportPersistence';
 import {
@@ -13,6 +15,12 @@ import {
   normalizeCanvasViewportMode,
   normalizeCanvasZoom,
 } from '../utils/canvasViewportPreferences';
+
+interface NodeFocus {
+  frame?: number;
+  moving?: boolean;
+  pulse?: Animation;
+}
 
 /** 只管理视口与显示偏好，不修改节点、项目或画布历史。 */
 export function useCanvasViewportPreferences(
@@ -32,7 +40,21 @@ export function useCanvasViewportPreferences(
   const viewportReadyRef = useRef(false);
   const lastViewportRef = useRef<SavedCanvasViewport | null>(null);
   const userMovingRef = useRef<{ zoom: number; startedAuto: boolean } | null>(null);
+  const focusRef = useRef<NodeFocus | null>(null);
   const isCurrent = useCallback(() => useAppStore.getState().currentProjectId === projectId, [projectId]);
+
+  const cancelFocus = useCallback(() => {
+    const focus = focusRef.current;
+    if (!focus) return;
+    focusRef.current = null;
+    if (focus.frame !== undefined) cancelAnimationFrame(focus.frame);
+    focus.pulse?.cancel();
+    if (focus.moving && isCurrent() && flow.viewportInitialized) {
+      // 在当前视口中断 React Flow 的旧补间，下一次定位直接从这里接手。
+      void flow.setViewport(flow.getViewport(), { duration: 0 });
+    }
+  }, [flow, isCurrent]);
+  useEffect(() => cancelFocus, [cancelFocus]);
 
   const savePreference = useCallback((nextMode: CanvasViewportMode, zoom: number) => {
     const state = useAppStore.getState();
@@ -49,9 +71,59 @@ export function useCanvasViewportPreferences(
   const fitView = useCallback((options: FitViewOptions = {}, restorePreference = false) => {
     if (!isCurrent() || !flow.viewportInitialized) return Promise.resolve(false);
     cancelWheelRef.current?.();
-    if (!flow.getNodes().some((node) => !node.hidden)) return Promise.resolve(false);
-    return flow.fitView(getCanvasFitViewOptions(useAppStore.getState().config, options, restorePreference));
+    if (options.nodes ? !options.nodes.length : !flow.getNodes().some((node) => !node.hidden)) return Promise.resolve(false);
+    const fit = getCanvasFitViewOptions(useAppStore.getState().config, options, restorePreference);
+    if (fit.duration && readMotionLevel() !== 'full') fit.duration = 0;
+    return flow.fitView(fit);
   }, [cancelWheelRef, flow, isCurrent]);
+
+  const focusNodes = useCallback((
+    nodeIds: string[],
+    options: { padding?: number; maxZoom?: number; duration?: number; pulse?: boolean } = {},
+  ) => {
+    if (!isCurrent() || !nodeIds.length) return;
+    cancelFocus();
+    const focus: NodeFocus = {};
+    focusRef.current = focus;
+    const ids = [...new Set(nodeIds)];
+    const current = () => focusRef.current === focus && isCurrent();
+    const finish = () => { if (focusRef.current === focus) focusRef.current = null; };
+    const start = (retry: boolean) => {
+      if (!current()) return finish();
+      focus.frame = undefined;
+      const nodes = ids.flatMap((id) => {
+        const node = flow.getNode(id);
+        return node && !node.hidden ? [node] : [];
+      });
+      // 新建节点和批量插入可能还未完成首帧测量。已挂载节点无需固定等待两帧。
+      if (!retry && (nodes.length < ids.length || nodes.some((node) => !node.measured?.width && !node.width))) {
+        focus.frame = requestAnimationFrame(() => start(true));
+        return;
+      }
+      if (!nodes.length) return finish();
+      const fullMotion = readMotionLevel() === 'full';
+      const duration = fullMotion ? (options.duration ?? 320) : 0;
+      focus.moving = duration > 0;
+      void fitView({
+        nodes, duration,
+        padding: options.padding ?? (nodes.length === 1 ? 0.45 : 0.3),
+        minZoom: nodes.length > 6 ? 0.18 : 0.28,
+        maxZoom: options.maxZoom ?? (nodes.length === 1 ? 1.1 : 0.95),
+      }).then((completed) => {
+        focus.moving = false;
+        if (!current() || !completed || !fullMotion || !options.pulse || ids.length !== 1) return finish();
+        // 等视口提交和可见节点挂载后再播，不以固定时长猜测到达时间。
+        focus.frame = requestAnimationFrame(() => {
+          focus.frame = undefined;
+          if (!current() || !flow.getNode(ids[0])) return finish();
+          focus.pulse = playNodeFocusPulse(ids[0]);
+          if (focus.pulse) void focus.pulse.finished.then(finish, finish);
+          else finish();
+        });
+      }, finish);
+    };
+    focus.frame = requestAnimationFrame(() => start(false));
+  }, [cancelFocus, fitView, flow, isCurrent]);
 
   const restoreInitialView = useCallback(() => {
     if (!hydrated || !flow.viewportInitialized || !isCurrent()) return Promise.resolve(false);
@@ -87,11 +159,12 @@ export function useCanvasViewportPreferences(
     const state = useAppStore.getState();
     if (!state.configHydrated || !isCurrent()
       || normalizeCanvasViewportMode(state.config.canvasViewportMode) === 'locked') return;
+    cancelFocus();
     cancelWheelRef.current?.();
     savePreference('manual', zoom);
     // 节点定位可能临时改过比例；重复选择已保存的同一预设也必须立即生效。
     void flow.zoomTo(normalizeCanvasZoom(zoom, state.config));
-  }, [cancelWheelRef, flow, isCurrent, savePreference]);
+  }, [cancelFocus, cancelWheelRef, flow, isCurrent, savePreference]);
 
   const stepZoom = useCallback((direction: number) => {
     const percent = flow.getZoom() * 100;
@@ -102,12 +175,14 @@ export function useCanvasViewportPreferences(
   }, [flow, setZoom]);
 
   const toggleLock = useCallback(() => {
+    cancelFocus();
     cancelWheelRef.current?.();
     const locked = normalizeCanvasViewportMode(useAppStore.getState().config.canvasViewportMode) === 'locked';
     savePreference(locked ? 'manual' : 'locked', flow.getZoom());
-  }, [cancelWheelRef, flow, savePreference]);
+  }, [cancelFocus, cancelWheelRef, flow, savePreference]);
 
   const autoFit = useCallback(() => {
+    cancelFocus();
     cancelWheelRef.current?.();
     if (normalizeCanvasViewportMode(useAppStore.getState().config.canvasViewportMode) === 'locked') {
       // 锁定时 F 只重新居中，不能改变用户选定的比例。
@@ -116,9 +191,10 @@ export function useCanvasViewportPreferences(
       savePreference('auto', flow.getZoom());
       void fitView({ padding: 0.2 });
     }
-  }, [cancelWheelRef, fitView, flow, savePreference]);
+  }, [cancelFocus, cancelWheelRef, fitView, flow, savePreference]);
 
   const beginUserMove = useCallback(() => {
+    cancelFocus();
     const state = useAppStore.getState();
     const currentMode = normalizeCanvasViewportMode(state.config.canvasViewportMode);
     if (userMovingRef.current || !state.configHydrated || !isCurrent() || currentMode === 'locked') return;
@@ -128,7 +204,7 @@ export function useCanvasViewportPreferences(
     if (currentMode === 'auto') {
       state.updateConfig({ canvasViewportMode: 'manual', canvasViewportZoom: zoom });
     }
-  }, [flow, isCurrent]);
+  }, [cancelFocus, flow, isCurrent]);
 
   const endUserMove = useCallback(() => {
     const gesture = userMovingRef.current;
@@ -234,6 +310,6 @@ export function useCanvasViewportPreferences(
     initialFit: !savedViewport, restoreInitialView, markViewportReady, recordViewport, rememberViewport,
     minZoom: locked ? preferredZoom : rangeMinZoom,
     maxZoom: locked ? preferredZoom : rangeMaxZoom,
-    fitView, setZoom, stepZoom, toggleLock, autoFit, beginUserMove, endUserMove,
+    fitView, focusNodes, cancelFocus, setZoom, stepZoom, toggleLock, autoFit, beginUserMove, endUserMove,
   };
 }

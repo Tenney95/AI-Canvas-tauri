@@ -77,7 +77,7 @@ export function playNodeExit(ids: string[]): Promise<void> {
  * （s * (x, y)），节点会被甩出一大段；内层元素自身没有位移，缩放就是原地脉冲。
  * 用独立 scale 属性而不是 transform，避免覆盖 .node 上拖拽抬起的 scale(1.03)。
  */
-export function playNodeFocusPulse(id: string): void {
+export function playNodeFocusPulse(id: string): Animation | undefined {
   if (typeof document === 'undefined' || !id) return;
   if (skipNodeMotion()) return;
 
@@ -104,7 +104,7 @@ export function playNodeFocusPulse(id: string): void {
       : { transform: `scale(${value})`, offset, easing },
   );
 
-  element.animate(keyframes, { duration: NODE_FOCUS_PULSE_MS });
+  return element.animate(keyframes, { duration: NODE_FOCUS_PULSE_MS });
 }
 
 /** 等待所有已开始的节点退场动画及其删除回调完成。 */

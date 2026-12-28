@@ -10,6 +10,7 @@ const PromptPolishPanel = lazy(() => import('./shared/PromptPolishPanel'));
 const QuickPromptPolish = lazy(() => import('./shared/PromptPolishPanel').then((module) => ({ default: module.QuickPromptPolish })));
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
+import { readMotionLevel } from '../../utils/motion';
 import { receiptForTask, sameMediaReceipt } from '../../services/ai/mediaTaskReceipt';
 import { confirmAction } from '../../services/confirmDialog';
 import type { BaseNodeData, ImagePostProcess, ModelOption } from '../../types';
@@ -213,18 +214,14 @@ function AINodeDialog() {
         return;
       }
 
-      // 平移过程中也要按节点当前是否有内容来决定偏移，否则空节点和有内容节点之间会跳变
-      const nodeHasMediaDuringPan = readNodeHasMedia();
       requestCanvasPanBy({
         deltaX,
         deltaY,
         duration,
         onProgress: (progress) => {
           if (disposed) return;
-          positionDialog({
-            x: startAnchor.x + progress.deltaX,
-            y: startAnchor.y + progress.deltaY,
-          }, nodeHasMediaDuringPan);
+          // 保留 transform 的居中和入场效果，平移期间不逐帧改写布局坐标。
+          panel.style.translate = `${progress.deltaX}px ${progress.deltaY}px`;
         },
         onComplete: (progress) => {
           if (disposed) return;
@@ -232,8 +229,11 @@ function AINodeDialog() {
             x: startAnchor.x + progress.deltaX,
             y: startAnchor.y + progress.deltaY,
           };
-          positionDialog(finalAnchor, nodeHasMediaDuringPan);
-          useAppStore.getState().openNodeDialog(activeNodeId, finalAnchor);
+          panel.style.removeProperty('translate');
+          const state = useAppStore.getState();
+          if (state.currentProjectId !== currentProjectId || state.activeNodeId !== activeNodeId) return;
+          positionDialog(finalAnchor, readNodeHasMedia());
+          state.openNodeDialog(activeNodeId, finalAnchor);
           releaseTransitionFrame = requestAnimationFrame(() => {
             panel.style.removeProperty('transition');
             adjustmentLocked = false;
@@ -273,8 +273,7 @@ function AINodeDialog() {
 
       if (Math.abs(deltaX) < 0.5 && Math.abs(deltaY) < 0.5) return;
 
-      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const duration = reduceMotion ? 0 : CANVAS_PAN_DURATION_MS;
+      const duration = readMotionLevel() === 'full' ? CANVAS_PAN_DURATION_MS : 0;
       adjustmentLocked = true;
       panCanvasWithDialog(deltaX, deltaY, duration);
     };
@@ -288,7 +287,7 @@ function AINodeDialog() {
     const appBox = document.querySelector<HTMLElement>('.app-box');
     if (appBox) observer.observe(appBox);
     scheduleUpdate();
-    settleTimer = window.setTimeout(scheduleUpdate, CANVAS_PAN_DURATION_MS);
+    if (readMotionLevel() === 'full') settleTimer = window.setTimeout(scheduleUpdate, CANVAS_PAN_DURATION_MS);
     window.addEventListener('resize', scheduleUpdate);
     window.visualViewport?.addEventListener('resize', scheduleUpdate);
 
@@ -297,12 +296,13 @@ function AINodeDialog() {
       cancelAnimationFrame(scheduledFrame);
       cancelAnimationFrame(releaseTransitionFrame);
       window.clearTimeout(settleTimer);
+      panel.style.removeProperty('translate');
       panel.style.removeProperty('transition');
       observer.disconnect();
       window.removeEventListener('resize', scheduleUpdate);
       window.visualViewport?.removeEventListener('resize', scheduleUpdate);
     };
-  }, [activeNodeId, isExpanded]);
+  }, [activeNodeId, currentProjectId, isExpanded]);
 
   // 节点尺寸变化时，重新计算浮动面板位置，使其跟随节点平滑移动
   useEffect(() => {

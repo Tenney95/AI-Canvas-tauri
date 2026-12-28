@@ -505,26 +505,14 @@ export default function OutputHistoryPanel() {
 
   const handleLocateNode = useCallback(
     (entry: OutputHistoryEntry) => {
-      const node = getCanvasNodeById(useAppStore.getState().nodes, entry.nodeId);
-      if (!node) {
+      const state = useAppStore.getState();
+      if (state.currentProjectId !== entry.projectId) return;
+      if (!getCanvasNodeById(state.nodes, entry.nodeId)) {
         showToast(t('节点已不存在'), 'error');
         return;
       }
-      // Dispatch event for canvas to fit view to node（带一次放大回弹脉冲）
-      const focusNode = () => {
-        window.dispatchEvent(
-          new CustomEvent('canvas-focus-node', {
-            detail: { nodeId: entry.nodeId, pulse: true },
-          }),
-        );
-      };
-      // 固定面板时不关闭，方便连续查看多条记录对应的节点
-      if (historyPinned) {
-        focusNode();
-        return;
-      }
-      setHistoryPanelOpen(false);
-      setTimeout(focusNode, 300);
+      if (!historyPinned) setHistoryPanelOpen(false);
+      window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId: entry.nodeId, pulse: true } }));
     },
     [historyPinned, setHistoryPanelOpen, showToast],
   );

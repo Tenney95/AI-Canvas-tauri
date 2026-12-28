@@ -44,6 +44,7 @@ import { copyFile, copyText } from '../services/clipboardService';
 import { loadAssetImageDetails } from '../services/assetImageDetails';
 import { loadAssetVideoHistory } from '../services/assetVideoDetails';
 import { getAssetLastUsedTimes } from '../services/indexedDbService';
+import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 import { prepareDragIcon } from '../utils/assetDrag';
 import { ALL_CATEGORIES, CATEGORY_ICONS, shortFolderName } from '../utils/assetFormat';
 import { sortAssetFiles } from '../utils/assetSort';
@@ -379,22 +380,15 @@ export default function AssetsPanel() {
   }, [setAssetsPanelOpen, setRepairTarget]);
 
   const handleLocateNode = useCallback((nodeId: string) => {
-    const focusNode = () => {
-      const state = useAppStore.getState();
-      if (state.currentProjectId !== currentProjectId) return;
-      if (!state.nodes.some((node) => node.id === nodeId)) {
-        toast('节点已不存在');
-        return;
-      }
-      // 与历史记录共用画布定位与放大回弹；左侧面板保留，方便连续查看。
-      window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId, pulse: true } }));
-    };
-    if (isDrawer) {
-      focusNode();
-    } else {
-      handleClose();
-      setTimeout(focusNode, 300);
+    const state = useAppStore.getState();
+    if (state.currentProjectId !== currentProjectId) return;
+    if (!getCanvasNodeById(state.nodes, nodeId)) {
+      toast('节点已不存在');
+      return;
     }
+    // 关闭与镜头移动同时开始，抽屉保留供连续定位。
+    if (!isDrawer) handleClose();
+    window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId, pulse: true } }));
   }, [currentProjectId, handleClose, isDrawer, toast]);
 
   const handleSelectFolder = useCallback((selection: AssetFolderSelection) => {

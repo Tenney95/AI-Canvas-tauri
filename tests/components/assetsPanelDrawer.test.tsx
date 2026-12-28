@@ -1385,7 +1385,7 @@ describe('资产库 Tab 抽屉', () => {
     expect(find((el) => el.props.children === '节点已不存在')).toBeDefined();
   });
 
-  it('大弹窗先关闭再定位，切换项目后不执行迟到的定位', () => {
+  it('大弹窗同次点击关闭和定位，切换项目后旧入口不再触发', () => {
     vi.useFakeTimers();
     driver.store!.setState({ nodes: [canvasNode('target', 'ai-text')] });
     driver.store!.getState().setAssetsPanelOpen(true); render(); openNodeList();
@@ -1393,14 +1393,14 @@ describe('资产库 Tab 抽屉', () => {
     win.addEventListener('canvas-focus-node', (event) => focus((event as CustomEvent).detail));
     click(button('查看节点 target'));
     expect(driver.store!.getState().assetsPanelOpen).toBe(false);
-    expect(focus).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(300);
     expect(focus).toHaveBeenCalledExactlyOnceWith({ nodeId: 'target', pulse: true });
     driver.store!.getState().setAssetsPanelOpen(true); render();
-    click(button('查看节点 target'));
+    const staleLocate = button('查看节点 target');
     driver.store!.setState({ currentProjectId: 'project-2' });
+    click(staleLocate);
     vi.advanceTimersByTime(300);
     expect(focus).toHaveBeenCalledTimes(1);
+    expect(driver.store!.getState().assetsPanelOpen).toBe(true);
   });
 });
 

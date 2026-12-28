@@ -13,7 +13,7 @@ const driver = vi.hoisted(() => ({
   },
   viewport: { x: 0, y: 0, zoom: 1 },
   flow: {
-    viewportInitialized: true, getViewport: vi.fn(), getZoom: vi.fn(), getNodes: vi.fn(),
+    viewportInitialized: true, getViewport: vi.fn(), getZoom: vi.fn(), getNodes: vi.fn(), getNode: vi.fn(),
     setViewport: vi.fn(), fitView: vi.fn(), zoomTo: vi.fn(),
   },
   refs: [] as Array<{ current: unknown }>, states: [] as unknown[],
@@ -98,11 +98,93 @@ beforeEach(() => {
   driver.flow.getViewport.mockReset().mockImplementation(() => driver.viewport);
   driver.flow.getZoom.mockReset().mockImplementation(() => driver.viewport.zoom);
   driver.flow.getNodes.mockReset().mockReturnValue([{ id: 'image', hidden: false }]);
+  driver.flow.getNode.mockReset().mockImplementation((id: string) => ({ id, measured: { width: 120, height: 90 } }));
   driver.flow.setViewport.mockReset().mockImplementation(async (viewport) => { driver.viewport = viewport; return true; });
   driver.flow.fitView.mockReset().mockResolvedValue(true);
   driver.flow.zoomTo.mockReset().mockResolvedValue(true);
 });
 afterEach(() => { unmount(); vi.unstubAllGlobals(); });
+
+describe('interruptible node focus', () => {
+  let frames: Map<number, FrameRequestCallback>;
+  const animate = vi.fn();
+  const cancel = vi.fn();
+  const tick = async () => {
+    const batch = [...frames.values()];
+    frames.clear();
+    batch.forEach((fn) => fn(0));
+    await Promise.resolve();
+  };
+  beforeEach(() => {
+    frames = new Map();
+    let next = 0;
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++next, fn); return next; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    cancel.mockReset();
+    animate.mockReset().mockReturnValue({ cancel, finished: new Promise<void>(() => {}) });
+    vi.stubGlobal('document', { documentElement: { dataset: {} },
+      querySelector: () => ({ querySelector: () => ({ animate }) }) });
+  });
+
+  it('coalesces rapid requests, interrupts the old camera and only pulses the last completed target', async () => {
+    const view = renderProbe();
+    driver.flow.getNodes.mockClear();
+    driver.flow.fitView.mockClear();
+    let resolveFirst!: (completed: boolean) => void;
+    driver.flow.fitView.mockReturnValueOnce(new Promise<boolean>((resolve) => { resolveFirst = resolve; }));
+    view.focusNodes(['a'], { pulse: true });
+    view.focusNodes(['b'], { pulse: true });
+    expect(frames.size).toBe(1);
+    await tick();
+    expect(driver.flow.fitView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      nodes: [expect.objectContaining({ id: 'b' })], duration: 320,
+    }));
+    expect(driver.flow.getNodes).not.toHaveBeenCalled();
+    view.focusNodes(['c'], { pulse: true });
+    expect(driver.flow.setViewport).toHaveBeenCalledWith(driver.viewport, { duration: 0 });
+    resolveFirst(true);
+    await tick();
+    expect(animate).not.toHaveBeenCalled();
+    await tick();
+    expect(animate).toHaveBeenCalledOnce();
+    view.beginUserMove();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('waits one more frame for new nodes and ignores stale frames across projects and unmount', async () => {
+    const view = renderProbe();
+    driver.flow.fitView.mockClear();
+    driver.flow.getNode.mockReturnValueOnce(undefined);
+    view.focusNodes(['new', 'new'], { pulse: true });
+    await tick();
+    expect(driver.flow.fitView).not.toHaveBeenCalled();
+    await tick();
+    expect(driver.flow.fitView).toHaveBeenCalledOnce();
+    driver.state.currentProjectId = 'episode-2';
+    await tick();
+    expect(animate).not.toHaveBeenCalled();
+    driver.state.currentProjectId = 'episode-1';
+    view.focusNodes(['other']);
+    unmount();
+    expect(frames.size).toBe(0);
+  });
+
+  it.each(['system', 'appearance', 'performance'])('keeps locked zoom and removes motion in %s mode', async (mode) => {
+    if (mode === 'system') Object.assign(window, { matchMedia: () => ({ matches: true }) });
+    if (mode === 'appearance') document.documentElement.dataset.appearanceMotion = 'reduced';
+    if (mode === 'performance') document.documentElement.dataset.performanceMode = '';
+    driver.state.config.canvasViewportMode = 'locked';
+    const view = renderProbe();
+    driver.flow.fitView.mockClear();
+    view.focusNodes(['image'], { duration: 700, pulse: true, maxZoom: 1 });
+    await tick();
+    expect(driver.flow.fitView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      duration: 0, minZoom: 1.5, maxZoom: 1.5, interpolate: 'linear',
+    }));
+    expect(frames.size).toBe(0);
+    expect(animate).not.toHaveBeenCalled();
+  });
+});
 
 describe('opening a project at its last viewport', () => {
   it('restores before first paint and does not recenter again on a delayed project-open signal', async () => {

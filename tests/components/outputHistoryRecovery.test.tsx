@@ -38,6 +38,44 @@ beforeEach(() => {
 });
 
 describe('输出历史面板', () => {
+  it.each([false, true])('定位与面板关闭同次触发，失效项目不再定位，固定 %s', async (pinned) => {
+    hooks.host = true;
+    const events = Object.assign(new EventTarget(), { setTimeout: vi.fn(), clearTimeout: vi.fn() });
+    vi.stubGlobal('window', events);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const focus = vi.fn();
+    events.addEventListener('canvas-focus-node', (event) => focus((event as CustomEvent).detail));
+    const initial = useAppStore.getInitialState();
+    const setOpen = vi.fn();
+    useAppStore.setState({ ...initial, historyPanelOpen: true, currentProjectId: 'p', historyProjectId: 'p',
+      nodes: [{ id: 'n', position: { x: 0, y: 0 }, data: { label: '图片', type: 'ai-image' } }],
+      config: { ...initial.config, outputHistoryPinned: pinned }, setHistoryPanelOpen: setOpen,
+      outputHistoryRecords: [{ ...entry, nodeType: 'ai-text', status: 'success', recoveryTask: undefined }],
+    }, true);
+    const renderer = createHostRenderer();
+    const container = node('root');
+    const root = renderer.createRoot(container);
+    try {
+      await act(async () => { renderer.updateContainer(<OutputHistoryPanel />, root, null); });
+      const link = nodes(container).find((item) => pinned ? String(item.props.className).includes('resource-history-row')
+        : item.type === 'button' && item.props.children === '#图片');
+      expect(link).toBeDefined();
+      const locate = link!.props.onClick as () => void;
+      locate();
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ nodeId: 'n', pulse: true });
+      expect(setOpen).toHaveBeenCalledTimes(pinned ? 0 : 1);
+      if (!pinned) expect(setOpen).toHaveBeenCalledWith(false);
+      await act(async () => { useAppStore.setState({ currentProjectId: 'other' }); });
+      locate();
+      expect(focus).toHaveBeenCalledOnce();
+      expect(setOpen).toHaveBeenCalledTimes(pinned ? 0 : 1);
+    } finally {
+      await act(async () => { renderer.updateContainer(null, root, null); });
+      hooks.host = false;
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('关闭时不读画布节点，打开时多条历史共用一次节点索引', () => {
     let reads = 0;
     const canvasNodes = Array.from({ length: 500 }, (_, index) => ({
