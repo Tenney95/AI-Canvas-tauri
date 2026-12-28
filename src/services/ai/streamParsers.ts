@@ -139,24 +139,6 @@ function parseOpenAiChunk(json: OpenAiChunk, requestId: string, modelId: string)
   const reasoning = json.choices?.[0]?.delta?.reasoning_content ?? json.choices?.[0]?.delta?.reasoning;
   if (reasoning) events.push({ type: 'reasoning.delta', delta: reasoning, source: 'openai-compatible' });
 
-  // finish reason
-  const finishReason = json.choices?.[0]?.finish_reason;
-  if (finishReason) {
-    events.push({
-      type: 'done',
-      finishReason: mapFinishReason(finishReason),
-    });
-  }
-
-  // usage
-  if (json.usage) {
-    events.push({
-      type: 'usage',
-      inputTokens: json.usage.prompt_tokens,
-      outputTokens: json.usage.completion_tokens,
-    });
-  }
-
   return events;
 }
 
@@ -222,15 +204,16 @@ export async function parseStream(
 
   let fullContent = '';
   let doneSent = false;
+  let openAiChoiceFinished = false;
   let toolCallsFinalized = false;
   let finalizedToolCallCount = 0;
   const toolCallBuffer = new Map<number, BufferedToolCall>();
   const anthropicToolCallBuffer = new Map<number, AnthropicToolCallBuffer>();
   const geminiToolCalls = new Set<string>();
-  let nativeInputTokens: number | undefined;
-  let nativeOutputTokens: number | undefined;
-  let nativeUsageSent = false;
-  let nativeFinishReason: FinishReason = 'stop';
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let usageSent = false;
+  let finishReason: FinishReason = 'stop';
 
   // SSE buffer
   let sseLines: string[] = [];
@@ -283,10 +266,10 @@ export async function parseStream(
     onEvent({ type: 'text.delta', delta });
   };
 
-  const emitNativeUsage = () => {
-    if (nativeUsageSent || (nativeInputTokens === undefined && nativeOutputTokens === undefined)) return;
-    nativeUsageSent = true;
-    onEvent({ type: 'usage', inputTokens: nativeInputTokens, outputTokens: nativeOutputTokens });
+  const emitUsage = () => {
+    if (usageSent || (inputTokens === undefined && outputTokens === undefined)) return;
+    usageSent = true;
+    onEvent({ type: 'usage', inputTokens, outputTokens });
   };
 
   const finalizeAnthropicToolCall = (index: number) => {
@@ -326,8 +309,8 @@ export async function parseStream(
       const usage = message.usage && typeof message.usage === 'object'
         ? message.usage as Record<string, unknown>
         : {};
-      if (typeof usage.input_tokens === 'number') nativeInputTokens = usage.input_tokens;
-      if (typeof usage.output_tokens === 'number') nativeOutputTokens = usage.output_tokens;
+      if (typeof usage.input_tokens === 'number') inputTokens = usage.input_tokens;
+      if (typeof usage.output_tokens === 'number') outputTokens = usage.output_tokens;
       return;
     }
     if (type === 'content_block_start') {
@@ -374,16 +357,16 @@ export async function parseStream(
       const usage = payload.usage && typeof payload.usage === 'object'
         ? payload.usage as Record<string, unknown>
         : {};
-      if (typeof usage.output_tokens === 'number') nativeOutputTokens = usage.output_tokens;
+      if (typeof usage.output_tokens === 'number') outputTokens = usage.output_tokens;
       const delta = payload.delta && typeof payload.delta === 'object'
         ? payload.delta as Record<string, unknown>
         : {};
-      if (delta.stop_reason === 'max_tokens') nativeFinishReason = 'length';
+      if (delta.stop_reason === 'max_tokens') finishReason = 'length';
       return;
     }
     if (type === 'message_stop') {
       finalizeAnthropicToolCalls();
-      emitNativeUsage();
+      emitUsage();
     }
   };
 
@@ -396,8 +379,8 @@ export async function parseStream(
     const usage = payload.usageMetadata && typeof payload.usageMetadata === 'object'
       ? payload.usageMetadata as Record<string, unknown>
       : {};
-    if (typeof usage.promptTokenCount === 'number') nativeInputTokens = usage.promptTokenCount;
-    if (typeof usage.candidatesTokenCount === 'number') nativeOutputTokens = usage.candidatesTokenCount;
+    if (typeof usage.promptTokenCount === 'number') inputTokens = usage.promptTokenCount;
+    if (typeof usage.candidatesTokenCount === 'number') outputTokens = usage.candidatesTokenCount;
     const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
     const first = candidates[0] && typeof candidates[0] === 'object'
       ? candidates[0] as Record<string, unknown>
@@ -431,20 +414,18 @@ export async function parseStream(
         call: { callId, toolId: call.name, input: call.args ?? {} },
       });
     }
-    if (first.finishReason === 'MAX_TOKENS') nativeFinishReason = 'length';
-    if (typeof first.finishReason === 'string') emitNativeUsage();
+    if (first.finishReason === 'MAX_TOKENS') finishReason = 'length';
+    if (typeof first.finishReason === 'string') emitUsage();
   };
 
   const sendDoneIfNeeded = () => {
     if (!doneSent) {
       if (protocol === 'openai-compatible') finalizeToolCalls();
-      else {
-        if (protocol === 'anthropic-compatible') finalizeAnthropicToolCalls();
-        emitNativeUsage();
-      }
+      if (protocol === 'anthropic-compatible') finalizeAnthropicToolCalls();
+      emitUsage();
       assertAssistantOutput(fullContent, finalizedToolCallCount);
       doneSent = true;
-      onEvent({ type: 'done', finishReason: nativeFinishReason });
+      onEvent({ type: 'done', finishReason });
     }
   };
 
@@ -501,16 +482,19 @@ export async function parseStream(
                       readChatApiErrorMessage(json) || '模型流式请求失败',
                     );
                   }
+                  // finish_reason 结束当前选项，累计用量仍可能单独到达。到 [DONE] 或 EOF 再发送唯一的结束事件。
+                  if (typeof json.usage?.prompt_tokens === 'number') inputTokens = json.usage.prompt_tokens;
+                  if (typeof json.usage?.completion_tokens === 'number') outputTokens = json.usage.completion_tokens;
+                  if (openAiChoiceFinished) continue;
                   consumeToolCallDeltas(json);
-                  const events = parseOpenAiChunk(json, options.requestId, options.modelId);
-                  for (const ev of events) {
-                    if (ev.type === 'done') {
-                      finalizeToolCalls();
-                      assertAssistantOutput(fullContent, finalizedToolCallCount);
-                      doneSent = true;
-                    }
+                  for (const ev of parseOpenAiChunk(json, options.requestId, options.modelId)) {
                     if (ev.type === 'text.delta') fullContent += ev.delta;
                     onEvent(ev);
+                  }
+                  const reason = json.choices?.[0]?.finish_reason;
+                  if (reason) {
+                    openAiChoiceFinished = true;
+                    finishReason = mapFinishReason(reason);
                   }
                 }
               } catch (error) {

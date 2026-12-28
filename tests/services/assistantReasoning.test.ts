@@ -6,6 +6,62 @@ import { parseStream, parseNonStream } from '../../src/services/ai/streamParsers
 import type { AssistantStreamEvent } from '../../src/types/chat';
 import type { ChatApiProtocol } from '../../src/types';
 
+describe('Chat Completions 流式用量', () => {
+  const usage = { prompt_tokens: 14, completion_tokens: 6 };
+  const text = { choices: [{ delta: { content: '正文' } }] };
+  const totals = { choices: [], usage };
+  async function parse(chunks: unknown[], marker = true) {
+    const events: AssistantStreamEvent[] = [];
+    const body = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')
+      + (marker ? 'data: [DONE]\n\n' : '');
+    const response = new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+    const result = await parseStream(response, { protocol: 'openai-compatible', requestId: 'r', modelId: 'm',
+      onEvent: (event) => events.push(event) });
+    return { events, result };
+  }
+
+  it.each([
+    ['同一帧', 'stop', true],
+    ['单独统计帧', 'length', true],
+    ['直接结束连接', 'stop', false],
+    ['重复统计帧', 'length', false],
+    ['分开发送输入和输出', 'stop', true],
+    ['中间用量和最终用量', 'stop', true],
+  ] as const)('%s 的累计用量只在结束前送达一次', async (mode, reason, marker) => {
+    const final = { choices: [{ delta: {}, finish_reason: reason }] };
+    const chunks: unknown[] = mode === '同一帧' ? [text, { ...final, usage }] : [text, final, totals];
+    if (mode === '重复统计帧') chunks.push(totals);
+    if (mode === '分开发送输入和输出') {
+      chunks[0] = { ...text, usage: { prompt_tokens: 14 } };
+      chunks[2] = { choices: [], usage: { completion_tokens: 6 } };
+    }
+    if (mode === '中间用量和最终用量') chunks[0] = { ...text, usage: { prompt_tokens: 10, completion_tokens: 2 } };
+    const { events, result } = await parse(chunks, marker);
+    expect(result).toBe('正文');
+    expect(events).toEqual([
+      { type: 'text.delta', delta: '正文' },
+      { type: 'usage', inputTokens: 14, outputTokens: 6 },
+      { type: 'done', finishReason: reason },
+    ]);
+  });
+
+  it('工具结束后只读取用量，不接收后续正文或工具', async () => {
+    const call = (id: string) => ({ index: 0, id, function: { name: 'canvas_query', arguments: '{}' } });
+    const { result, events } = await parse([
+      { choices: [{ delta: { tool_calls: [call('first')] }, finish_reason: 'tool_calls' }] },
+      { choices: [{ delta: { content: '迟到正文', tool_calls: [call('late')] }, finish_reason: 'length' }] },
+      { choices: [], usage: { prompt_tokens: 8, completion_tokens: 0 } },
+    ]);
+    expect(result).toBe('');
+    expect(events).toEqual([
+      { type: 'tool.call.delta', callId: 'first', delta: '{}' },
+      { type: 'tool.call.final', call: { callId: 'first', toolId: 'canvas_query', input: {} } },
+      { type: 'usage', inputTokens: 8, outputTokens: 0 },
+      { type: 'done', finishReason: 'stop' },
+    ]);
+  });
+});
+
 describe('provider reasoning stays outside the answer', () => {
   const samples: Array<{ protocol: ChatApiProtocol; chunks: unknown[]; body: unknown }> = [
     { protocol: 'openai-compatible', chunks: [
