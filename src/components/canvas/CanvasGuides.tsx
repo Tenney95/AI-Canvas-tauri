@@ -166,11 +166,13 @@ export function SnapLinesOverlay({ lines }: { lines: SnapLine[] }) {
   );
 }
 
-export function CanvasGrid({ color }: { color: string }) {
+export function CanvasGrid({ color, appearanceColor }: { color: string; appearanceColor?: string }) {
   const { zoom } = useViewport();
+  // 系统明暗切换只更新窗口变量，外观快照中的原始颜色不会随之改变。
+  const dotColor = appearanceColor == null ? color : `var(--canvas-grid-color, ${appearanceColor})`;
   // 以常用的约 50% 视图为基准，避免固定画布间距缩小后在屏幕上过密。
   const gap = zoom < 0.38 ? 80 : zoom < 0.62 ? 40 : zoom < 0.85 ? 30 : 20;
-  return <Background variant={BackgroundVariant.Dots} gap={gap} size={1} color={color} />;
+  return <Background variant={BackgroundVariant.Dots} gap={gap} size={1} color={dotColor} />;
 }
 
 export function ConnectionDropPreview({

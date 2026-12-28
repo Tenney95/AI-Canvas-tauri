@@ -1,6 +1,8 @@
 import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ReactFlowProvider } from '@xyflow/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CanvasGrid } from '../../src/components/canvas/CanvasGuides';
 import CanvasToolbar from '../../src/components/canvas/CanvasToolbar';
 import ConnectionMenu from '../../src/components/canvas/ConnectionMenu';
 import { syncPerformanceModeRuntime } from '../../src/services/performanceModeRuntime';
@@ -14,6 +16,17 @@ afterEach(() => {
 });
 
 describe('canvas controls and motion', () => {
+  it('uses the live appearance grid color while keeping the legacy background fallback', () => {
+    const renderGrid = (appearanceColor?: string) => {
+      const props = { color: 'rgb(88 88 104)', appearanceColor };
+      return renderToStaticMarkup(<ReactFlowProvider><CanvasGrid {...props} /></ReactFlowProvider>);
+    };
+    expect(renderGrid()).toContain('rgb(88 88 104)');
+    expect(renderGrid()).not.toContain('--canvas-grid-color');
+    expect(renderGrid('#585868')).toContain('var(--canvas-grid-color, #585868)');
+    expect(renderGrid('transparent')).toContain('var(--canvas-grid-color, transparent)');
+  });
+
   it.each(['visible', 'hidden', 'disabled'] as const)('reflects the grid state on its UI Kit button (%s)', (gridState) => {
     const noop = vi.fn();
     const html = renderToStaticMarkup(

@@ -377,9 +377,9 @@ function CanvasInner({ onReady }: CanvasProps) {
     Math.max(0, parseInt(lightColor.slice(start, start + 2), 16) - 72)
   )).join(' ')})`;
   const appearanceCanvas = (appearancePreview ?? appearance)?.canvas;
-  const gridDotColor = appearanceCanvas?.gridColor ?? (canvasBackground === 'default'
+  const legacyGridColor = canvasBackground === 'default'
     ? `rgb(${darkShade + 68} ${darkShade + 68} ${darkShade + 84})`
-    : canvasBackground === 'off-white' ? lightDotColor : 'var(--theme-hover)');
+    : canvasBackground === 'off-white' ? lightDotColor : 'var(--theme-hover)';
   // 预设关闭网格时，保留工具栏上次的选择，换回其他预设后继续沿用。
   const gridState = appearanceCanvas?.gridVisible === false ? 'disabled' : showGrid ? 'visible' : 'hidden';
   const [edgeDisplayMode, setEdgeDisplayMode] = useState<CanvasEdgeDisplayMode>(() => {
@@ -1163,7 +1163,7 @@ function CanvasInner({ onReady }: CanvasProps) {
         {snapLines.length > 0 && <SnapLinesOverlay lines={snapLines} />}
 
         {/* Grid background */}
-        {gridState === 'visible' && <CanvasGrid color={gridDotColor} />}
+        {gridState === 'visible' && <CanvasGrid color={legacyGridColor} appearanceColor={appearanceCanvas?.gridColor} />}
 
         {/* 操作记录 — 撤销 / 还原 + 可回溯的操作列表 */}
         <Panel position="top-right" className="canvas-history-slot">
