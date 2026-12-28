@@ -11,7 +11,7 @@ vi.mock('../../src/services/fileService', () => ({
 }));
 vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: mock.desktop, getNativeProjectOwner: () => 'owner' }));
 
-import { persistMissingNodeTextFiles } from '../../src/services/nodeTextFilePersistence';
+import { deferMissingNodeTextFile, persistMissingNodeTextFiles } from '../../src/services/nodeTextFilePersistence';
 
 type State = ReturnType<Parameters<typeof persistMissingNodeTextFiles>[0]>;
 let state: State;
@@ -35,6 +35,38 @@ beforeEach(() => {
 });
 
 describe('missing node text files', () => {
+  it('只推迟指定节点的这份预览，其他节点、手工更新和已有文件照常处理', async () => {
+    const preview = node('优化', 'ai-text', '初稿');
+    const other = node('邻居', 'ai-text', '相邻正文');
+    const existing = node('已有', 'ai-text', '不覆盖', { filePath: 'D:/data/project/已有.txt' });
+    state.nodes = [preview, other, existing];
+    const release = deferMissingNodeTextFile(preview.id, preview.data);
+    try {
+      expect(await sync()).toBe(true);
+      expect(mock.save).toHaveBeenCalledTimes(1);
+      expect(state.nodes[0].data.filePath).toBeUndefined();
+      expect(state.nodes[1].data.filePath).toContain('邻居.txt');
+      state.updateNodeDataTransient(preview.id, { output: '用户手改' });
+      expect(await sync()).toBe(true);
+      expect(mock.save).toHaveBeenCalledTimes(2);
+      expect(new TextDecoder().decode(mock.save.mock.calls[1][0])).toBe('用户手改');
+      expect(state.nodes[2].data.filePath).toBe(existing.data.filePath);
+    } finally { release?.(); }
+  });
+
+  it('解除推迟后同一份预览只生成一次附件', async () => {
+    const preview = node('优化', 'ai-text', '最终正文');
+    state.nodes = [preview];
+    const release = deferMissingNodeTextFile(preview.id, preview.data);
+    expect(await sync()).toBe(true);
+    expect(mock.save).not.toHaveBeenCalled();
+    release?.();
+    expect(await sync()).toBe(true);
+    expect(await sync()).toBe(true);
+    expect(mock.save).toHaveBeenCalledOnce();
+    expect(state.nodes[0].data.filePath).toContain('优化.txt');
+  });
+
   it('相同正文交由项目原件保存服务按内容复用，节点各自绑定同一路径', async () => {
     state.nodes = [node('甲', 'ai-markdown', '同一正文'), node('乙', 'ai-markdown', '同一正文')];
     mock.save.mockResolvedValue({ filePath: 'D:/data/project/甲.md' });

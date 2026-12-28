@@ -3,6 +3,9 @@ import { useAppStore } from '../../src/store/useAppStore';
 import { ImagePromptOverflowError } from '../../src/services/ai/imagePromptLimits';
 import type { StreamingCallOptions } from '../../src/services/ai/assistantStream';
 import { startImageOutpaint } from '../../src/services/imageOutpaintService';
+import * as files from '../../src/services/fileService';
+import * as fileCore from '../../src/services/fs/core';
+import { persistMissingNodeTextFiles } from '../../src/services/nodeTextFilePersistence';
 
 const mocks = vi.hoisted(() => ({ inspect: vi.fn(), execute: vi.fn(), stream: vi.fn(), model: vi.fn() }));
 vi.mock('../../src/services/ai/generateImage', () => ({ inspectImagePromptLength: mocks.inspect, generateImage: vi.fn(), generateImagesBatch: vi.fn() }));
@@ -130,6 +133,69 @@ describe('超长生图提示词的用户选择', () => {
     expect(mocks.execute).toHaveBeenCalledWith('image-node', undefined, undefined, undefined, undefined,
       { imagePromptResolution: { original: fullPrompt, replacement: '用户确认的精简描述' } });
     expect(useAppStore.getState().nodes.find((node) => node.id === optimization.id)?.data.output).toBe('用户确认的精简描述');
+  });
+
+  it.each(['确认', '重新优化', '取消', '生图失败'] as const)('%s 时只给最终优化正文补附件，生成交付前不改节点', async (action) => {
+    const { result } = await openChoice();
+    const writing = vi.spyOn(files, 'saveBinaryToProjectData').mockResolvedValue({
+      filePath: 'project/优化.txt', assetUrl: 'asset://project/优化.txt',
+    });
+    const desktop = vi.spyOn(fileCore, 'isTauriEnv').mockReturnValue(true);
+    const sync = vi.fn(async () => { await persistMissingNodeTextFiles(useAppStore.getState, () => true); });
+    useAppStore.setState({ syncGroupFiles: sync });
+    try {
+      await optimizeImagePrompt('general/text-model');
+      const id = getImagePromptOverflow()!.optimizationNodeId!;
+      await sync();
+      const final = action === '取消' ? '精简后的构图与风格' : '确认的第二稿';
+      if (action === '重新优化') {
+        await optimizeImagePrompt('general/text-model');
+        await sync();
+        expect(getImagePromptOverflow()?.optimizationNodeId).toBe(id);
+        expect(useAppStore.getState().nodes.filter((node) => node.type === 'ai-text')).toHaveLength(1);
+      }
+      expect(writing).not.toHaveBeenCalled();
+      if (action === '取消') {
+        closeImagePromptOverflow();
+        expect((await result).success).toBe(false);
+        expect(mocks.execute).not.toHaveBeenCalled();
+      } else {
+        let finish!: () => void;
+        mocks.execute.mockImplementationOnce(() => new Promise((resolve) => {
+          finish = () => resolve({ success: action !== '生图失败' });
+        }));
+        updateImagePromptOverflowPreview(final);
+        applyImagePromptOptimization();
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        await sync();
+        expect(writing).not.toHaveBeenCalled();
+        finish();
+        expect((await result).success).toBe(action !== '生图失败');
+      }
+      await vi.waitFor(() => expect(writing).toHaveBeenCalledOnce());
+      expect(new TextDecoder().decode(writing.mock.calls[0][0])).toBe(final);
+      expect(useAppStore.getState().nodes.find((node) => node.id === id)?.data).toMatchObject({
+        output: final, filePath: 'project/优化.txt',
+      });
+    } finally {
+      writing.mockRestore();
+      desktop.mockRestore();
+    }
+  });
+
+  it('手动编辑优化节点后，确认弹窗不能覆盖手稿或替换已关联文件', async () => {
+    const { result } = await openChoice();
+    const sync = vi.fn(async () => undefined);
+    useAppStore.setState({ syncGroupFiles: sync });
+    await optimizeImagePrompt('general/text-model');
+    const id = getImagePromptOverflow()!.optimizationNodeId!;
+    const manual = { output: '手稿', filePath: 'project/手稿.txt' };
+    useAppStore.getState().updateNodeDataTransient(id, manual);
+    updateImagePromptOverflowPreview('仅用于本次生图');
+    applyImagePromptOptimization();
+    await expect(result).resolves.toEqual({ success: true });
+    expect(useAppStore.getState().nodes.find((node) => node.id === id)?.data).toMatchObject(manual);
+    expect(sync).not.toHaveBeenCalled();
   });
 
   it('优化失败或结果仍超长时停在预览，不自动裁剪或生图', async () => {
