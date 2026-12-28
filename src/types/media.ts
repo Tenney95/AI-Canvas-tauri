@@ -37,12 +37,13 @@ export type MediaKind = 'image' | 'video' | 'audio';
 export type AudioGenerationPurpose = 'music' | 'speech';
 
 export type MediaDeliveryMode = 'chat' | 'canvas' | 'both';
-/** 新媒体回执只保存原目的地身份，不保存请求正文或凭据。 */
+/** 新媒体回执只保存原目的地身份与可选音频用途，不保存请求正文或凭据。 */
 export interface NativeMediaOrigin {
   conversationId: string;
   messageId: string;
   agentTaskId?: string;
   modelId?: string;
+  audioPurpose?: AudioGenerationPurpose;
   deliveryMode: MediaDeliveryMode;
 }
 

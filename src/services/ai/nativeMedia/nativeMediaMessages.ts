@@ -184,6 +184,7 @@ export async function projectNativeMediaMessages(conversationId?: string, histor
           canvasStatus: origin.deliveryMode === 'chat' ? 'none' : 'created',
           canvasNodeId: origin.deliveryMode === 'chat' ? undefined : record.nodeId, canvasError: undefined,
           mediaResult: { id: resultId, kind: record.category, deliveryMode: origin.deliveryMode, url, sourceUrl: resultRelativePath,
+            ...(record.category === 'audio' && origin.audioPurpose ? { audioPurpose: origin.audioPurpose } : {}),
             persistence: 'saved', prompt: '', modelId: origin.modelId ?? record.providerConfigId,
             provider: record.providerConfigId, createdAt: record.createdAt } });
         changedHistory = true;

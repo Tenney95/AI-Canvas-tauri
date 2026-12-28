@@ -203,8 +203,10 @@ export function validateNativeMediaTaskRecord(value: NativeMediaTaskRecord): Nat
   if (value.origin !== undefined && (!value.origin || !id(value.origin.conversationId) || !id(value.origin.messageId)
     || value.origin.agentTaskId !== undefined && !id(value.origin.agentTaskId)
     || value.origin.modelId !== undefined && !id(value.origin.modelId)
+    || value.origin.audioPurpose !== undefined && (value.category !== 'audio'
+      || (value.origin.audioPurpose !== 'music' && value.origin.audioPurpose !== 'speech'))
     || !['chat', 'canvas', 'both'].includes(value.origin.deliveryMode)
-    || Object.keys(value.origin).some((key) => !['conversationId', 'messageId', 'agentTaskId', 'modelId', 'deliveryMode'].includes(key)))) return fail('媒体原对话身份损坏');
+    || Object.keys(value.origin).some((key) => !['conversationId', 'messageId', 'agentTaskId', 'modelId', 'audioPurpose', 'deliveryMode'].includes(key)))) return fail('媒体原对话身份损坏');
   const fields = ['projectId', 'kind', 'operationId', 'ownerProjectId', 'canvasId', 'episodeId', 'projectEpoch', 'canvasEpoch',
     'sourceCanvasRevision', 'nodeId', 'targetNodeType', 'resultRootRef', 'namedRootVideo', 'namedRootVideoLabel', 'namedRootImageLabel', 'inputFingerprint', 'fingerprintScheme', 'requestFingerprint', 'submissionKind', 'syncDownload', 'localResult', 'localResults', 'completion', 'recovery', 'pollContext', 'apimartImageBatch', 'lateImageTaskIds', 'imageReference', 'providerConfigId', 'providerBase', 'protocolDigest', 'modelRef', 'origin', 'category', 'status', 'remoteTaskId', 'deliveryDigest', 'committedCanvasRevision', 'resultRelativePath',
     'lease', 'revision', 'createdAt', 'updatedAt'];

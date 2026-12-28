@@ -72,6 +72,18 @@ it('按原消息身份补投影并幂等，不创建画布节点', async () => {
   expect(fixture.messages[0]).toMatchObject({ mediaStatus: 'succeeded', canvasStatus: 'none',
     mediaResult: { id: `native-media-${op}`, persistence: 'saved', deliveryMode: 'chat' } });
 });
+it.each(['music', 'speech', undefined] as const)('单条音频消息保留原任务用途 %s，旧回执不补写默认值', async (audioPurpose) => {
+  const record = receipt({ category: 'audio', resultRelativePath: 'media/result.wav' });
+  if (audioPurpose) record.origin!.audioPurpose = audioPurpose;
+  fixture.read.mockResolvedValue({ records: [record] });
+  await projectNativeMediaMessages('original-conversation');
+  await projectNativeMediaMessages('original-conversation');
+  expect(fixture.update).toHaveBeenCalledTimes(1);
+  const result = fixture.messages[0].mediaResult;
+  expect(result?.kind).toBe('audio');
+  if (audioPurpose) expect(result?.audioPurpose).toBe(audioPurpose);
+  else expect(result).not.toHaveProperty('audioPurpose');
+});
 it('读取期间切集或当前为另一会话时不写入消息', async () => {
   fixture.lstat.mockImplementationOnce(async (path) => { fixture.active = false; return stats(path); });
   await projectNativeMediaMessages('original-conversation');

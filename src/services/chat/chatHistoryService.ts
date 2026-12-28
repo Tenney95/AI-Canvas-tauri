@@ -460,6 +460,7 @@ export async function projectNativeMediaMessageBatch(record: NativeMediaTaskReco
         canvasStatus: origin.deliveryMode === 'chat' ? 'none' as const : canvasNodeId ? 'created' as const : 'failed' as const,
         canvasNodeId, canvasError: origin.deliveryMode !== 'chat' && !canvasNodeId ? '原候选画布节点不可用，图片文件已保留' : undefined,
         mediaResult: { id: output.artifactId, kind: categories[ordinal], deliveryMode: origin.deliveryMode,
+          ...(categories[ordinal] === 'audio' && origin.audioPurpose ? { audioPurpose: origin.audioPurpose } : {}),
           url: output.relativePath, sourceUrl: output.relativePath, persistence: 'saved' as const, prompt: '',
           modelId: origin.modelId ?? record.providerConfigId, provider: record.providerConfigId, createdAt: record.updatedAt } };
       const next: ChatMessageRecord = ordinal ? { id: output.messageId, projectId: conversation.projectId, conversationId: origin.conversationId,

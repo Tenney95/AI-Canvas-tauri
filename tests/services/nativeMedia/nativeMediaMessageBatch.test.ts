@@ -109,6 +109,30 @@ it('通用混合媒体集合完整投影到原消息与稳定额外消息，类�
   expect(repeated.messages.some((message) => message.id === extraId)).toBe(false);
   expect(await all('messages')).toHaveLength(2);
 });
+it.each(['music', 'speech'] as const)('混合批次只为音频消息恢复原任务用途 %s，回读和重试保持一致', async (audioPurpose) => {
+  const record = io.records[0];
+  delete record.apimartImageBatch;
+  record.providerConfigId = 'provider';
+  record.modelRef = 'workflow/audio';
+  record.category = 'audio';
+  record.origin!.audioPurpose = audioPurpose;
+  record.localResults = [
+    { category: 'audio', relativePath: `media/${'a'.repeat(64)}.mp3`, sha256: 'a'.repeat(64), bytes: 12 },
+    { category: 'image', relativePath: `media/${'b'.repeat(64)}.png`, sha256: 'b'.repeat(64), bytes: 13 },
+    { category: 'audio', relativePath: `media/${'c'.repeat(64)}.wav`, sha256: 'c'.repeat(64), bytes: 14 },
+  ];
+  record.resultRelativePath = record.localResults[0].relativePath;
+  const project = () => projectNativeMediaMessageBatch(record, [undefined, undefined, undefined], () => true);
+  for (const created of [true, false]) {
+    const result = await project();
+    expect(result.created).toBe(created);
+    expect(result.messages.map((row) => row.mediaResult?.audioPurpose)).toEqual([audioPurpose, undefined, audioPurpose]);
+    expect(result.messages[1].mediaResult).not.toHaveProperty('audioPurpose');
+  }
+  const stored = await all('messages');
+  expect(stored).toHaveLength(3);
+  expect(stored.filter((row) => (row.mediaResult as { audioPurpose?: string }).audioPurpose === audioPurpose)).toHaveLength(2);
+});
 it('追加中途失败时原消息与收据整笔回滚', async () => {
   io.records[0].updatedAt = Number.MAX_SAFE_INTEGER;
   await expect(projectNativeMediaMessageBatch(io.records[0], [undefined, undefined], () => true)).rejects.toThrow('序号');

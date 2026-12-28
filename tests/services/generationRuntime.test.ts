@@ -63,6 +63,7 @@ vi.mock('../../src/services/ai/modelCatalog', () => ({
         : 'image',
     provider: modelRef.startsWith('runninghubwf/') ? 'runninghubwf' : modelRef.startsWith('runninghub/') ? 'runninghub' : modelRef.startsWith('general/') ? 'general' : 'openai',
     ...(modelRef.startsWith('runninghubwf/') ? { workflowId: modelRef.slice('runninghubwf/'.length) } : {}),
+    ...(modelRef === 'general/audio-music-only' ? { audioPurpose: 'music' } : {}),
   }),
 }));
 vi.mock('../../src/services/ai/generateImage', () => ({ generateImage: mocks.generateImage }));
@@ -447,6 +448,29 @@ describe('media generation project settings', () => {
       provider: 'general', model: 'general/audio-libapi', nodeId: 'audio-node',
       audioVoice: 'Chinese_Female_01', audioFormat: 'mp3', audioSpeed: 1.25, runninghubTaskContext: context,
     }), undefined, expect.any(Function));
+  });
+
+  it.each([
+    ['audio-any', 'music', 'music'],
+    ['audio-any', 'speech', 'speech'],
+    ['audio-music-only', undefined, 'music'],
+    ['audio-any', undefined, undefined],
+  ] as const)('新项目仅在来源记录中保留音频用途，模型 %s，指定 %s', async (id, audioPurpose, expected) => {
+    const context = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p', projectEpoch: 0,
+      canvasId: 'project-1', canvasEpoch: 0, canvasRevision: 0, episodeId: null, runtimeEpoch: 'run' };
+    Object.assign(mocks.storeState, { projectExecutionContext: context });
+    mocks.storeState.config.providers.audio = { name: '音频', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1' };
+    mocks.storeState.config.generalModels = [{ id, name: '音频模型', modelId: 'audio', category: 'audio', providerConfigId: 'audio' }];
+    const origin = { conversationId: 'conversation-1', messageId: 'msg', deliveryMode: 'chat' as const };
+    mocks.storeState.messages = [{ id: 'msg', conversationId: origin.conversationId, role: 'assistant', status: 'done',
+      timestamp: 1, content: '', agentTaskId: 'agent' }];
+    await runMediaGeneration({ kind: 'audio', prompt: '给风的信', modelRef: `general/${id}`, deliveryMode: 'chat',
+      audioPurpose, ...(audioPurpose === 'music' ? { musicTitle: '标题', musicLyrics: '测试歌词' } : {}) },
+    'project-1', undefined, undefined, { ...origin, projectId: 'project-1' });
+    expect(mocks.persistNativeMediaOrigin).toHaveBeenCalledOnce();
+    expect(mocks.persistNativeMediaOrigin.mock.calls[0][1]).toStrictEqual({
+      ...origin, modelId: `general/${id}`, agentTaskId: 'agent', ...(expected ? { audioPurpose: expected } : {}),
+    });
   });
 
   it('passes music title and literal lyrics for a message-only generation without RunningHub parameters', async () => {

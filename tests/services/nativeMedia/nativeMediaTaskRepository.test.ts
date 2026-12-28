@@ -7,7 +7,7 @@ import { createNativeProject, deleteNativeProject, saveNativeProjectView, readNa
   EPISODE_CONTENTS, RETIRED, REVISIONS, EXCHANGE, TRANSFER } from '../../../src/services/indexedDb/nativeProjectRepository';
 import { claimNativeMediaRecovery, isNativeMediaLeaseCurrent, listNativeMediaTasks, prepareNativeMediaTask, readAvailableNativeMediaTask,
   recordNativeMediaSubmission, assertNativeMediaResultRetention, assertNativeMediaPrepared,
-  reviewNativeMediaTask, failNativeMediaTask } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
+  reviewNativeMediaTask, failNativeMediaTask, validateNativeMediaTaskRecord } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
 import { retainNativeMediaOutputs } from '../../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { commitNativeMediaDelivery, commitNativeMediaMessageDelivery } from '../../../src/services/indexedDb/nativeMediaDelivery';
 import { bindNativeMediaOperationObserver, bindNativeMediaOrigin } from '../../../src/services/ai/nativeMedia/nativeMediaOrigin';
@@ -29,6 +29,26 @@ async function fixture() {
 }
 
 describe('新画布媒体回执账本', () => {
+  it.each(['music', 'speech', undefined] as const)('保存并回读音频来源 %s，兼容无用途的旧记录', async (purpose) => {
+    const context = await fixture(), nodeId = `media-message-${crypto.randomUUID()}`;
+    const origin = { conversationId: 'conversation', messageId: 'message', deliveryMode: 'chat' as const,
+      ...(purpose ? { audioPurpose: purpose } : {}) };
+    const unbind = bindNativeMediaOrigin(context.canvasId, nodeId, origin);
+    try {
+      const task = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId, category: 'audio',
+        providerConfigId: 'provider', providerBase: 'https://example.test', modelRef: 'general/audio', protocolDigest: 'c'.repeat(64),
+        submissionKind: 'sync', fingerprintScheme: 'media-input-v3', requestFingerprint: 'b'.repeat(64),
+        inputFingerprint: 'a'.repeat(64), sourceCanvasRevision: 0 }, { factory });
+      const stored = await readAvailableNativeMediaTask(context.projectId, context.canvasId, task.operationId, { factory });
+      expect(stored?.origin).toStrictEqual(origin);
+      for (const extra of [{ audioPurpose: 'other' }, { audioPurpose: null }, { musicLyrics: '不可保存' }]) {
+        const corrupt = { ...task, origin: { ...origin, ...extra } };
+        expect(() => validateNativeMediaTaskRecord(corrupt as typeof task)).toThrow('媒体原对话身份损坏');
+      }
+      const mixed = { ...task, category: 'image', origin: { ...origin, audioPurpose: 'music' } };
+      expect(() => validateNativeMediaTaskRecord(mixed as typeof task)).toThrow('媒体原对话身份损坏');
+    } finally { unbind(); }
+  });
   it.each([false, true])('先落盘原节点和操作，再等待助手回执；关联失败后关闭未提交的占位（批次 %s）', async (batch) => {
     const context = await fixture(), operationId = crypto.randomUUID(), nodeId = 'actual-output-node';
     const { canvas } = await saveNativeProjectView({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,

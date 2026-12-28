@@ -376,9 +376,11 @@ async function runClaimedMediaGeneration(
           && message.conversationId === runninghubTaskContext.conversationId)) throw new Error('原媒体输入、消息或画布已变化，未提交请求');
     });
     const message = state.messages.find((entry) => entry.id === runninghubTaskContext.messageId)!;
+    const audioPurpose = intent.kind === 'audio' ? intent.audioPurpose ?? model.audioPurpose : undefined;
     const origin = { conversationId: runninghubTaskContext.conversationId,
       messageId: runninghubTaskContext.messageId, ...(message.agentTaskId ? { agentTaskId: message.agentTaskId } : {}),
       modelId: model.configId,
+      ...(audioPurpose !== undefined ? { audioPurpose } : {}),
       deliveryMode: intent.deliveryMode };
     const { persistNativeMediaOrigin } = await import('./nativeMedia/nativeMediaOriginPersistence');
     await persistNativeMediaOrigin(context, origin); guard();
