@@ -51,6 +51,7 @@ import {
   type PreparedAgentToolCall,
 } from './toolRegistry';
 import { evaluateAgentToolPolicy, type AgentPolicyDecision } from './policyEngine';
+import { usesProjectVideoDefaults } from './mediaVideoDefaults';
 import {
   estimateModelMessagesTokens,
   resolveAssistantContextSpec,
@@ -967,6 +968,12 @@ export function resolveApprovalSelection(
       if (typeof value !== 'string' || !value.trim()) return deny('确认生成前必须选择一个可用模型');
       const modelRef = value.trim();
       selectedInput = { ...(prepared.input as Record<string, unknown>), modelRef };
+      if (inputRequest.mediaKind === 'video' && !usesProjectVideoDefaults(modelRef, useAppStore.getState())) {
+        // 只看原提案是否带有字段。显式值始终沿用审批时已校验的快照。
+        for (const key of ['aspectRatio', 'resolution', 'duration']) {
+          if (!call.input || typeof call.input !== 'object' || !Object.hasOwn(call.input, key)) delete selectedInput[key];
+        }
+      }
       request = { ...inputRequest, selectedModelRef: modelRef };
     } else {
       return deny('不支持的审批输入类型，请重新提出操作');

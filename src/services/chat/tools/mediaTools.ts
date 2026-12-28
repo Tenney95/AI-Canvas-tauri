@@ -46,6 +46,7 @@ import { canResumeMediaTask, getPendingTasksForProject, isMediaTaskPausedError, 
 import { completeCanvasDerivation, isCanvasDerivationFresh } from '../../canvasDerivationGuard';
 import { recordMcpOperationProgress } from '../../mcp/mcpOperationService';
 import { generationInputSnapshot } from '../canvasNodeVersion';
+import { usesProjectVideoDefaults } from '../mediaVideoDefaults';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { listNativeMediaTasks, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { nativeImageBatchSummary } from '../../ai/nativeMedia/nativeImageBatch';
@@ -235,19 +236,7 @@ function resolveMediaToolInput(
       ...(resolution !== undefined ? { resolution } : {}),
     };
   }
-  if (input.kind !== 'video') return resolved;
-  const selectedModel = modelRef
-    ? findMediaModelOption(
-      modelRef,
-      store.config.generalModels ?? [],
-      store.config,
-      store.workflows,
-    )
-    : undefined;
-  // 自定义 API 的缺省值由该模型 capability / 上游接口决定，不能套用项目里为内置模型
-  // 保存的 16:9、1080p、10 秒等偏好。用户本轮显式传入的值已经保留在 resolved 中。
-  if (selectedModel?.provider === 'general' && !selectedModel.workflowId) return resolved;
-  if (selectedModel && ['runninghubwf', 'runninghub', 'workflow-api'].includes(selectedModel.provider)) return resolved;
+  if (input.kind !== 'video' || !usesProjectVideoDefaults(modelRef, store)) return resolved;
   const defaults = projectSettings?.generation;
   if (defaults?.videoAspectRatio !== undefined) resolved.aspectRatio ??= defaults.videoAspectRatio;
   if (defaults?.videoResolution !== undefined) resolved.resolution ??= defaults.videoResolution;

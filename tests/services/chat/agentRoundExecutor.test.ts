@@ -1207,6 +1207,61 @@ describe('agent round executor', () => {
     expect(execute).toHaveBeenCalledWith(expect.objectContaining({ mode: 'collaborative' }), expect.objectContaining({ modelRef: 'general/audit-style' }));
   });
 
+  it.each([
+    { entry: 'round', fields: {} },
+    { entry: 'round', fields: { aspectRatio: '16:9', duration: 7 } },
+    { entry: 'registered', fields: { resolution: '720p', generateAudio: false } },
+  ])('omits only inherited video fields when approving a custom model via $entry with $fields', async ({ entry, fields }) => {
+    const execute = arrangeMedia('video');
+    useAppStore.getState().updateConversation('conversation-1', { agentMode: 'collaborative' });
+    useAppStore.setState((state) => ({
+      projects: state.projects.map((project) => ({ ...project, settings: {
+        generation: { videoAspectRatio: '16:9', videoResolution: '1080p', videoDuration: 10 },
+      } })),
+    }));
+    const input = { kind: 'video', prompt: 'a cat', deliveryMode: 'chat', ...fields };
+    const call = { callId: 'video-approval', toolId: 'media_generate', input };
+    const modelRef = 'general/audit-style';
+    const waitForApproval = vi.fn(async () => ({ approved: true, inputValues: { modelRef } }));
+    if (entry === 'round') {
+      arrangeCalls([call]);
+      await runRound(undefined, {}, waitForApproval);
+    } else {
+      transitionAgentTask('task-round', 'planning');
+      await executeRegisteredAgentToolCall({ taskId: 'task-round', call, signal: new AbortController().signal,
+        transitionTask: transitionAgentTask, waitForApproval });
+    }
+    expect(waitForApproval).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'collaborative' }), { ...input, modelRef });
+  });
+
+  it('keeps the approved built-in video defaults even if project preferences change during approval', async () => {
+    const execute = arrangeMedia('video');
+    useAppStore.getState().updateConversation('conversation-1', { agentMode: 'collaborative' });
+    useAppStore.setState((state) => ({
+      config: { ...state.config, providers: { ...state.config.providers,
+        volcengine: { name: 'Volcengine', apiKey: 'test-only-key', baseUrl: 'https://example.invalid' },
+      } },
+      projects: state.projects.map((project) => ({ ...project, settings: {
+        generation: { videoAspectRatio: '16:9', videoResolution: '720p', videoDuration: 10 },
+      } })),
+    }));
+    const input = { kind: 'video', prompt: 'a cat', deliveryMode: 'chat' };
+    const modelRef = 'volcengine/doubao-seedance-2-5-260628';
+    arrangeCalls([{ callId: 'video-builtin', toolId: 'media_generate', input }]);
+    await runRound(undefined, {}, async () => {
+      useAppStore.setState((state) => ({
+        projects: state.projects.map((project) => ({ ...project, settings: {
+          generation: { videoAspectRatio: '9:16', videoResolution: '480p', videoDuration: 5 },
+        } })),
+      }));
+      return { approved: true, inputValues: { modelRef } };
+    });
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      ...input, modelRef, aspectRatio: '16:9', resolution: '720p', duration: 10,
+    });
+  });
+
   it('does not replace an unavailable default model with an arbitrary model', async () => {
     const execute = arrangeMedia();
     useAppStore.setState((state) => ({ projects: state.projects.map((project) => ({
