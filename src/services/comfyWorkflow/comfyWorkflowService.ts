@@ -192,6 +192,16 @@ type ComfyNodeInputSpecs = Record<string, ComfyInputSpec>;
 
 const nodeInputSpecCache = new Map<string, { fetchedAt: number; specs: Promise<ComfyNodeInputSpecs | null> }>();
 
+/** SeedVC 面板只覆盖布尔量和数值，按目标节点声明核对原值，不做类型转换。 */
+function acceptsSeedVCValue(spec: ComfyInputSpec | undefined, value: unknown): boolean {
+  if (!spec) return false;
+  if (spec.options && !spec.options.includes(value)) return false;
+  if (typeof value === 'boolean') return spec.type === 'BOOLEAN' || !!spec.options;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+  if (!spec.options && spec.type !== 'FLOAT' && !(spec.type === 'INT' && Number.isSafeInteger(value))) return false;
+  return (spec.min === undefined || value >= spec.min) && (spec.max === undefined || value <= spec.max);
+}
+
 /** /object_info/{class} 兼容旧选项数组与显式 COMBO.options，保留其他字段的原声明。 */
 function parseNodeInputSpecs(payload: unknown, classType: string): ComfyNodeInputSpecs | null {
   const groups = (payload as Record<string, { input?: Record<string, Record<string, unknown>> }> | null)
@@ -765,10 +775,7 @@ async function submitComfyUIWorkflow(
       const specs = await fetchNodeInputSpecs(baseUrl, String(workflowObj[qwen.conversionNodeId!].class_type));
       if (!specs) throw new Error('无法读取 SeedVC 参数声明，请确认目标 ComfyUI 已安装转换节点，或恢复工作流默认参数');
       for (const field of changed) {
-        const spec = specs[field.key];
-        const value = overrides[field.id];
-        if (!spec || (typeof value === 'number' && ((spec.min !== undefined && value < spec.min)
-          || (spec.max !== undefined && value > spec.max)))) {
+        if (!acceptsSeedVCValue(specs[field.key], overrides[field.id])) {
           throw new Error(`${field.label}不符合目标 ComfyUI 的参数范围`);
         }
       }

@@ -749,6 +749,59 @@ describe('内置 Qwen3 音频工作流', () => {
     expect(workflow.fileContent).toBe(source);
   });
 
+  it.each([
+    { key: 'pitch_shift', value: -3, declaration: ['BOOLEAN'] },
+    { key: 'length_adjust', value: 1.17, declaration: ['INT', { min: 0, max: 4 }] },
+    { key: 'auto_f0_adjust', value: false, declaration: ['FLOAT', { min: 0, max: 1 }] },
+    { key: 'cfg_rate', value: 1, declaration: ['STRING'] },
+    { key: 'diffusion_steps', value: 30, declaration: ['COMBO', { options: [1, 2] }] },
+    { key: 'peak_protection', value: true, declaration: [] },
+  ])('SeedVC 的 $key 与目标声明不兼容时，在上传参考音频前拒绝', async ({ key, value, declaration }) => {
+    const workflow = install(ids[2]);
+    const oldUrl = mocks.storeState.config.comfyUIUrl;
+    mocks.storeState.config.comfyUIUrl = `http://seedvc-type-${key.replaceAll('_', '-')}.test:8188`;
+    const fallback = mocks.corsSafeFetch.getMockImplementation()!;
+    mocks.corsSafeFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/object_info/SeedVCVoiceConversion')) return jsonResponse({
+        SeedVCVoiceConversion: { input: { optional: { [key]: declaration } } },
+      });
+      return fallback(url, init);
+    });
+    try {
+      await expect(executeComfyUIAudioGenerate({ prompt: '正文', model: 'wf', provider: 'comfyui', workflowId: workflow.id,
+        audioSpeechSettings: { qwen: { [workflow.id]: { [`conversion.${key}`]: value } } },
+      }, undefined, [reference])).rejects.toThrow('不符合目标 ComfyUI');
+      expect(mocks.corsSafeFetch.mock.calls.every(([url]) => String(url).includes('/object_info/'))).toBe(true);
+    } finally { mocks.storeState.config.comfyUIUrl = oldUrl; }
+  });
+
+  it('SeedVC 兼容数值和布尔声明、两种选项格式，原样提交零和 false', async () => {
+    const workflow = install(ids[2]);
+    const oldUrl = mocks.storeState.config.comfyUIUrl;
+    mocks.storeState.config.comfyUIUrl = 'http://seedvc-compatible.test:8188';
+    const fallback = mocks.corsSafeFetch.getMockImplementation()!;
+    mocks.corsSafeFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/object_info/SeedVCVoiceConversion')) return jsonResponse({
+        SeedVCVoiceConversion: { input: {
+          required: { pitch_shift: ['FLOAT', { min: -1, max: 1 }], length_adjust: ['INT'], auto_f0_adjust: ['BOOLEAN'] },
+          optional: { peak_protection: [[true, false]], diffusion_steps: ['COMBO', { options: [10, 20] }] },
+        } },
+      });
+      return fallback(url, init);
+    });
+    try {
+      await executeComfyUIAudioGenerate({ prompt: '正文', model: 'wf', provider: 'comfyui', workflowId: workflow.id,
+        audioSpeechSettings: { qwen: { [workflow.id]: {
+          'conversion.pitch_shift': 0, 'conversion.length_adjust': 1, 'conversion.auto_f0_adjust': false,
+          'conversion.peak_protection': false, 'conversion.diffusion_steps': 10,
+        } } },
+      }, undefined, [reference]);
+      expect(submittedWorkflow()['6'].inputs).toMatchObject({
+        pitch_shift: 0, length_adjust: 1, auto_f0_adjust: false, peak_protection: false, diffusion_steps: 10,
+      });
+    } finally { mocks.storeState.config.comfyUIUrl = oldUrl; }
+  });
+
   it.each(['out-of-range', 'unavailable'])('SeedVC 声明 %s 时阻止无效面板参数提交', async (scenario) => {
     const workflow = install(ids[2]);
     const oldUrl = mocks.storeState.config.comfyUIUrl;
