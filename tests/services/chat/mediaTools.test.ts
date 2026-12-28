@@ -1009,6 +1009,28 @@ describe('media_generate display parameters', () => {
     if (prepared.ok) expect(prepared.prepared.input).toMatchObject({ modelRef: 'general/video-default' });
   });
 
+  it.each([
+    ['music', 'gpt-4o-mini-tts', 'flowmusic', '旁白'],
+    ['speech', 'flowmusic', 'gpt-4o-mini-tts', '配乐'],
+    ['music', 'gpt-4o-mini-tts', 'flowmusic', '开场'],
+  ] as const)('matches %s before ranking audio models by default and prompt (%s, %s, %s)', (audioPurpose, fallback, expected, prompt) => {
+    useAppStore.setState((state) => ({
+      config: { ...state.config, providers: { apimart: {
+        name: 'APIMart', apiKey: 'test-only-key', selectedModels: [
+          { id: 'gpt-4o-mini-tts', provider: 'apimart', category: 'audio', name: 'TTS', description: '旁白' },
+          { id: 'flowmusic', provider: 'apimart', category: 'audio', name: 'Music', description: '配乐' },
+        ],
+      } } },
+      projects: state.projects.map((project) => ({ ...project, settings: {
+        modelAutoRouting: true, defaultModels: { audio: `apimart/${fallback}` },
+      } })),
+    }));
+    const prepared = prepareAgentToolCall({
+      callId: 'auto-audio', toolId: 'media_generate', input: { kind: 'audio', prompt, deliveryMode: 'chat', audioPurpose },
+    }, { ...context, mode: 'autonomous' });
+    expect(prepared.ok && prepared.prepared.input).toMatchObject({ modelRef: `apimart/${expected}`, audioPurpose });
+  });
+
   it('autonomous routing ranks user model descriptions and overrides the default', () => {
     useAppStore.setState((state) => ({
       config: {

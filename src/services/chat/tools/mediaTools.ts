@@ -210,7 +210,8 @@ function resolveMediaToolInput(
       store.config.generalModels ?? [],
       store.config,
       store.workflows,
-    ).filter((option) => option.mediaKind === input.kind);
+    ).filter((option) => option.mediaKind === input.kind
+      && (input.kind !== 'audio' || !input.audioPurpose || !option.audioPurpose || option.audioPurpose === input.audioPurpose));
     const ranked = options.map((option) => {
       const description = `${option.label} ${option.description ?? ''}`.toLowerCase();
       const relevance = terms.reduce((score, term) => score + (description.includes(term) ? 1 : 0), 0);
