@@ -52,7 +52,7 @@ import { waitForPendingNodeFileDeletions } from '../services/fs/trash';
 import { resolveProjectModelSettings, withProjectTextModel } from '../services/projectModelSettings';
 import { configValuesEqual } from '../services/configPatch';
 import { isRegisteredFolderProject } from '../services/projectStore/registryCache';
-import { closeActiveFolderProject } from '../services/projectStore/folderProjectRepository';
+import { closeActiveFolderProject, readFolderProjectOverview } from '../services/projectStore/folderProjectRepository';
 
 export type {
   EpisodeCreativeWriteOptions, EpisodeAssetRosterWriteOptions, SeriesInfoWriteOptions,
@@ -173,6 +173,32 @@ async function loadProjectCatalog(nativeProjectId?: string) {
   return { projects: projects.sort((a, b) => b.updatedAt - a.updatedAt), native };
 }
 
+/** 仅目录的上次画布过时时，复核刚读到的作品版本与全部画布归属，不重新选择目标。 */
+async function verifyFolderCanvasSelection(entry: NativeCatalog, selection: NativeLoaded['selection'], assertCurrent: () => void) {
+  assertCurrent();
+  const overview = await readFolderProjectOverview(entry.project.id);
+  assertCurrent();
+  const { canvas, project } = selection;
+  if (!overview || !canvas || overview.meta.projectId !== project.id || overview.meta.epoch !== project.epoch
+    || overview.meta.changeRevision !== selection.changeRevision || !configValuesEqual(overview.project, project)
+    || !configValuesEqual([...overview.episodes].sort((a, b) => a.orderRank - b.orderRank), selection.episodes)) {
+    throw new Error('新项目正文与导航身份不一致');
+  }
+  const remaining = new Set(entry.canvasIds);
+  const episodes = new Map(entry.episodes.map((episode) => [episode.canvasId, episode.id]));
+  for (const item of overview.canvases) {
+    if (!remaining.delete(item.id) || item.projectId !== project.id || item.episodeId !== (episodes.get(item.id) ?? null)) {
+      throw new Error('项目画布身份已变化');
+    }
+    if (item.id === canvas.id && (canvas.projectId !== project.id || item.episodeId !== canvas.episodeId
+      || item.episodeId !== (selection.episode?.id ?? null) || item.storageRootRef !== canvas.storageRootRef
+      || item.epoch !== canvas.epoch || item.revision !== canvas.revision || item.revisionScope !== canvas.revisionScope)) {
+      throw new Error('项目画布身份已变化');
+    }
+  }
+  if (remaining.size) throw new Error('项目画布身份已变化');
+}
+
 async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet, entry: NativeCatalog,
   targetId: string, assertCurrent: () => void, preserveHistory = false, previousView?: NativeRuntime): Promise<string> {
   const isFolderProject = isRegisteredFolderProject(entry.project.id);
@@ -205,7 +231,14 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
   if (!loaded || (loaded.selection.canvas?.id ?? null) !== binding.canvasId) throw new Error('项目画布身份已变化');
   const canvas = loaded.selection.canvas;
   const activeId = canvas?.id ?? entry.project.id;
-  const projected = hydrateNativeProjectView(entry, loaded);
+  const lastOpenedCanvasId = loaded.selection.project.lastOpenedCanvasId;
+  const recheckLastCanvas = isFolderProject && canvas?.id === targetId
+    && entry.project.lastOpenedCanvasId !== lastOpenedCanvasId
+    && [entry.project.lastOpenedCanvasId, lastOpenedCanvasId].every((id) => id == null || entry.canvasIds.includes(id));
+  // 先用正文中的上次画布补齐临时投影，其它字段仍按原规则严格比对。复核成功前不应用投影。
+  const projected = hydrateNativeProjectView(recheckLastCanvas
+    ? { ...entry, project: { ...entry.project, lastOpenedCanvasId } } : entry, loaded);
+  if (recheckLastCanvas) await verifyFolderCanvasSelection(entry, loaded.selection, assertCurrent);
   const selected = projected.find((item) => item.id === activeId);
   if (!selected) throw new Error('新项目画布身份已变化');
   const data = await restoreProjectRecord({ ...selected, nodes: canvas?.nodes ?? [], edges: canvas?.edges ?? [], groups: canvas?.groups ?? [],

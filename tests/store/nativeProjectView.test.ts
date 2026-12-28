@@ -238,6 +238,80 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     } finally { database.close(); }
   }
 
+  async function lastCanvasFixture(folder = true) {
+    const initial = await createNativeProject({ projectId, name: '复核导航', kind: 'series' });
+    const first = await createNativeEpisode({ projectId, expectedProjectEpoch: initial.project.epoch,
+      episodeId: episodeA, canvasId: canvasA, name: '第一集' });
+    const aggregate = await createNativeEpisode({ projectId, expectedProjectEpoch: first.project.epoch,
+      episodeId: episodeB, canvasId: canvasB, name: '第二集' });
+    const store = fixtureStore(aggregate);
+    const navigation = await import('../../src/services/nativeProjectNavigation');
+    const loaded = (await navigation.readNativeProjectView(projectId, canvasB))!;
+    const { selection } = loaded;
+    selection.project = { ...selection.project, lastOpenedCanvasId: canvasA };
+    const entry = { dataModel: 'native' as const, project: { ...selection.project, lastOpenedCanvasId: canvasB },
+      episodes: structuredClone(selection.episodes), episodeIds: [episodeA, episodeB], canvasIds: [canvasA, canvasB] };
+    const overview = {
+      project: structuredClone(selection.project), episodes: structuredClone(selection.episodes).reverse(),
+      canvases: structuredClone(aggregate.canvases).reverse(),
+      meta: { projectId, changeRevision: selection.changeRevision, epoch: selection.project.epoch, schemaVersion: 2, appVersion: 'fixture' },
+    };
+    vi.spyOn(await import('../../src/services/projectModelRouter'), 'listProjectCatalog').mockResolvedValue([entry]);
+    vi.spyOn(await import('../../src/services/projectStore/registryCache'), 'isRegisteredFolderProject')
+      .mockImplementation((id) => folder && id === projectId);
+    vi.spyOn(await import('../../src/services/indexedDb/nativeProjectRepository'), 'listNativeProjectPendingTransfers').mockResolvedValue([]);
+    vi.spyOn(await import('../../src/services/projectStore/folderMediaRelocations'), 'projectFolderRelocations').mockResolvedValue(false);
+    const read = vi.spyOn(navigation, 'readNativeProjectView').mockResolvedValue(loaded);
+    const check = vi.spyOn(await import('../../src/services/projectStore/folderProjectRepository'), 'readFolderProjectOverview')
+      .mockResolvedValue(overview);
+    return { store, entry, overview, read, check };
+  }
+
+  it('目录仅上次画布不同，复核目标作品一次后仍打开指定分集', async () => {
+    const { store, entry, read, check } = await lastCanvasFixture();
+    await expect(store.getState().switchProject(canvasB)).resolves.toBe(canvasB);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith(projectId);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(entry.project.lastOpenedCanvasId).toBe(canvasB);
+    expect(store.getState().projectExecutionContext).toMatchObject({ projectId, episodeId: episodeB, canvasId: canvasB });
+  });
+
+  it.each(['一致', '非目录', '工程字段', '过期画布越界', '分集变化'] as const)('上次画布复核不额外读取%s的目录', async (condition) => {
+    const { store, entry, check } = await lastCanvasFixture(condition !== '非目录');
+    if (condition === '一致') entry.project.lastOpenedCanvasId = canvasA;
+    if (condition === '工程字段') entry.project.epoch++;
+    if (condition === '过期画布越界') entry.project.lastOpenedCanvasId = '不属于本剧';
+    if (condition === '分集变化') entry.episodes[0].name = '其他集名';
+    await expect(store.getState().switchProject(canvasB)).resolves.toBe(condition === '一致' ? canvasB : undefined);
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it.each(['取消切换', '缺失', '版本', '作品身份', '作品设置', '上次画布', '分集', '当前集归属', '其它集归属', '画布版本', '成员缺失', '成员重复'] as const)(
+    '上次画布复核中遇到%s时保持原视图', async (change) => {
+      const { store, check, overview } = await lastCanvasFixture();
+      const controller = new AbortController();
+      const canvas = overview.canvases.find((item) => item.id === canvasB)!;
+      const other = overview.canvases.find((item) => item.id === canvasA)!;
+      if (change === '取消切换') check.mockImplementationOnce(async () => { controller.abort(); return overview; });
+      if (change === '缺失') check.mockResolvedValueOnce(null);
+      if (change === '版本') overview.meta.changeRevision++;
+      if (change === '作品身份') overview.meta.projectId = '其他作品';
+      if (change === '作品设置') overview.project.name = '作品名已改';
+      if (change === '上次画布') overview.project.lastOpenedCanvasId = canvasB;
+      if (change === '分集') overview.episodes[0].name = '分集名已改';
+      if (change === '当前集归属') canvas.episodeId = episodeA;
+      if (change === '其它集归属') other.projectId = '其他作品';
+      if (change === '画布版本') canvas.revision++;
+      if (change === '成员缺失') overview.canvases = [canvas];
+      if (change === '成员重复') overview.canvases = [canvas, canvas];
+      await expect(store.getState().switchProject(canvasB, { signal: controller.signal })).resolves.toBeUndefined();
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(store.getState().currentProjectId).toBeNull();
+      expect(store.getState().loadConversationsForProject).not.toHaveBeenCalled();
+    },
+  );
+
   it('换集只构建目标作品的列表，同时重新核对其他作品的素材目录', async () => {
     const { store } = await fixture();
     const other = await createNativeProject({ name: '其他作品' });
