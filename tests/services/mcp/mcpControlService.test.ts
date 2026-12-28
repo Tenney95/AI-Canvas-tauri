@@ -809,6 +809,40 @@ describe('MCP control service', () => {
 });
 
 describe('MCP versioned execution context', () => {
+  it.each(['direct', 'typed', 'episode', 'project', 'episode-project', 'episode-context'])(
+    'delivers only the current project settings receipt after a native save (%s)', async (route) => {
+    const episodeId = route.startsWith('episode') ? 'ep-a' : null;
+    const before = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'original',
+      projectId: 'owner', projectEpoch: 7, canvasId: 'project-mcp', episodeId, canvasEpoch: 1, canvasRevision: 0 } as const;
+    const after = { ...before, runtimeEpoch: 'saved', projectEpoch: episodeId ? 7 : 8 };
+    const project = { ...useAppStore.getState().projects[0], nativeView: { projectId: before.projectId, canvasId: before.canvasId,
+      episodeId, episodeRevision: 2, episodeContentRevision: 3 } };
+    const settings = { modelAutoRouting: true };
+    const save = vi.fn(async () => {
+      const updated = { ...project, settings, nativeView: { ...project.nativeView, episodeRevision: 3 } };
+      useAppStore.setState({ projectExecutionContext: after, projects: [updated] });
+      return true;
+    });
+    useAppStore.setState({ projects: [project], projectExecutionContext: before, updateProjectSettings: save });
+    const expectedContext = route.endsWith('project') ? captureLegacyProjectExpectedContext(useAppStore.getState(), 'project')
+      : route === 'episode-context' ? captureLegacyEpisodeContext(useAppStore.getState(), 'ep-a', { includeContentRevision: true })
+        : before;
+    expect(expectedContext).toBeTruthy();
+    const request = { schemaVersion: 2, name: 'project_update_settings', arguments: { settings }, expectedContext };
+    const result = route === 'direct' ? await mcpCall(request.name, request.arguments) : await mcpCall('tools_call', request);
+    expect(save).toHaveBeenCalledOnce();
+    expect(result.isError).toBe(false);
+    expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"modelAutoRouting":true') });
+    const task = useAppStore.getState().agentTasks[0];
+    expect(task).toMatchObject({ status: 'completed', projectScope: expectedContext });
+    expect(JSON.stringify(task)).not.toContain('projectSettingsDelivery');
+    expect(task.steps.some((step) => step.toolCall?.resultReference)).toBe(false);
+    const stale = await mcpCall('tools_call', request, 'settings:stale');
+    expect(stale.isError).toBe(true);
+    expect(JSON.stringify(stale)).toContain('CONTEXT_REFRESH_REQUIRED');
+    expect(save).toHaveBeenCalledOnce();
+  });
+
   it('permits explicit deleted receipt auditing with a fresh global context without creating a scope task', async () => {
     useAppStore.setState({ currentProjectId: null });
     const operations = await import('../../../src/services/mcp/mcpOperationService');

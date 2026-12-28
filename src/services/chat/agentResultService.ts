@@ -1,13 +1,14 @@
 /** 大工具结果的有界缓存与显式项目派生产物；网页/文件正文从不落盘。 */
 import { useAppStore } from '../../store/useAppStore';
 import type { AgentResultPage, AgentResultPolicy, AgentResultReference, AgentResultScope } from '../../types/agentResult';
+import type { CanvasContext, EpisodeContext } from '../../types/project';
 import { readVerifiedProjectFile, sha256Hex, writeImmutableProjectFile } from '../fs/projectFiles';
 import { sanitizeDomainText } from './subAgentMaterials';
 import { isGeneralAssistantScope } from './assistantScope';
 import { isMcpGlobalContext } from '../mcp/mcpSettingsScope';
 import { isWorkbenchAgentTaskInScope, isWorkbenchTeamTaskInScope } from '../episodeWorkspaceScope';
 import { assertAgentProjectContext, captureAgentProjectScope } from './agentProjectContext';
-import { ProjectExecutionContextError } from '../projectExecutionContext';
+import { captureLegacyCanvasContext, captureLegacyEpisodeContext, isProjectExpectedContextCurrent, ProjectExecutionContextError } from '../projectExecutionContext';
 import { getAgentTool, prepareAgentToolCall, type AgentToolContext } from './toolRegistry';
 import { evaluateAgentToolPolicy } from './policyEngine';
 import { configValuesEqual } from '../configPatch';
@@ -144,14 +145,64 @@ function boundedPreview(text: string): string {
   return `${text.slice(0, 4500)}\n…（中间内容已省略，按 resultId 分段读取）…\n${text.slice(-1200)}`;
 }
 
+interface ProjectSettingsDelivery {
+  before: CanvasContext;
+  episode?: EpisodeContext;
+  saved: CanvasContext;
+}
+
+/** 工程或分集条件不含完整画布身份。执行前单独保留版本，不保留工程数据。 */
+export function captureProjectSettingsOrigin(): Omit<ProjectSettingsDelivery, 'saved'> | undefined {
+  const state = useAppStore.getState();
+  const before = captureLegacyCanvasContext(state);
+  if (before?.modelGeneration !== 1 || !before.runtimeEpoch) return;
+  if (!before.episodeId) return { before };
+  const episode = captureLegacyEpisodeContext(state, before.episodeId, { includeContentRevision: true });
+  if (episode) return { before, episode };
+}
+
+/** 只核验本次 MCP 设置写入的交付目标，不更新任务的原始执行条件。 */
+export function assertProjectSettingsDelivery(scope: AgentResultScope & Partial<AgentToolContext>,
+  { before, episode, saved }: ProjectSettingsDelivery): void {
+  const task = scopeTask(scope);
+  const original = scope.projectScope;
+  const state = useAppStore.getState();
+  if (!scope.mcpSessionId || !scope.signal || scope.signal.aborted || scope.conversationId !== `mcp-control-${scope.projectId}`
+    || scope.mode !== 'autonomous' || task.mode !== 'autonomous'
+    || !configValuesEqual(task.projectScope, original) || !configValuesEqual(task.executionContext, scope.executionContext)
+    || !original || before.modelGeneration !== 1 || before.canvasId !== scope.projectId
+    || !before.runtimeEpoch || !saved.runtimeEpoch || saved.runtimeEpoch === before.runtimeEpoch
+    || !isProjectExpectedContextCurrent({ ...before, runtimeEpoch: saved.runtimeEpoch,
+      projectEpoch: before.projectEpoch + (before.episodeId ? 0 : 1) }, saved)
+    || !isProjectExpectedContextCurrent(saved, state)
+    || (episode?.episodeId ?? null) !== before.episodeId
+    || (episode && !isProjectExpectedContextCurrent({ ...episode, runtimeEpoch: saved.runtimeEpoch,
+      episodeRevision: episode.episodeRevision + 1 }, state))) {
+    throw new ProjectExecutionContextError();
+  }
+  for (const expected of [original, scope.executionContext]) {
+    if (expected && !isProjectExpectedContextCurrent(expected, expected.kind === 'episode' && episode ? episode : before)) {
+      throw new ProjectExecutionContextError();
+    }
+  }
+}
+
 export async function captureAgentResult(input: {
   scope: AgentResultScope; toolId: string; text: string; policy?: AgentResultPolicy;
+  projectSettingsDelivery?: ProjectSettingsDelivery;
   /** 仅宿主确认的导航/结构工具可在有意改变目标后返回有界结果。 */
   navigationContextChange?: boolean;
 }): Promise<{ modelContent: string; reference?: AgentResultReference; truncated: boolean }> {
   const lease = beginResultLease(input.scope);
   try {
   const text = sanitizeDomainText(input.text);
+  if (input.projectSettingsDelivery) {
+    if (input.toolId !== 'project_update_settings' || !input.policy?.authorize?.()) throw new ProjectExecutionContextError();
+    assertProjectSettingsDelivery(input.scope, input.projectSettingsDelivery);
+    lease.assert();
+    // 旧任务不能据此再取结果，MCP 的正文由原有响应通道交付。
+    return { modelContent: text.slice(0, AGENT_RESULT_PREVIEW_CHARS), truncated: text.length > AGENT_RESULT_PREVIEW_CHARS };
+  }
   if (input.navigationContextChange) {
     if (!/^(?:project_(?:create|open|switch|delete|rename)|episode_(?:move|delete)|series_split_episodes)$/.test(input.toolId)) {
       throw new Error('该工具不能绕过原项目上下文');

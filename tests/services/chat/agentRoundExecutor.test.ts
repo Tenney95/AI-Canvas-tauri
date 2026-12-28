@@ -226,6 +226,53 @@ it('does not call the model when the execution persistence barrier fails', async
   } finally { saving.mockRestore(); warning.mockRestore(); }
 });
 
+it.each(['saved', 'other-tool', 'failed', 'wrong-effect', 'no-session', 'other-chat', 'after-capture', 'after-event'])(
+  'limits native settings delivery to the successful MCP call and its own saved version (%s)', async (scenario) => {
+    const before = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'before',
+      projectId: 'owner', projectEpoch: 2, canvasId: 'project-1', episodeId: null, canvasEpoch: 1, canvasRevision: 0 } as const;
+    const saved = { ...before, runtimeEpoch: 'after', projectEpoch: 3 };
+    const task = { ...createTask(), projectScope: before, status: 'running' as const,
+      conversationId: scenario === 'other-chat' ? 'conversation-1' : 'mcp-control-project-1' };
+    useAppStore.setState({ agentTasks: [task], projectExecutionContext: before });
+    const id = scenario === 'other-tool' ? 'project_other_settings' : 'project_update_settings';
+    const execute = vi.fn(async () => {
+      useAppStore.setState({ projectExecutionContext: saved });
+      return { status: scenario === 'failed' ? 'error' as const : 'success' as const, summary: '设置回执',
+        modelContent: '仅限本次请求的设置内容', projectSettingsDeliveryCanvas: saved };
+    });
+    registerAgentTool({ id, title: '设置', description: '设置', effect: scenario === 'wrong-effect' ? 'file_write' : 'config_write',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false }, execute });
+    const advance = () => useAppStore.setState({ projectExecutionContext: { ...saved, runtimeEpoch: 'again' } });
+    const capture = resultService.captureAgentResult;
+    if (scenario === 'after-capture') vi.spyOn(resultService, 'captureAgentResult').mockImplementation(async (request) => {
+      const result = await capture(request);
+      advance();
+      return result;
+    });
+    const unsubscribe = subscribeAgentLifecycle((event) => {
+      if (scenario === 'after-event' && event.type === 'tool.execution' && event.phase === 'end') advance();
+    });
+    try {
+      const result = await executeRegisteredAgentToolCall({ taskId: task.id, call: { callId: 'settings', toolId: id, input: {} },
+        mcpSessionId: scenario === 'no-session' ? undefined : 'session', policyMode: 'autonomous',
+        signal: new AbortController().signal, transitionTask: transitionAgentTask, waitForApproval: async () => ({ approved: true }) });
+      expect(execute).toHaveBeenCalledOnce();
+      const live = useAppStore.getState().agentTasks[0];
+      expect(live.projectScope).toEqual(before);
+      expect(live.dispatches).toMatchObject([{ phase: 'settled', outcome: scenario === 'failed' ? 'failed' : 'succeeded' }]);
+      if (scenario === 'saved') {
+        expect(result.summary.status).toBe('success');
+        expect(result.mcpContent).toEqual([{ type: 'text', text: '仅限本次请求的设置内容' }]);
+      } else {
+        expect(result.summary.status).toBe('error');
+        expect(result.mcpContent).toBeUndefined();
+        expect(result.modelContent).not.toContain('仅限本次请求的设置内容');
+        expect(live.status).toBe('paused');
+      }
+    } finally { unsubscribe(); }
+  },
+);
+
 it.each(['success', 'error'] as const)('先耐久保存真实%s步骤，再进入大结果交付；交付失败不改写effect结论', async (returnedStatus) => {
   const execute = vi.fn(async () => ({ status: returnedStatus, summary: '原工具执行结论', modelContent: '大结果'.repeat(4000) }));
   registerAgentTool({ id: 'paid_result_boundary', title: '生成', description: '生成', effect: 'media_generation',

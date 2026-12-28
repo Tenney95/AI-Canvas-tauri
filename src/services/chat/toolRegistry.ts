@@ -64,6 +64,8 @@ export interface AgentToolExecutionResult {
   episodeDelivery?: AgentEpisodeDeliveryReceipt;
   /** 本次建集结束时宿主发布的画布，仅供同一轮只读核验，不作为后续工具的执行上下文。 */
   episodeDeliveryCanvas?: import('../../types/project').CanvasContext;
+  /** 仅用于 MCP 本次设置写入的回执核验，不写入任务、不作为后续调用的授权。 */
+  projectSettingsDeliveryCanvas?: import('../../types/project').CanvasContext;
 }
 
 export interface AgentToolDefinition<TInput = unknown> {

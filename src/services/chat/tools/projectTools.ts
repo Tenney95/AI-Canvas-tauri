@@ -5,6 +5,8 @@ import { useAppStore } from '../../../store/useAppStore';
 import { resolveOpenTargetId, seriesOwnerId } from '../../../store/store.utils';
 import { needsNativeEpisodeContent } from '../../../store/nativeProjectView';
 import type { CanvasProject, ProjectSettings } from '../../../types';
+import type { ProjectExecutionContextState } from '../../../types/projectExecutionContext';
+import { captureLegacyCanvasContext, captureLegacyEpisodeContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { isMcpGlobalToolContext } from '../../mcp/mcpSettingsScope';
 import { resolveProjectModelSettings } from '../../projectModelSettings';
 import {
@@ -300,6 +302,29 @@ function mergeProjectSettings(
   };
 }
 
+function settingsDeliveryCanvas(context: AgentToolContext, before: ProjectExecutionContextState, after: ProjectExecutionContextState) {
+  if (!context.mcpSessionId || !isMcpControlContext(context) || !context.projectScope) return;
+  // tools_call 可能用作品或分集作为前置条件。另取写入前的活动画布，原条件仍须逐项成立。
+  const scope = captureLegacyCanvasContext(before);
+  if (scope?.modelGeneration !== 1 || !scope.runtimeEpoch || scope.canvasId !== context.projectId) return;
+  for (const expected of [context.projectScope, context.executionContext]) {
+    if (expected && (expected.kind === 'global' || !isProjectExpectedContextCurrent(expected, before)
+      || (expected.kind === 'episode' && expected.episodeId !== scope.episodeId))) return;
+  }
+
+  const current = captureLegacyCanvasContext(after);
+  if (!current?.runtimeEpoch || current.runtimeEpoch === scope.runtimeEpoch) return;
+  // 普通工程推进工程版本，分集只推进本集元数据版本。画布和正文不能随设置写入而变化。
+  const next = { ...scope, runtimeEpoch: current.runtimeEpoch, projectEpoch: scope.projectEpoch + (scope.episodeId ? 0 : 1) };
+  if (!isProjectExpectedContextCurrent(next, current)) return;
+  if (scope.episodeId) {
+    const episode = captureLegacyEpisodeContext(before, scope.episodeId, { includeContentRevision: true });
+    if (!episode || !isProjectExpectedContextCurrent({ ...episode, runtimeEpoch: current.runtimeEpoch,
+      episodeRevision: episode.episodeRevision + 1 }, after)) return;
+  }
+  return current;
+}
+
 export function registerProjectAgentTools(): Array<() => void> {
   return [
     registerAgentTool<ProjectListInput>({
@@ -493,12 +518,16 @@ export function registerProjectAgentTools(): Array<() => void> {
         const settings = mergeProjectSettings(project.settings, input.settings);
         const updated = await store.updateProjectSettings(settings);
         if (!updated) return failure('项目设置保存失败', 'PROJECT_SETTINGS_UPDATE_FAILED');
-        const saved = useAppStore.getState().projects.find((candidate) => candidate.id === project.id);
+        const current = useAppStore.getState();
+        const saved = current.projects.find((candidate) => candidate.id === project.id);
         if (!saved) return failure('当前项目不存在', 'PROJECT_NOT_FOUND');
-        return success(`已更新项目“${saved.name}”的设置`, {
+        const result = success(`已更新项目“${saved.name}”的设置`, {
           projectId: saved.id,
           settings: safeProjectSettings(saved.settings),
         });
+        const canvas = settingsDeliveryCanvas(context, store, current);
+        if (canvas) result.projectSettingsDeliveryCanvas = canvas;
+        return result;
       },
     }),
     registerAgentTool<Record<string, never>>({

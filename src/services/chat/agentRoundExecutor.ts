@@ -73,7 +73,7 @@ import {
 import { emitAgentLifecycleEvent } from './agentLifecycle';
 import { createSkillReadBudget } from './skillReadService';
 import { AgentDurabilityError, beginAgentDispatch, digestAgentDispatchInput, recordAgentNativeNodeOperation, settleAgentDispatch } from './agentDurabilityService';
-import { AGENT_RESULT_PAGE_CHARS, AGENT_RESULT_PREVIEW_CHARS, captureAgentResult } from './agentResultService';
+import { AGENT_RESULT_PAGE_CHARS, AGENT_RESULT_PREVIEW_CHARS, assertProjectSettingsDelivery, captureAgentResult, captureProjectSettingsOrigin } from './agentResultService';
 import { assertAgentProjectContext, captureAgentProjectScope, isAssistantNativeCanvasContext } from './agentProjectContext';
 import { isProjectExpectedContextCurrent, ProjectExecutionContextError } from '../projectExecutionContext';
 import { digestEpisodeDeliveryItem, getEpisodeDeliveryState, isEpisodeDeliveryTopic, matchesEpisodeRepairInput, reviewAgentCompletion } from './agentCompletionReview';
@@ -586,6 +586,8 @@ export async function executePreparedToolCall(
           revalidate(false);
         };
       }
+      const settingsOrigin = call.toolId === 'project_update_settings' && prepared.definition.effect === 'config_write'
+        && executionContext.mcpSessionId ? captureProjectSettingsOrigin() : undefined;
       const result = await prepared.definition.execute(executionContext, prepared.input);
       // 普通节点编辑可能既不增加 revision 也不增加撤销位置，须保留工具刚返回的节点快照。
       const stateAfterExecution = useAppStore.getState();
@@ -619,7 +621,17 @@ export async function executePreparedToolCall(
       if (prepared.definition.effect === 'read') assertAgentTaskActive(taskId, context.signal);
       // 导航/结构工具有意改变上下文；其后下一次工具仍按原意图复核，不自动改绑。
       const changesContext = /^(?:project_(?:create|open|switch|delete|rename)|episode_(?:move|delete)|series_split_episodes)$/.test(call.toolId);
-      if (!changesContext) assertAgentProjectContext(useAppStore.getState(), executionContext, { checkRevision: false });
+      const projectSettingsDelivery = settingsOrigin && result.status === 'success' && result.projectSettingsDeliveryCanvas
+        ? { ...settingsOrigin, saved: result.projectSettingsDeliveryCanvas } : undefined;
+      const assertDeliveryContext = () => {
+        if (projectSettingsDelivery) {
+          assertAgentTaskActive(taskId, context.signal);
+          assertProjectSettingsDelivery(executionContext, projectSettingsDelivery);
+        } else {
+          assertAgentProjectContext(useAppStore.getState(), executionContext, { checkRevision: false });
+        }
+      };
+      if (!changesContext) assertDeliveryContext();
       const taskAfterExecution = getTask(taskId);
       if (taskAfterExecution.workbenchTarget
         && !isWorkbenchAgentTaskInScope(useAppStore.getState(), taskAfterExecution, call.toolId)) {
@@ -647,7 +659,7 @@ export async function executePreparedToolCall(
         && (result.resultPolicy?.source ?? prepared.definition.resultPolicy.source) === 'project-derived';
       const authorizeResult = () => {
         try {
-          assertAgentProjectContext(useAppStore.getState(), executionContext, { checkRevision: false });
+          assertDeliveryContext();
           const live = getTask(taskId);
           const fresh = { ...executionContext, mode: resolveAgentExecutionMode(live, policyMode) };
           return getAgentTool(call.toolId) === prepared.definition
@@ -664,9 +676,10 @@ export async function executePreparedToolCall(
       const captured = call.toolId === 'agent_result_read'
         ? { modelContent: result.modelContent, reference: undefined, truncated: result.truncated ?? false }
         : await captureAgentResult({ scope: context, toolId: call.toolId, text: result.modelContent, navigationContextChange: changesContext,
+          projectSettingsDelivery,
           policy: { ...prepared.definition.resultPolicy, ...result.resultPolicy,
             storage: persistResult ? 'project' : 'memory', authorize: authorizeResult } });
-      if (!changesContext) assertAgentProjectContext(useAppStore.getState(), executionContext, { checkRevision: false });
+      if (!changesContext) assertDeliveryContext();
       const canvasCheckpoint = checkpointBefore && canvasAfter
         && (
           checkpointBefore.historyIndex !== canvasAfter.historyIndex
@@ -724,6 +737,8 @@ export async function executePreparedToolCall(
           ...canvasCheckpoint,
         });
       }
+      // 完成事件的订阅者也可能切换工程，回传前作最后一次核对。
+      if (projectSettingsDelivery) assertDeliveryContext();
       const modelContent = captured.modelContent;
       return {
         summary: {

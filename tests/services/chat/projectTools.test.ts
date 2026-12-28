@@ -3,6 +3,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectSettings } from '../../../src/types';
+import type { CanvasContext } from '../../../src/types/project';
 import { registerProjectAgentTools } from '../../../src/services/chat/tools/projectTools';
 import {
   clearAgentToolRegistryForTests,
@@ -359,6 +360,93 @@ describe('project write tools', () => {
       errorCode: 'PROJECT_NAME_REQUIRED',
     });
     expect(createProject).not.toHaveBeenCalled();
+  });
+
+  describe('项目设置的单次交付上下文', () => {
+    const before: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1,
+      runtimeEpoch: 'before', projectId: 'owner', projectEpoch: 7, canvasId: 'project-1',
+      canvasEpoch: 4, canvasRevision: 3, episodeId: null };
+    const after = { ...before, runtimeEpoch: 'after', projectEpoch: 8 };
+
+    function save(from: CanvasContext, to: CanvasContext, options: {
+      context?: Partial<AgentToolContext>; success?: boolean; episodeRevision?: number; switching?: boolean;
+    } = {}) {
+      const projects = (canvas: CanvasContext, episodeRevision: number) => useAppStore.getState().projects.map((item) =>
+        item.id === canvas.canvasId ? { ...item, nativeView: { projectId: canvas.projectId, canvasId: item.id,
+          episodeId: canvas.episodeId, episodeRevision, episodeContentRevision: 2 } } : item);
+      useAppStore.setState({
+        projects: projects(from, 5), projectExecutionContext: from,
+        updateProjectSettings: async () => {
+          useAppStore.setState({ projectExecutionContext: to, projects: projects(to, options.episodeRevision ?? 6),
+            switchingProjectName: options.switching ? '其他项目' : null });
+          return options.success ?? true;
+        },
+      });
+      return getAgentTool('project_update_settings')!.execute({
+        ...context(), projectScope: from, mcpSessionId: 'session', ...options.context,
+      }, { settings: { modelAutoRouting: true } });
+    }
+
+    it('只将本次普通工程保存后的新版本交给宿主', async () => {
+      const result = await save(before, after);
+      expect(result.status).toBe('success');
+      expect(result.projectSettingsDeliveryCanvas).toEqual(after);
+      expect(result.projectSettingsDeliveryCanvas).not.toBe(after);
+      expect(result.modelContent).not.toContain('runtimeEpoch');
+      expect(result.modelContent).not.toContain('session');
+      expect(before.projectEpoch).toBe(7);
+    });
+
+    it('分集设置只推进本集元数据版本，工程版本不变', async () => {
+      const episode = { ...before, episodeId: 'episode-a' };
+      const saved = { ...episode, runtimeEpoch: 'after' };
+      expect((await save(episode, saved)).projectSettingsDeliveryCanvas).toEqual(saved);
+      for (const revision of [5, 7]) {
+        expect((await save(episode, saved, { episodeRevision: revision })).projectSettingsDeliveryCanvas).toBeUndefined();
+      }
+    });
+
+    it.each([
+      { runtimeEpoch: 'before' }, { runtimeEpoch: undefined }, { modelGeneration: 0 },
+      { projectId: 'other' }, { projectEpoch: 7 }, { projectEpoch: 9 }, { canvasId: 'other' },
+      { canvasEpoch: 5 }, { canvasRevision: 4 }, { episodeId: 'other' },
+    ])('保存后身份或版本不符时不交接 %j', async (changed) => {
+      const result = await save(before, { ...after, ...changed });
+      expect(result.projectSettingsDeliveryCanvas).toBeUndefined();
+    });
+
+    it.each(['project', 'episode'] as const)('核对 %s 原请求和保存前活动画布，不改写原条件', async (kind) => {
+      const project = { kind: 'project', schemaVersion: 2, modelGeneration: 1, projectId: before.projectId,
+        projectEpoch: before.projectEpoch, runtimeEpoch: before.runtimeEpoch } as const;
+      const expected = kind === 'project' ? project : { ...project, kind: 'episode' as const,
+        episodeId: 'episode-a', episodeRevision: 5, episodeContentRevision: 2 };
+      const from = { ...before, episodeId: kind === 'project' ? null : 'episode-a' };
+      const to = { ...after, episodeId: from.episodeId, projectEpoch: from.episodeId ? from.projectEpoch : after.projectEpoch };
+      const typed = { projectScope: expected, executionContext: expected };
+      expect((await save(from, to, { context: typed })).projectSettingsDeliveryCanvas).toEqual(to);
+      expect(typed.projectScope.runtimeEpoch).toBe('before');
+      expect((await save(from, { ...to, canvasRevision: 4 }, { context: typed })).projectSettingsDeliveryCanvas).toBeUndefined();
+      expect((await save(from, to, { context: { ...typed, projectScope: { ...expected, runtimeEpoch: 'stale' } } }))
+        .projectSettingsDeliveryCanvas).toBeUndefined();
+      if (expected.kind === 'episode') {
+        expect((await save(from, to, { context: typed, episodeRevision: 7 })).projectSettingsDeliveryCanvas).toBeUndefined();
+        const stale = { ...expected, episodeContentRevision: 1 };
+        expect((await save(from, to, { context: { projectScope: stale, executionContext: stale } }))
+          .projectSettingsDeliveryCanvas).toBeUndefined();
+      }
+    });
+
+    it('原版本不再有效、普通对话、切换中、未换版本或保存失败都不交接', async () => {
+      for (const overrides of [{ projectScope: { ...before, runtimeEpoch: 'stale' } },
+        { executionContext: { ...before, canvasRevision: 1 } }, { conversationId: 'other' }, { mcpSessionId: undefined }]) {
+        expect((await save(before, after, { context: overrides })).projectSettingsDeliveryCanvas).toBeUndefined();
+      }
+      expect((await save(before, after, { switching: true })).projectSettingsDeliveryCanvas).toBeUndefined();
+      expect((await save(before, before)).projectSettingsDeliveryCanvas).toBeUndefined();
+      const failed = await save(before, after, { success: false });
+      expect(failed.status).toBe('error');
+      expect(failed.projectSettingsDeliveryCanvas).toBeUndefined();
+    });
   });
 
   function arrangeSavedSettings(initial: ProjectSettings) {
