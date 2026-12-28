@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessageRecord } from '../../src/services/indexedDb/chatConversationRepository';
+import {
+  getHistoryEntriesPage, getHistoryEntryCount, getHistoryEntriesForExport, getNodeHistoryEntries, type HistoryRecord,
+} from '../../src/services/indexedDb/outputHistoryRepository';
+import type { ProjectReadQuery } from '../../src/services/projectStore/types';
 import { folderGetConversationMessages, folderPutChatMessage } from '../../src/services/projectStore/folderDomainRepository';
 
 const ipc = vi.hoisted(() => ({ read: vi.fn(), commit: vi.fn() }));
@@ -22,6 +26,64 @@ function message(id: string, sequence: number): ChatMessageRecord {
   return { id, sequence, conversationId: 'c', projectId: 'p', content: '正文', role: 'user', status: 'done',
     createdAt: 10, updatedAt: 11 };
 }
+
+function history(index: number, overrides: Partial<HistoryRecord> = {}): HistoryRecord {
+  return { id: String(index).padStart(5, '0'), timestamp: 42, projectId: 'a', nodeId: 'n', nodeLabel: '图片',
+    prompt: '', output: '', nodeType: 'ai-image', model: '模型', provider: 'local', status: 'success', ...overrides };
+}
+
+describe('目录输出历史', () => {
+  it('常规首屏只取当前页和一条预读，计数无需拉取记录', async () => {
+    const rows = Array.from({ length: 17 }, (_, index) => history(6000 - index));
+    ipc.read.mockResolvedValueOnce(rows).mockResolvedValueOnce(6001);
+    const page = await getHistoryEntriesPage('a', 16);
+    expect(page.records).toEqual(rows.slice(0, 16));
+    expect(page.nextCursor).toEqual({ timestamp: 42, id: rows[15].id });
+    expect(page.hasMore).toBe(true);
+    expect(await getHistoryEntryCount('a')).toBe(6001);
+    expect(ipc.read.mock.calls.map((call) => call[1])).toEqual([
+      { op: 'outputHistoryPage', canvasId: 'a', limit: 17 },
+      { op: 'outputHistoryCount', canvasId: 'a' },
+    ]);
+  });
+
+  it('稀疏关键词跨批次命中，同一毫秒内从最后一个展示项翻页', async () => {
+    const rows = Array.from({ length: 140 }, (_, index) => history(140 - index));
+    rows[5].output = 'Äbc 组件';
+    rows[45].prompt = 'äBc 组件';
+    rows[68].nodeLabel = 'ÄBC 组件';
+    rows[72].model = 'äbc 组件';
+    rows[45].nodeType = 'ai-video';
+    ipc.read.mockImplementation(async (_owner: string, query: ProjectReadQuery) => {
+      if (query.op !== 'outputHistoryPage') throw new Error(query.op);
+      const before = query.before;
+      return rows.filter((item) => !before || item.id < before.id).slice(0, query.limit);
+    });
+    const query = { search: '  äBC 组件 ', nodeType: 'ai-image' } as const;
+    const first = await getHistoryEntriesPage('a', 2, null, query);
+    expect(first.records).toEqual([rows[5], rows[68]]);
+    expect(first.hasMore).toBe(true);
+    expect(ipc.read.mock.calls[1][1]).toMatchObject({ before: { timestamp: 42, id: rows[63].id } });
+    const second = await getHistoryEntriesPage('a', 2, first.nextCursor, query);
+    expect(second).toEqual({ records: [rows[72]], hasMore: false, nextCursor: null });
+    expect(ipc.read.mock.calls[2][1]).toMatchObject({ before: { timestamp: 42, id: rows[68].id } });
+  });
+
+  it('节点历史限制画布和节点，批量导出继续读取超出 5000 条的尾页', async () => {
+    const rows = Array.from({ length: 5003 }, (_, index) => history(5003 - index));
+    ipc.read.mockResolvedValueOnce([rows[0]]);
+    expect(await getNodeHistoryEntries('a', 'n')).toEqual([rows[0]]);
+    expect(ipc.read.mock.calls[0][1]).toMatchObject({ op: 'outputHistoryPage', canvasId: 'a', nodeId: 'n' });
+    ipc.read.mockImplementation(async (_owner: string, query: ProjectReadQuery) => {
+      if (query.op !== 'outputHistoryPage') throw new Error(query.op);
+      const start = query.before ? rows.length - Number(query.before.id) + 1 : 0;
+      return rows.slice(start, start + query.limit);
+    });
+    const exported = await getHistoryEntriesForExport('a');
+    expect(exported).toHaveLength(rows.length);
+    expect(exported.at(-1)).toEqual(rows.at(-1));
+  });
+});
 
 describe('目录长会话', () => {
   it('只传复合游标和页长，保留原生总数与次序', async () => {

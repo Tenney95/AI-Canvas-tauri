@@ -18,6 +18,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { OutputHistoryEntry } from '../types';
 import { NODE_TYPE_CONFIG } from '../types';
 import { matchesHistoryQuery } from '../utils/historyQuery';
+import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 import AnimatedButton from './shared/AnimatedButton';
 import PopupCloseButton from './shared/PopupCloseButton';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -504,7 +505,7 @@ export default function OutputHistoryPanel() {
 
   const handleLocateNode = useCallback(
     (entry: OutputHistoryEntry) => {
-      const node = useAppStore.getState().nodes.find((n) => n.id === entry.nodeId);
+      const node = getCanvasNodeById(useAppStore.getState().nodes, entry.nodeId);
       if (!node) {
         showToast(t('节点已不存在'), 'error');
         return;
@@ -575,11 +576,9 @@ export default function OutputHistoryPanel() {
     }
   }, [getHistoryForExport, historyQuery, showToast]);
 
-  // Check if node still exists
-  const nodeExists = useCallback(
-    (nodeId: string) => useAppStore.getState().nodes.some((n) => n.id === nodeId),
-    [],
-  );
+  // 与画布复用同一份节点索引。关闭时不读取节点，拖拽也不会让整栏订阅位置变化。
+  const canvasNodes = historyPanelOpen && filteredEntries.length ? useAppStore.getState().nodes : null;
+  const nodeExists = (nodeId: string) => !!canvasNodes && !!getCanvasNodeById(canvasNodes, nodeId);
 
   return (
     <AnimatePresence>

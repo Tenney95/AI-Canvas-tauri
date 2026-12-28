@@ -321,6 +321,8 @@ export type ProjectReadQuery =
       beforeTimestamp?: number;
       limit?: number;
     }
+  | { op: 'outputHistoryPage'; canvasId: string; nodeId?: string; before?: { timestamp: number; id: string }; limit: number }
+  | { op: 'outputHistoryCount'; canvasId: string }
   | { op: 'visualDescriptions'; fingerprint?: string }
   | { op: 'projectAssets'; rootRef?: string; relativePath?: string; fingerprint?: string }
   | { op: 'projectKv'; key?: string; category?: string; prefix?: string }

@@ -9,7 +9,7 @@ import type { ChatConversationRecord, ChatMessageRecord } from '../indexedDb/cha
 import type { AgentTaskRecord } from '../indexedDb/agentTaskRepository';
 import type { ProjectMemoryRecord } from '../indexedDbService';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
-import type { HistoryRecord } from '../indexedDb/outputHistoryRepository';
+import type { HistoryPageCursor, HistoryRecord } from '../indexedDb/outputHistoryRepository';
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import type { CanvasContext } from '../../types/project';
 import type { AgentTeamProfile, AgentTeamRun, AssistantExecutionSelection } from '../../types/agentTeam';
@@ -712,6 +712,24 @@ export async function folderQueryOutputHistory(
     },
     { binary: false },
   );
+}
+
+export function folderReadOutputHistoryPage(
+  ownerProjectId: string,
+  canvasId: string,
+  limit: number,
+  before: HistoryPageCursor | null,
+  nodeId?: string,
+): Promise<HistoryRecord[]> {
+  return projectStoreRead<HistoryRecord[]>(ownerProjectId, {
+    op: 'outputHistoryPage', canvasId, limit,
+    ...(before ? { before: { timestamp: before.timestamp, id: before.id } } : {}),
+    ...(nodeId !== undefined ? { nodeId } : {}),
+  }, { binary: false });
+}
+
+export function folderCountOutputHistory(ownerProjectId: string, canvasId: string): Promise<number> {
+  return projectStoreRead<number>(ownerProjectId, { op: 'outputHistoryCount', canvasId }, { binary: false });
 }
 
 export async function folderDeleteOutputHistoryIds(

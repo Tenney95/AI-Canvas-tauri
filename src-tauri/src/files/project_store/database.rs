@@ -75,6 +75,13 @@ pub struct ChatMessageCursor {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputHistoryCursor {
+    timestamp: i64,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProjectReadQuery {
     Meta,
@@ -179,6 +186,18 @@ pub enum ProjectReadQuery {
         #[serde(rename = "beforeTimestamp")]
         before_timestamp: Option<i64>,
         limit: Option<i64>,
+    },
+    OutputHistoryPage {
+        #[serde(rename = "canvasId")]
+        canvas_id: String,
+        #[serde(rename = "nodeId")]
+        node_id: Option<String>,
+        before: Option<OutputHistoryCursor>,
+        limit: i64,
+    },
+    OutputHistoryCount {
+        #[serde(rename = "canvasId")]
+        canvas_id: String,
     },
     VisualDescriptions {
         fingerprint: Option<String>,
@@ -2198,6 +2217,53 @@ pub(crate) fn execute_read_query(
                 .collect::<Result<_, _>>()
                 .map_err(|error| ProjectStoreError::from_sqlite(&error, "解析输出历史失败"))?;
             append_raw_json_array(&mut out, &items);
+        }
+        ProjectReadQuery::OutputHistoryPage {
+            canvas_id,
+            node_id,
+            before,
+            limit,
+        } => {
+            validate_id_string(canvas_id, "canvasId")?;
+            if let Some(cursor) = before {
+                validate_id_string(&cursor.id, "before.id")?;
+            }
+            // 使用等值条件定位画布或节点，时间相同的记录继续按主键翻页。
+            let sql = if let Some(node) = node_id {
+                validate_id_string(node, "nodeId")?;
+                "SELECT payload_json FROM output_history
+                 WHERE node_id = ?5 AND canvas_id = ?1 AND timestamp <= ?2
+                   AND (timestamp < ?2 OR ?3 IS NULL OR id < ?3)
+                 ORDER BY timestamp DESC, id DESC LIMIT ?4"
+            } else {
+                "SELECT payload_json FROM output_history
+                 WHERE canvas_id = ?1 AND timestamp <= ?2
+                   AND (timestamp < ?2 OR ?3 IS NULL OR id < ?3)
+                 ORDER BY timestamp DESC, id DESC LIMIT ?4"
+            };
+            let timestamp = before.as_ref().map_or(i64::MAX, |cursor| cursor.timestamp);
+            let id = before.as_ref().map(|cursor| cursor.id.as_str());
+            let size = (*limit).clamp(0, MAX_PAGE_LIMIT);
+            let mut stmt = conn
+                .prepare_cached(sql)
+                .map_err(|error| ProjectStoreError::from_sqlite(&error, "准备输出历史分页失败"))?;
+            let rows = match node_id {
+                Some(node) => stmt.query(params![canvas_id, timestamp, id, size, node]),
+                None => stmt.query(params![canvas_id, timestamp, id, size]),
+            }
+            .map_err(|error| ProjectStoreError::from_sqlite(&error, "查询输出历史分页失败"))?;
+            append_page_rows(&mut out, rows)?;
+        }
+        ProjectReadQuery::OutputHistoryCount { canvas_id } => {
+            validate_id_string(canvas_id, "canvasId")?;
+            let total: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM output_history WHERE canvas_id = ?1",
+                    params![canvas_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| ProjectStoreError::from_sqlite(&error, "统计输出历史失败"))?;
+            return Ok(total.to_string().into_bytes());
         }
         ProjectReadQuery::VisualDescriptions { fingerprint } => {
             let mut stmt = conn

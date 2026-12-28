@@ -38,6 +38,31 @@ beforeEach(() => {
 });
 
 describe('输出历史面板', () => {
+  it('关闭时不读画布节点，打开时多条历史共用一次节点索引', () => {
+    let reads = 0;
+    const canvasNodes = Array.from({ length: 500 }, (_, index) => ({
+      get id() { reads++; return String(index); },
+      position: { x: 0, y: 0 }, data: { label: '图片', type: 'ai-image' as const },
+    }));
+    const initial = useAppStore.getInitialState();
+    useAppStore.setState({ ...initial, currentProjectId: 'p', historyProjectId: 'p', historyPanelOpen: false,
+      nodes: canvasNodes, outputHistoryRecords: Array.from({ length: 16 }, (_, index) => ({
+        ...entry, id: String(index), nodeId: index ? '499' : 'missing', status: 'success', recoveryTask: undefined,
+      })) }, true);
+    try {
+      reads = 0;
+      renderToStaticMarkup(<OutputHistoryPanel />);
+      expect(reads).toBe(0);
+      useAppStore.setState({ historyPanelOpen: true });
+      const html = renderToStaticMarkup(<OutputHistoryPanel />);
+      expect(html).toContain('#图片');
+      expect(html).toContain('节点已删除');
+      expect(reads).toBeLessThanOrEqual(2 * canvasNodes.length + 2);
+    } finally {
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('固定小窗从近处淡入，普通抽屉从底部滑入，性能模式直接显示', () => {
     const render = (outputHistoryPinned: boolean, performanceMode = false) => {
       useAppStore.setState({ historyPanelOpen: true,
