@@ -472,7 +472,7 @@ export default function ModelProtocolEditor({
     setView('json');
     onVideoCapabilityChange?.(template.capability);
     const nextModel = { ...model, videoCapability: template.capability };
-    setTestVariablesJson(serializeJson(createPreviewVariables(nextModel)));
+    setTestVariablesJson(serializeJson(createPreviewVariables(nextModel, 'trial')));
     setPreviewVariablesJson(serializeJson(createPreviewVariables(nextModel)));
     setTestScenario(defaultVideoTestScenario(nextModel));
     publishProtocol(parseModelExecutionProtocol(template.executionProfile.protocol!));

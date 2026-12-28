@@ -455,6 +455,37 @@ describe('model protocol editor interactions', () => {
     expect(driver.execute.mock.calls[0][0].variables.imageUrls).toBeUndefined();
   });
 
+  it('uses video trial aliases and frame counts without shadowing them with preview defaults', async () => {
+    await import('../../src/services/ai/generateVideo');
+    const protocol = getDefaultCustomProtocol('video');
+    protocol.submit.path = '/video/jobs';
+    protocol.poll!.path = '/video/jobs/{{submit.task_id}}';
+    props.model = { id: 'custom-video', name: 'Video', category: 'video', provider: 'custom',
+      executionProfile: { preset: 'custom', protocol }, videoCapability: {
+        operations: ['text-to-video'], durations: [4, 5, 7], defaultDuration: 4, frameRates: [24, 30], defaultFrameRate: 24,
+        resolutions: ['720p', '1080p'], defaultResolution: '720p', ratios: ['16:9', '9:16'], defaultRatio: '16:9',
+      } };
+    driver.execute.mockResolvedValue({ urls: ['https://cdn.example/result.mp4'] });
+    render();
+    const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+    const initial = JSON.parse(String(trial.props.value));
+    const submit = async (edits: Record<string, string | number>) => {
+      change(trial, JSON.stringify({ ...initial, ...edits }));
+      await click(button('试跑'));
+    };
+    await submit({});
+    expect(driver.execute.mock.calls[0][0].variables).toMatchObject({ duration: 4, fps: 24, resolution: '720p', aspectRatio: '16:9' });
+    await submit({ seedanceDuration: 7, videoFps: 30, resolution: '1080p', seedanceRatio: '9:16' });
+    expect(driver.execute.mock.calls[1][0].variables).toMatchObject({
+      duration: 7, fps: 30, resolution: '1080p', aspectRatio: '9:16', frames: 211,
+    });
+    await submit({ videoFrames: 121, videoFps: 24 });
+    expect(driver.execute.mock.calls[2][0].variables).toMatchObject({ duration: 5, fps: 24, frames: 121 });
+    await submit({ duration: 4, videoFrames: 121, videoFps: 24 });
+    expect(driver.execute).toHaveBeenCalledTimes(3);
+  });
+
   it('offers one first-frame URL for Kling Flash and uses the connection’s effective duration in a trial', async () => {
     // 先完成模块加载，断言只等待试跑编排，不受整套回归的并发转译影响。
     await import('../../src/services/ai/generateVideo');

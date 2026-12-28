@@ -121,6 +121,8 @@ export function createPreviewVariables(model: ProviderModelSelection, mode: 'pre
     };
   }
   if (model.category === 'video') {
+    // 试跑由视频请求解析器补默认值，避免预填时长和帧率覆盖用户选用的别名或总帧数。
+    if (mode === 'trial') return { ...common, n: 1, batchCount: 1 };
     const gateway = magiVideoGateway(model.provider, model.id);
     return {
       ...common,
