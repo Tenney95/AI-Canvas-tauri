@@ -52,6 +52,10 @@ async function setup(options: { tauri?: boolean; delayedRegistration?: boolean; 
   vi.doMock('framer-motion', () => ({ motion: { div: 'div' } }));
   vi.doMock('../../src/components/chat/ChatMarkdown', () => ({ default: () => null }));
   vi.doMock('../../src/components/shared/ModalOverlay', () => ({ default: () => null }));
+  // 拖放只需设置页的 Python 状态查询接口，避免每次重建模块时加载整套插件执行器。
+  vi.doMock('../../src/services/plugins/pluginRuntime', () => ({
+    getPythonPluginRuntimeStatus: vi.fn().mockResolvedValue({ available: false }),
+  }));
   const toast = vi.fn();
   const install = vi.fn().mockResolvedValue(undefined);
   const prepareSpeech = vi.fn().mockResolvedValue(true);
@@ -125,12 +129,10 @@ async function setup(options: { tauri?: boolean; delayedRegistration?: boolean; 
     };
   }
   const cleanups = effects.map((effect) => effect());
-  const { useNodeCreation: createNodes } = await import('../../src/hooks/useNodeCreation');
-  const canvas = createNodes();
   const dispose = () => cleanups.forEach((cleanup) => cleanup?.());
   if (options.tauri !== false) await vi.waitFor(() => expect(subscribe).toHaveBeenCalledOnce());
   return {
-    zone, render, readPackage, install, confirm, toast, release, subscribe, globalListen, canvas, paste, manifestText,
+    zone, render, readPackage, install, confirm, toast, release, subscribe, globalListen, paste, manifestText,
     store, renderFull, prepareSpeech, speechModels, resolveGithub,
     isExternalDropCaptured, dispose,
     finishRegistration: () => finishRegistration?.(release),
@@ -387,20 +389,22 @@ it('accepts only one native installation while reading or awaiting review', asyn
 
 it('blocks canvas browser drops while open and restores them after listener cleanup', async () => {
   const h = await setup();
+  const { useNodeCreation: createNodes } = await import('../../src/hooks/useNodeCreation');
+  const canvas = createNodes();
   const event = {
     preventDefault: vi.fn(), stopPropagation: vi.fn(),
     dataTransfer: { files: [{}] }, clientX: 150, clientY: 150,
   };
   try {
     expect(h.isExternalDropCaptured()).toBe(true);
-    await h.canvas.onDrop(event as unknown as React.DragEvent);
+    await canvas.onDrop(event as unknown as React.DragEvent);
     expect(h.paste).not.toHaveBeenCalled();
   } finally { h.dispose(); }
   expect(h.release).toHaveBeenCalledOnce();
   expect(h.isExternalDropCaptured()).toBe(false);
   await h.send(drop());
   expect(h.readPackage).not.toHaveBeenCalled();
-  await h.canvas.onDrop(event as unknown as React.DragEvent);
+  await canvas.onDrop(event as unknown as React.DragEvent);
   expect(h.paste).toHaveBeenCalledOnce();
 });
 
