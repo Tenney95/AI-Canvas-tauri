@@ -997,6 +997,46 @@ describe('即梦登录后的模型目录与选择', () => {
   });
 });
 
+describe('内置文本目录中的相近型号', () => {
+  it.each([
+    ['qa-ml-3.2', 'qa-ml-32'], ['acme/alpha', 'acmealpha'], ['Test', 'test'], ['天青', '云白'],
+    ['gemini-3.8-flash', 'gemini-38-flash'],
+  ])('%s 与 %s 分别保留窗口、识图限制和勾选', (id, otherId) => {
+    const item = (raw: string, contextWindow: number, image: boolean): ProviderModelSelection => ({
+      id: raw, name: raw, provider: 'apimart', category: 'text', categoryManual: true, contextWindow,
+      inputModalities: image ? ['text', 'image'] : ['text'],
+    });
+    const left = item('apimart/' + id, 11_400, false);
+    const right = item(otherId, 21_300, true);
+    const both = [left, right];
+    const inspect = (selectedModels: ProviderModelSelection[], catalogModels?: ProviderModelSelection[]) => {
+      const config = { providers: { apimart: { name: '本地', apiKey: 'fixture', selectedModels, catalogModels } } };
+      const node = getConfiguredModelGroups(config, 'ai-text');
+      expect(getAssistantTextModelGroups(config)).toEqual(node);
+      const options = node.flatMap((group) => group.models);
+      expect(new Set(options.map((m) => m.value)).size).toBe(options.length);
+      return Object.fromEntries(options.map((m) => [m.value, [m.contextWindow, m.inputModalities]]));
+    };
+    const first = { ['apimart/' + id]: [11_400, ['text']] };
+    const second = { ['apimart/' + otherId]: [21_300, ['text', 'image']] };
+    expect(inspect(both)).toEqual({ ...first, ...second });
+    expect(inspect([right, left], both)).toEqual({ ...first, ...second });
+    expect(inspect([right], both)).toEqual(second);
+    expect(inspect([left], both)).toEqual(first);
+    expect(inspect([{ ...left, category: 'image' }, right])).toEqual(second);
+  });
+
+  it('同一个型号带厂商前缀时不算两个 ID，目录未区分别名时仍恢复原选项', () => {
+    const model: ProviderModelSelection = { id: 'GEMINI_3.8_FLASH', name: '旧名', provider: 'apimart',
+      category: 'text', contextWindow: 8_333, inputModalities: ['text'] };
+    const catalogModels = ['gemini-3.8-flash', 'apimart/gemini-3.8-flash'].map((id) => ({ ...model, id }));
+    const config = { providers: { apimart: { name: '本地', apiKey: 'fixture', selectedModels: [model], catalogModels } } };
+    expect(getAssistantTextModelGroups(config)[0].models).toEqual([
+      expect.objectContaining({ value: 'apimart/gemini-3.8-flash', contextWindow: 8_333, inputModalities: ['text'] }),
+    ]);
+  });
+});
+
 describe('文本模型的节点分类开关', () => {
   it('保留对话中已启用的内置和通用项，节点、退役连接及其它分类仍按原规则过滤', () => {
     const config: AppConfig = { theme: 'dark', providers: {

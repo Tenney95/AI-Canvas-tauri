@@ -772,11 +772,38 @@ function modelCategoryForNodeType(nodeType: NodeType): GeneralModelCategory | nu
   return null;
 }
 
+function rawCatalogModelId(value: string, provider: string): string {
+  const prefix = `${provider}/`;
+  return value.startsWith(prefix) ? value.slice(prefix.length) : value;
+}
+
 function normalizedCatalogModelId(value: string, provider: string): string {
   if (provider === 'runninghub') return normalizeRunningHubModelId(value).toLowerCase();
-  const providerPrefix = `${provider}/`;
-  const modelId = value.startsWith(providerPrefix) ? value.slice(providerPrefix.length) : value;
-  return modelId.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return rawCatalogModelId(value, provider).toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** 仅在同一份目录或勾选清单确实列出了不同 ID 时拆分别名。旧配置的单个别名仍能命中内置项。 */
+function configuredModelKey(
+  provider: string,
+  catalog: readonly ProviderModelSelection[] | undefined,
+  selections: readonly ProviderModelSelection[],
+) {
+  const ambiguous = new Set<string>();
+  for (const list of [catalog, selections]) {
+    if (!list) continue;
+    const firstId = new Map<string, string>();
+    for (const { id } of list) {
+      const normalized = normalizedCatalogModelId(id, provider);
+      const raw = rawCatalogModelId(id, provider);
+      const prior = firstId.get(normalized);
+      if (prior === undefined) firstId.set(normalized, raw);
+      else if (prior !== raw) ambiguous.add(normalized);
+    }
+  }
+  return (value: string) => {
+    const normalized = normalizedCatalogModelId(value, provider);
+    return !normalized || ambiguous.has(normalized) ? 'exact:' + rawCatalogModelId(value, provider) : normalized;
+  };
 }
 
 /** 节点和助手拿到的是去掉厂商前缀的请求 ID。手填 ID 还可能保留前缀或使用目录别名。 */
@@ -894,20 +921,22 @@ export function getConfiguredModelGroups(
     const selectedModels = filterSelectedModels
       ? selections?.filter((model) => !model.categoryManual || model.category === category)
       : selections;
-    const selectedIds = selectedModels === undefined
-      ? null
-      : new Set(selectedModels.map((model) => normalizedCatalogModelId(model.id, modelProvider)));
+    const key = filterSelectedModels && category === 'text' && selections?.length
+      ? configuredModelKey(modelProvider, provider?.catalogModels, selections)
+      : (value: string) => normalizedCatalogModelId(value, modelProvider);
+    const selectedById = new Map<string, ProviderModelSelection>();
+    for (const selected of selectedModels ?? []) {
+      const id = key(selected.id);
+      if (!selectedById.has(id)) selectedById.set(id, selected);
+    }
     const models = group.models.filter((model) => {
-      if (group.id === 'runninghub' && filterSelectedModels && selectedIds === null && !isLegacyRunningHubModel(model.value)) return false;
+      if (group.id === 'runninghub' && filterSelectedModels && selectedModels === undefined && !isLegacyRunningHubModel(model.value)) return false;
       if (!model.nodeTypes.includes(modelNodeType)) return false;
       if (!filterSelectedModels) return true;
-      if (selectedIds === null) return !OPT_IN_MODEL_REFS.has(model.value);
-      return selectedIds.has(normalizedCatalogModelId(model.value, modelProvider));
+      if (selectedModels === undefined) return !OPT_IN_MODEL_REFS.has(model.value);
+      return selectedById.has(key(model.value));
     }).map((model) => {
-      const selected = selectedModels?.find(
-        (candidate) => normalizedCatalogModelId(candidate.id, modelProvider)
-          === normalizedCatalogModelId(model.value, modelProvider),
-      );
+      const selected = selectedById.get(key(model.value));
       return selected
         ? {
             ...model,
@@ -918,11 +947,9 @@ export function getConfiguredModelGroups(
         : model;
     });
     if (filterSelectedModels && selectedModels) {
-      const configuredIds = new Set(
-        models.map((model) => normalizedCatalogModelId(model.value, modelProvider)),
-      );
+      const configuredIds = new Set(models.map((model) => key(model.value)));
       for (const selectedModel of selectedModels) {
-        const normalizedId = normalizedCatalogModelId(selectedModel.id, modelProvider);
+        const normalizedId = key(selectedModel.id);
         if (selectedModel.category !== category || configuredIds.has(normalizedId)) continue;
         if (group.id === 'runninghub' && !getRunningHubModel(selectedModel.id)) continue;
         models.push(createConfiguredModelOption(group, selectedModel));

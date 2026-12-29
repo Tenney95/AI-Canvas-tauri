@@ -132,6 +132,39 @@ describe('项目助手回退时的模型预算', () => {
 
 describe('内置文本模型的手动上下文窗口', () => {
   it.each([
+    ['apimart', 'qa-ml-3.2', 'qa-ml-32'],
+    ['apimart', 'gemini-3.8-flash', 'gemini-38-flash'],
+    ['volcengine', 'doubao-seed-2-0-pro-260215', 'doubao-seed-20-pro-260215'],
+  ])('%s 选择 %s 或 %s 的默认对话和显式对话均精确匹配', (provider, left, right) => {
+    configureAssistant();
+    const models = [left, right].map((id, i) => ({
+      id, name: id, provider, category: 'text' as const, contextWindow: i ? 21_300 : 11_400,
+      inputModalities: i ? ['text' as const, 'image' as const] : ['text' as const],
+    }));
+    for (const target of models) {
+      const ref = provider + '/' + target.id;
+      const others = models.filter((m) => m !== target);
+      const select = (selectedModels: typeof models) => useAppStore.setState(({ config }) => ({
+        currentProjectId: 'pair',
+        projects: [{ id: 'pair', name: '测试', createdAt: 1, updatedAt: 1, settings: { defaultModels: { text: ref } } }],
+        config: { ...config, providers: { ...config.providers, [provider]: {
+          name: '本地', apiKey: 'fixture', baseUrl: 'https://project.example/v1', catalogModels: models, selectedModels,
+        } } },
+      }));
+      select([...others, target]);
+      for (const requested of [undefined, ref]) {
+        expect(resolveAssistantModel('pair', requested)).toMatchObject({
+          selectionId: ref, modelName: target.id, supportsVision: target.id === right, contextSpec: { contextWindow: target.contextWindow },
+        });
+        expect(resolveAssistantContextSpec('pair', requested).contextWindow).toBe(target.contextWindow);
+      }
+      select(others);
+      expect(resolveAssistantModel('pair')?.providerConfigId).toBe('custom-assistant');
+      expect(resolveAssistantModel('pair', ref)).toBeNull();
+    }
+  });
+
+  it.each([
     ['apimart', 'apimart/GEMINI_3.8_FLASH', 'gemini-3.8-flash'],
     ['grsai', 'added-text', 'added-text'],
     ['muse', 'muse-chat', 'muse-chat'],
