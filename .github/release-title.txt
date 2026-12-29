@@ -1,1 +1,1 @@
-AI Canvas v0.12.2 - 3D 建模工作台、Antigravity 助手与批量生成修复
+AI Canvas v0.12.3 - 主流外部 CLI 执行器、交互动效与目录工程分页
