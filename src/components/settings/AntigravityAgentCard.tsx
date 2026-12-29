@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useT } from '../../i18n';
 import { ANTIGRAVITY_EXTERNAL_SECRET_KEY, type ExternalAgentStatus } from '../../types/externalAgent';
 import { deleteAppSecret, writeAppSecret } from '../../services/providerSecretService';
@@ -32,20 +32,38 @@ function explanation(code?: string): string {
   }
 }
 
-export default function AntigravityAgentCard() {
+export interface AntigravityAgentCardProps {
+  embedded?: boolean;
+  initialStatus?: ExternalAgentStatus | null;
+  onStatusChange?: (status: ExternalAgentStatus) => void;
+}
+
+export default function AntigravityAgentCard({
+  embedded = false,
+  initialStatus,
+  onStatusChange,
+}: AntigravityAgentCardProps = {}) {
   const t = useT();
   const keyId = useId();
-  const [status, setStatus] = useState<ExternalAgentStatus | null>(null);
+  const [status, setStatus] = useState<ExternalAgentStatus | null>(initialStatus ?? null);
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [login, setLogin] = useState<AbortController | null>(null);
+  const onStatusChangeRef = useRef(onStatusChange);
+  useEffect(() => { onStatusChangeRef.current = onStatusChange; }, [onStatusChange]);
+  const applyStatus = useCallback((next: ExternalAgentStatus | null) => {
+    setStatus(next);
+    if (next) onStatusChangeRef.current?.(next);
+  }, []);
+  const hasInitialStatus = initialStatus != null;
   useEffect(() => {
+    if (hasInitialStatus) return;
     let active = true;
-    void getAntigravityAgentStatus().then((value) => { if (active) setStatus(value); })
+    void getAntigravityAgentStatus().then((value) => { if (active) applyStatus(value); })
       .catch(() => { if (active) setError(t('读取外部执行器状态失败')); });
     return () => { active = false; };
-  }, [t]);
+  }, [applyStatus, hasInitialStatus, t]);
   useEffect(() => () => login?.abort(), [login]);
 
   const disabled = busy || !status || status.errorCode === 'ANTIGRAVITY_DESKTOP_REQUIRED';
@@ -57,11 +75,11 @@ export default function AntigravityAgentCard() {
   const perform = async (action: () => Promise<ExternalAgentStatus>) => {
     if (busy) return;
     setBusy(true); setError('');
-    try { setStatus(await action()); }
+    try { applyStatus(await action()); }
     catch (reason) {
       const code = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : undefined;
       setError(t(explanation(code)));
-      setStatus(await getAntigravityAgentStatus().catch(() => null));
+      applyStatus(await getAntigravityAgentStatus().catch(() => null));
     }
     finally { setBusy(false); }
   };
@@ -72,7 +90,7 @@ export default function AntigravityAgentCard() {
     if (!registration.registered || !registration.compatible) {
       throw new Error(registration.errorCode ?? 'ANTIGRAVITY_NOT_DETECTED');
     }
-    setStatus(registration);
+    applyStatus(registration);
   };
 
   const switchMode = (mode: 'useApiKey' | 'useGoogle') => perform(async () => {
@@ -105,7 +123,10 @@ export default function AntigravityAgentCard() {
     return getAntigravityAgentStatus();
   });
 
-  return <section className="ui-card p-3 space-y-3" aria-label={t('Antigravity 外部执行器')}>
+  return <section
+    className={embedded ? 'space-y-3' : 'ui-card p-3 space-y-3'}
+    aria-label={t('Antigravity 外部执行器')}
+  >
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="ui-card__title">Antigravity ACP</h3>
       <span role="status" className={status?.available ? 'ui-badge ui-badge--success' : 'ui-badge'}>

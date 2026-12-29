@@ -6,7 +6,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { resolveAssistantModel } from '../ai/assistantStream';
 import { captureExplicitSkillBindings, isSkillUserInvocable } from '../skillPromptService';
 import { inspectPluginHealth } from '../plugins/pluginHealthService';
-import { getAntigravityAgentStatus, getExternalAgentStatus } from '../chat/externalAgents/externalAgentRegistry';
+import { getExternalAgentStatus, getExternalAgentStatusByProvider } from '../chat/externalAgents/externalAgentRegistry';
 import { createTemplateTeamGraph, getTeamNodeTarget } from '../chat/teams/teamGraphService';
 import { getTeamReadersForTemplate, normalizeTeamProfile } from '../chat/teams/teamProfileService';
 import { creationProfileSelection, normalizeCreationProfileSelection, parseCreationProfile } from './creationProfileManifest';
@@ -82,9 +82,7 @@ export async function previewCreationProfile(value: unknown, projectId: string):
     const externalMap = new Map<string, Awaited<ReturnType<typeof getExternalAgentStatus>>>();
     for (const providerId of externalProviders) {
       try {
-        externalMap.set(providerId, providerId === 'antigravity-acp'
-          ? await getAntigravityAgentStatus()
-          : await getExternalAgentStatus());
+        externalMap.set(providerId, await getExternalAgentStatusByProvider(providerId));
       } catch { /* 目录不可用以缺项显示，不泄露原生错误。 */ }
     }
     for (const target of targets) {

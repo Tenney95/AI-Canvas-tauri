@@ -4,7 +4,9 @@
  * 本文件只描述可持久化的任务状态，不包含 AbortController、窗口句柄等运行时对象。
  */
 
-import type { AgentTeamRun, AntigravityChatSelection, CodexChatSelection } from './agentTeam';
+import type {
+  AgentTeamRun, AntigravityChatSelection, CodexChatSelection, ExternalAgentChatSelection,
+} from './agentTeam';
 import type { AgentResultReference } from './agentResult';
 import type { CreationProfileSnapshot } from './creationProfile';
 import type { AudioGenerationPurpose } from './media';
@@ -445,9 +447,10 @@ export interface AgentTask {
   conversationId: string;
   userMessageId: string;
   /** 专用任务缺少执行快照时不能回退为普通单模型执行。 */
-  executionKind?: 'team' | 'codex' | 'antigravity';
+  executionKind?: 'team' | 'codex' | 'antigravity' | 'external-agent';
   codexChat?: CodexChatSelection;
   antigravityChat?: AntigravityChatSelection;
+  externalAgentChat?: ExternalAgentChatSelection;
   teamRun?: AgentTeamRun;
   /** 同一次团队提交的非敏感摘要，用于断线后的查重；不是调用模型的重试许可。 */
   teamRequestDigest?: string;

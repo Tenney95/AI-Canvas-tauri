@@ -15,11 +15,15 @@ import Select from '../shared/Select';
 import {
   ANTIGRAVITY_EXTERNAL_PROVIDER_ID,
   CODEX_EXTERNAL_PROVIDER_ID,
+  GENERIC_EXTERNAL_AGENT_PROVIDER_IDS,
+  getExternalAgentMetadata,
   isAntigravityEffort,
   isCodexEffort,
+  isExternalAgentEffort,
   supportsCodexModel,
   supportsExternalAgentModel,
   type ExternalAgentDescriptor,
+  type GenericExternalAgentProviderId,
 } from '../../types/externalAgent';
 import ContextUsageIndicator from './ContextUsageIndicator';
 import ChatComposerEditor, { getChatComposerNodeIds, type ChatComposerEditorHandle, type ChatComposerReference } from './ChatComposerEditor';
@@ -70,6 +74,7 @@ const MEDIA_KIND_ICONS: Record<string, string> = {
 
 const codexMenuValue = (id: string) => `${CODEX_EXTERNAL_PROVIDER_ID}/${id}`;
 const antigravityMenuValue = (id: string) => `${ANTIGRAVITY_EXTERNAL_PROVIDER_ID}/${id}`;
+const externalAgentMenuValue = (providerId: GenericExternalAgentProviderId, id: string) => `${providerId}/${id}`;
 function externalEffortLabel(effort: string, t: typeof translate): string {
   switch (effort.toLowerCase()) {
     case 'none': return t('无（None）');
@@ -216,6 +221,10 @@ interface ChatInputProps {
   antigravityRefreshing?: boolean;
   antigravityRefreshFailed?: boolean;
   onRefreshAntigravity?: (force: boolean) => void;
+  externalAgentProviders?: ExternalAgentDescriptor[];
+  refreshingExternalProviders?: Partial<Record<GenericExternalAgentProviderId, boolean>>;
+  failedExternalProviders?: Partial<Record<GenericExternalAgentProviderId, boolean>>;
+  onRefreshExternalAgent?: (providerId: GenericExternalAgentProviderId, force: boolean) => void;
   onCodexChange?: (selection: AssistantExecutionSelection) => void;
   teamConfiguration?: ReactNode;
   teamContextHint?: string;
@@ -264,6 +273,10 @@ export default function ChatInput({
   antigravityRefreshing = false,
   antigravityRefreshFailed = false,
   onRefreshAntigravity,
+  externalAgentProviders,
+  refreshingExternalProviders,
+  failedExternalProviders,
+  onRefreshExternalAgent,
   onCodexChange,
   teamConfiguration,
   teamContextHint,
@@ -294,7 +307,8 @@ export default function ChatInput({
   const t = useT();
   const codex = executionSelection?.kind === 'codex' ? executionSelection : undefined;
   const antigravity = executionSelection?.kind === 'antigravity' ? executionSelection : undefined;
-  const externalChat = codex ?? antigravity;
+  const genericExternal = executionSelection?.kind === 'external-agent' ? executionSelection : undefined;
+  const externalChat = codex ?? antigravity ?? genericExternal;
   const inputRef = useRef<ChatComposerEditorHandle>(null);
   const reduceMotion = useReducedMotion();
   const performanceMode = useSyncExternalStore(subscribePerformanceMode, getPerformanceModeEnabled, getPerformanceModeEnabled);
@@ -738,6 +752,7 @@ export default function ChatInput({
   // 临时切回普通模型时，仅在同一对话、同一执行身份下沿用推理档位。
   const lastCodex = useRef<{ conversationId: string; fingerprint: string; effort: string } | null>(null);
   const lastAntigravity = useRef<{ conversationId: string; fingerprint: string; effort: string } | null>(null);
+  const lastGenericExternal = useRef<Partial<Record<GenericExternalAgentProviderId, { conversationId: string; fingerprint: string; effort: string }>>>({});
   const antigravityConnected = antigravityProvider?.available && !!antigravityProvider.executionFingerprint;
   const antigravityModel = antigravityConnected && antigravity?.executionFingerprint === antigravityProvider.executionFingerprint
     ? antigravityProvider.models.find((model) => model.id === antigravity.modelId) : undefined;
@@ -834,9 +849,123 @@ export default function ChatInput({
       ? () => onRefreshAntigravity?.(false) : undefined,
     onSelect: selectAntigravityModel,
   }] : [];
-  const extraModelGroups = showCodexGroup || showAntigravityGroup
-    ? [...codexGroups, ...antigravityGroups] : undefined;
-  const externalBlocked = codexBlocked || antigravityBlocked;
+  const activeGenericProviderId = genericExternal?.providerId;
+  const activeGenericMeta = activeGenericProviderId ? getExternalAgentMetadata(activeGenericProviderId) : undefined;
+  const activeGenericProvider = activeGenericProviderId
+    ? externalAgentProviders?.find((entry) => entry.id === activeGenericProviderId) : undefined;
+  const activeGenericRefreshing = !!(activeGenericProviderId && refreshingExternalProviders?.[activeGenericProviderId]);
+  const activeGenericRefreshFailed = !!(activeGenericProviderId && failedExternalProviders?.[activeGenericProviderId]);
+  const activeGenericConnected = !!(activeGenericProvider?.available && activeGenericProvider.executionFingerprint);
+  const activeGenericModel = activeGenericConnected
+    && genericExternal?.executionFingerprint === activeGenericProvider?.executionFingerprint
+    ? activeGenericProvider.models.find((model) => model.id === genericExternal.modelId) : undefined;
+  const activeGenericEfforts = activeGenericProviderId && activeGenericModel?.reasoningEfforts
+    ? activeGenericModel.reasoningEfforts.filter((effort) => isExternalAgentEffort(activeGenericProviderId, effort))
+    : [];
+  const activeGenericEffort = genericExternal?.effort ?? activeGenericModel?.defaultReasoningEffort;
+  const invalidGenericEffort = !!activeGenericModel && activeGenericEffort !== undefined
+    && !activeGenericEfforts.includes(activeGenericEffort);
+  const activeGenericBlocked = !!genericExternal
+    && (activeGenericRefreshing || !activeGenericModel || invalidGenericEffort);
+  const activeGenericLocked = disabled || hasActiveTask || activeGenericRefreshing;
+  const activeGenericCatalogFailed = activeGenericRefreshFailed || !!activeGenericProvider?.modelCatalogError;
+  const activeGenericCatalogEmpty = !activeGenericProvider?.models.length;
+  const staleGenericModel = activeGenericConnected && !activeGenericCatalogEmpty
+    && !!genericExternal?.modelId && !activeGenericModel;
+  const genericCatalogHintFor = (
+    providerId: GenericExternalAgentProviderId,
+    provider: ExternalAgentDescriptor | undefined,
+    isSelected: boolean,
+  ) => {
+    const meta = getExternalAgentMetadata(providerId);
+    const refreshing = !!refreshingExternalProviders?.[providerId];
+    const failed = !!failedExternalProviders?.[providerId] || !!provider?.modelCatalogError;
+    const connected = !!(provider?.available && provider.executionFingerprint);
+    const empty = !provider?.models.length;
+    if (refreshing) return t('正在刷新 {name} 模型…', { name: meta.shortName });
+    if (failed && empty && !isSelected) return t('模型列表加载失败，请重新打开菜单重试。');
+    if (failed) return empty ? t('模型列表刷新失败，请重试。') : t('刷新失败，正在使用上次的模型列表。');
+    if (!connected) return t('请在设置里的「外部 Agent」连接 {name}', { name: meta.shortName });
+    if (empty) return t('没有可用的 {name} 模型，请刷新。', { name: meta.shortName });
+    return undefined;
+  };
+  const activeGenericCatalogHint = activeGenericProviderId
+    ? genericCatalogHintFor(activeGenericProviderId, activeGenericProvider, true) : undefined;
+  const showGenericExternalStatus = !!genericExternal
+    && !!(activeGenericCatalogHint || invalidGenericEffort || staleGenericModel);
+  const selectGenericExternalModel = (providerId: GenericExternalAgentProviderId, value: string) => {
+    const provider = externalAgentProviders?.find((entry) => entry.id === providerId);
+    const locked = disabled || hasActiveTask || !!refreshingExternalProviders?.[providerId];
+    if (locked || !provider?.available || !provider.executionFingerprint) return;
+    const target = provider.models.find((model) => externalAgentMenuValue(providerId, model.id) === value);
+    if (!target) return;
+    if (codex) {
+      lastCodex.current = codexConversationId && codexModel && codexEffort && !invalidEffort
+        ? { conversationId: codexConversationId, fingerprint: codex.executionFingerprint, effort: codexEffort }
+        : null;
+    }
+    if (antigravity) {
+      lastAntigravity.current = codexConversationId && antigravityModel && antigravityEffort && !invalidAntigravityEffort
+        ? { conversationId: codexConversationId, fingerprint: antigravity.executionFingerprint, effort: antigravityEffort }
+        : null;
+    }
+    if (genericExternal && genericExternal.providerId !== providerId && activeGenericModel && activeGenericEffort && !invalidGenericEffort && codexConversationId) {
+      lastGenericExternal.current[genericExternal.providerId] = {
+        conversationId: codexConversationId,
+        fingerprint: genericExternal.executionFingerprint,
+        effort: activeGenericEffort,
+      };
+    }
+    const cached = lastGenericExternal.current[providerId];
+    const previous = genericExternal?.providerId === providerId && activeGenericModel
+      ? activeGenericEffort
+      : cached && cached.conversationId === codexConversationId && cached.fingerprint === provider.executionFingerprint
+        ? cached.effort : undefined;
+    const effort = previous && target.reasoningEfforts?.includes(previous) ? previous : target.defaultReasoningEffort;
+    if (!supportsExternalAgentModel(providerId, provider.models, target.id, effort)) return;
+    onCodexChange?.({
+      kind: 'external-agent',
+      providerId,
+      modelId: target.id,
+      executionFingerprint: provider.executionFingerprint,
+      ...(effort ? { effort } : {}),
+    });
+    if (previous && effort && previous !== effort) {
+      showToast(t('已切换到该模型的默认思考强度「{effort}」', { effort: externalEffortLabel(effort, t) }));
+    }
+  };
+  const genericExternalGroups = allowExternalGroups && onCodexChange
+    ? GENERIC_EXTERNAL_AGENT_PROVIDER_IDS.flatMap((providerId) => {
+      const provider = externalAgentProviders?.find((entry) => entry.id === providerId);
+      const isSelected = activeGenericProviderId === providerId;
+      if (!isSelected && !provider?.available) return [];
+      const meta = getExternalAgentMetadata(providerId);
+      const refreshing = !!refreshingExternalProviders?.[providerId];
+      const locked = disabled || hasActiveTask || refreshing;
+      const connected = !!(provider?.available && provider.executionFingerprint);
+      const empty = !provider?.models.length;
+      const hint = genericCatalogHintFor(providerId, provider, isSelected);
+      return [{
+        id: providerId,
+        label: meta.shortName,
+        badgeText: meta.badgeText,
+        activeLabel: isSelected ? activeGenericModel?.name ?? t('选择 {name} 模型', { name: meta.shortName }) : undefined,
+        description: hint ?? t('与 {name} 文字对话，不调用画布工具', { name: meta.shortName }),
+        disabled: locked || !connected || empty,
+        disabledReason: hint,
+        items: connected && !empty
+          ? provider.models.map(({ id, name, isDefault }) => ({
+            value: externalAgentMenuValue(providerId, id), label: isDefault ? `${name} · ${t('默认')}` : name,
+          }))
+          : [{ value: externalAgentMenuValue(providerId, ''), label: hint ?? t('选择 {name} 模型', { name: meta.shortName }), disabled: true }],
+        onMenuOpen: !isSelected && !locked && (!connected || empty)
+          ? () => onRefreshExternalAgent?.(providerId, false) : undefined,
+        onSelect: (value: string) => selectGenericExternalModel(providerId, value),
+      }];
+    }) : [];
+  const allExtraGroups = [...codexGroups, ...antigravityGroups, ...genericExternalGroups];
+  const extraModelGroups = allExtraGroups.length > 0 ? allExtraGroups : undefined;
+  const externalBlocked = codexBlocked || antigravityBlocked || activeGenericBlocked;
   const codexLabel = (label: string, isDefault?: boolean) => isDefault
     ? <>{label}<span className="text-canvas-text-muted [.ui-select__trigger-text_&]:hidden"> · {t('默认')}</span></>
     : label;
@@ -925,7 +1054,7 @@ export default function ChatInput({
             suggestionListId={modelMenuOpen ? REFERENCE_SUGGESTION_LIST_ID : SKILL_SUGGESTION_LIST_ID}
             activeSuggestionId={activeSuggestionId}
             suggestionsOpen={modelMenuVisible || skillMenuVisible}
-            placeholder={`${codex ? t('与 Codex 文字对话，不调用画布工具') : antigravity ? t('与 Antigravity 文字对话，不调用画布工具') : t('输入消息，@n 节点 · @a 资产 · @m 模型 · / 调用 Skill')}\n${getPromptSubmitShortcutHint(submitShortcut)}`}
+            placeholder={`${codex ? t('与 Codex 文字对话，不调用画布工具') : antigravity ? t('与 Antigravity 文字对话，不调用画布工具') : activeGenericMeta ? t('与 {name} 文字对话，不调用画布工具', { name: activeGenericMeta.shortName }) : t('输入消息，@n 节点 · @a 资产 · @m 模型 · / 调用 Skill')}\n${getPromptSubmitShortcutHint(submitShortcut)}`}
             disabled={disabled}
           />
         </div>
@@ -945,6 +1074,11 @@ export default function ChatInput({
           {antigravityCatalogHint}
           {!antigravityRefreshing && invalidAntigravityEffort && t('请重新选择思考强度。')}
           {!antigravityRefreshing && staleAntigravityModel && t('请刷新 Antigravity 连接并重新选择模型')}
+        </div>}
+        {showGenericExternalStatus && activeGenericMeta && <div className="ui-hint flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1" role="status">
+          {activeGenericCatalogHint}
+          {!activeGenericRefreshing && invalidGenericEffort && t('请重新选择思考强度。')}
+          {!activeGenericRefreshing && staleGenericModel && t('请刷新 {name} 连接并重新选择模型', { name: activeGenericMeta.shortName })}
         </div>}
         <div className="ui-ai-input__footer ui-ai-input__footer--single-row chat-panel-input-toolbar">
           <AnimatePresence>
@@ -1076,8 +1210,9 @@ export default function ChatInput({
             nodeType="ai-text"
             selectedModel={codex ? codexModel && codexMenuValue(codexModel.id)
               : antigravity ? antigravityModel && antigravityMenuValue(antigravityModel.id)
-                : selectedTextModel ?? ''}
-            disabled={disabled || assistantModelDisabled || (!!codex && codexLocked) || (!!antigravity && antigravityLocked)}
+                : genericExternal ? activeGenericModel && externalAgentMenuValue(genericExternal.providerId, activeGenericModel.id)
+                  : selectedTextModel ?? ''}
+            disabled={disabled || assistantModelDisabled || (!!codex && codexLocked) || (!!antigravity && antigravityLocked) || (!!genericExternal && activeGenericLocked)}
             onSelect={(model) => {
               if (codex) {
                 lastCodex.current = codexConversationId && codexModel && codexEffort && !invalidEffort
@@ -1088,6 +1223,13 @@ export default function ChatInput({
                 lastAntigravity.current = codexConversationId && antigravityModel && antigravityEffort && !invalidAntigravityEffort
                   ? { conversationId: codexConversationId, fingerprint: antigravity.executionFingerprint, effort: antigravityEffort }
                   : null;
+              }
+              if (genericExternal && codexConversationId && activeGenericModel && activeGenericEffort && !invalidGenericEffort) {
+                lastGenericExternal.current[genericExternal.providerId] = {
+                  conversationId: codexConversationId,
+                  fingerprint: genericExternal.executionFingerprint,
+                  effort: activeGenericEffort,
+                };
               }
               handleTextModelSelect(model);
             }}
@@ -1130,6 +1272,29 @@ export default function ChatInput({
               aria-label={t('刷新 Antigravity 模型')} title={t('刷新 Antigravity 模型')} disabled={antigravityLocked} aria-busy={antigravityRefreshing}>
               <Icon icon={antigravityRefreshing ? 'mdi:loading' : 'mdi:refresh'} width="14"
                 className={antigravityRefreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
+            </button>
+          </div>}
+
+          {genericExternal && activeGenericMeta && <div className="flex min-w-0 items-center gap-1">
+            {activeGenericModel && activeGenericEfforts.length > 0 && <Select size="sm" className="min-w-0 flex-[0_1_8rem]"
+              aria-label={t('思考强度')} placeholder={t('思考强度')} disabled={activeGenericLocked}
+              title={activeGenericEffort && !invalidGenericEffort ? t('思考强度 · {effort}', { effort: externalEffortLabel(activeGenericEffort, t) }) : t('思考强度')}
+              value={invalidGenericEffort ? '' : activeGenericEffort ?? ''}
+              options={activeGenericEfforts.map((value) => ({
+                value, label: codexLabel(externalEffortLabel(value, t), value === activeGenericModel.defaultReasoningEffort),
+              }))}
+              onChange={(effort) => {
+                if (!activeGenericLocked && activeGenericEfforts.includes(effort)) {
+                  onCodexChange?.({ ...genericExternal, effort });
+                }
+              }} />}
+            <button type="button" className="ui-ai-input__icon-btn shrink-0"
+              onClick={() => onRefreshExternalAgent?.(genericExternal.providerId, true)}
+              aria-label={t('刷新 {name} 模型', { name: activeGenericMeta.shortName })}
+              title={t('刷新 {name} 模型', { name: activeGenericMeta.shortName })}
+              disabled={activeGenericLocked} aria-busy={activeGenericRefreshing}>
+              <Icon icon={activeGenericRefreshing ? 'mdi:loading' : 'mdi:refresh'} width="14"
+                className={activeGenericRefreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
             </button>
           </div>}
 

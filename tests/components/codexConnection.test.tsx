@@ -1,18 +1,31 @@
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHostRenderer, node, nodes, text, type HostNode } from './reactHostRenderer';
 import ExternalAgentSettings from '../../src/components/settings/ExternalAgentSettings';
 import {
-  readExternalAgentCatalog, unavailableAntigravityAgentStatus, unavailableExternalAgentStatus,
+  readExternalAgentCatalog,
+  unavailableAntigravityAgentStatus,
+  unavailableExternalAgentStatus,
+  unavailableGenericExternalAgentStatus,
 } from '../../src/services/chat/externalAgents/externalAgentRegistry';
+import type { GenericExternalAgentProviderId } from '../../src/types/externalAgent';
 
 const host = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), write: vi.fn(), remove: vi.fn(), t: (key: string) => key }));
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: (command: string, args?: unknown) => (
-    command.startsWith('antigravity_runtime_')
-      ? Promise.resolve(unavailableAntigravityAgentStatus('ANTIGRAVITY_NOT_REGISTERED'))
-      : (args === undefined ? host.invoke(command) : host.invoke(command, args))
-  ),
+  invoke: (command: string, args?: unknown) => {
+    if (command.startsWith('antigravity_runtime_')) {
+      return Promise.resolve(unavailableAntigravityAgentStatus('ANTIGRAVITY_NOT_REGISTERED'));
+    }
+    if (command.startsWith('external_agent_runtime_')) {
+      const providerId = (args as { providerId?: GenericExternalAgentProviderId } | undefined)?.providerId ?? 'claude-code';
+      return Promise.resolve(unavailableGenericExternalAgentStatus(providerId, 'EXTERNAL_AGENT_RUNTIME_PENDING'));
+    }
+    return args === undefined ? host.invoke(command) : host.invoke(command, args);
+  },
+}));
+vi.mock('@iconify/react', () => ({ Icon: () => null }));
+vi.mock('../../src/components/shared/ModalOverlay', () => ({
+  default: ({ isOpen, children }: { isOpen: boolean; children?: ReactNode }) => (isOpen ? <div data-modal="true">{children}</div> : null),
 }));
 vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: () => true }));
 vi.mock('../../src/i18n', () => ({ useT: () => host.t }));
@@ -25,11 +38,18 @@ let root: ReturnType<typeof renderer.createRoot>;
 const initial = unavailableExternalAgentStatus('CODEX_NOT_REGISTERED');
 const registered = { ...initial, registered: true, compatible: true, version: '0.180.0-alpha.5', errorCode: 'CODEX_KEY_NOT_CONFIGURED' };
 const label = process.env.CODEX_CONNECTION_TEST_ID?.match(/^SETTINGS_\d+_\d+$/)?.[0] ?? 'Test account';
-const connected = { ...registered, enabled: true, available: true, configured: true, authMode: 'chatgpt',
-  chatgptConnected: true, accountLabel: label, apiKeyConfigured: false, errorCode: undefined };
+const connected = {
+  ...registered, enabled: true, available: true, configured: true, authMode: 'chatgpt',
+  chatgptConnected: true, accountLabel: label, apiKeyConfigured: false, errorCode: undefined,
+};
 
 async function render() {
   await act(async () => { renderer.updateContainer(<ExternalAgentSettings />, root, null); });
+  const codexCard = nodes(container).find((value) => value.type === 'article' && value.props['aria-label'] === 'Codex App Server');
+  expect(codexCard, 'Codex card').toBeDefined();
+  const configBtn = nodes(codexCard!).find((value) => value.type === 'button' && text(value) === '配置');
+  expect(configBtn, 'Codex 配置按钮').toBeDefined();
+  await act(async () => { (configBtn!.props.onClick as () => void)(); });
 }
 function codexSection() {
   const section = nodes(container).find((value) => value.type === 'section' && value.props['aria-label'] === '外部执行器');

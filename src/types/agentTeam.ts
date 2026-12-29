@@ -1,4 +1,4 @@
-import type { ExternalAgentProviderId } from './externalAgent';
+import type { ExternalAgentProviderId, GenericExternalAgentProviderId } from './externalAgent';
 
 /** 多模型团队的可持久化合同。正文只存在于不可变项目产物文件中。 */
 export type TeamTemplateId = 'outline' | 'script' | 'review' | 'general';
@@ -52,10 +52,20 @@ export interface AntigravityChatSelection {
   executionFingerprint: string;
 }
 
+/** 通用外部 CLI 直聊绑定；仅保留执行器 ID、模型、思考等级和执行器身份摘要。 */
+export interface ExternalAgentChatSelection {
+  kind: 'external-agent';
+  providerId: GenericExternalAgentProviderId;
+  modelId: string;
+  effort?: string;
+  executionFingerprint: string;
+}
+
 export type AssistantExecutionSelection =
   | { kind: 'single' }
   | CodexChatSelection
   | AntigravityChatSelection
+  | ExternalAgentChatSelection
   | { kind: 'team'; templateId: TeamTemplateId };
 
 export interface AgentTeamProfile {

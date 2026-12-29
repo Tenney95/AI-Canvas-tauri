@@ -40,7 +40,11 @@ import PanelResizeHandle from '../shared/PanelResizeHandle';
 import TeamExecutionPicker from '../shared/agentTeams/TeamExecutionPicker';
 import CreationProfilePicker from '../shared/creationProfiles/CreationProfilePicker';
 import type { CreationProfileChoicePreview, CreationProfileOption, CreationProfileSelection } from '../../types/creationProfile';
-import { ANTIGRAVITY_EXTERNAL_PROVIDER_ID, CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
+import {
+  ANTIGRAVITY_EXTERNAL_PROVIDER_ID,
+  CODEX_EXTERNAL_PROVIDER_ID,
+  type GenericExternalAgentProviderId,
+} from '../../types/externalAgent';
 import { creationProfileOptions, resolveCreationTeamProfile } from '../../services/creationProfiles/creationProfileService';
 import { getExternalAgentCatalogSnapshot, subscribeExternalAgentCatalog } from '../../services/chat/externalAgents/externalAgentService';
 import McpConnectionPicker from './McpConnectionPicker';
@@ -325,9 +329,13 @@ export default function ChatPanel({
     [effectiveActiveConversation?.executionSelection]);
   const codexMode = effectiveExecutionSelection.kind === 'codex';
   const antigravityMode = effectiveExecutionSelection.kind === 'antigravity';
-  const externalChatMode = codexMode || antigravityMode;
+  const genericExternalSelection = effectiveExecutionSelection.kind === 'external-agent'
+    ? effectiveExecutionSelection : undefined;
+  const externalChatMode = codexMode || antigravityMode || !!genericExternalSelection;
   const codexProvider = effectiveExternalAgents.find((entry) => entry.id === CODEX_EXTERNAL_PROVIDER_ID);
   const antigravityProvider = effectiveExternalAgents.find((entry) => entry.id === ANTIGRAVITY_EXTERNAL_PROVIDER_ID);
+  const activeGenericProvider = genericExternalSelection
+    ? effectiveExternalAgents.find((entry) => entry.id === genericExternalSelection.providerId) : undefined;
   const catalogReady = !!(codexProvider?.available && codexProvider.executionFingerprint && codexProvider.models.length);
   const shouldLoadCatalog = !catalogReady && (codexProvider ? codexProvider.available && !codexProvider.modelCatalogError : codexMode);
   // 设置页也能先发布同一账号的可用列表，此时空目录请求的等待和错误都已失效。
@@ -346,6 +354,36 @@ export default function ChatPanel({
   const currentAntigravityLoad = useRef<{ scope: string } | null>(null);
   const antigravityRefreshing = antigravityCatalogLoad?.scope === antigravityRefreshScope && antigravityCatalogLoad.pending;
   const antigravityRefreshFailed = antigravityCatalogLoad?.scope === antigravityRefreshScope && !antigravityCatalogLoad.pending;
+  const [genericCatalogLoads, setGenericCatalogLoads] = useState<
+    Partial<Record<GenericExternalAgentProviderId, { scope: string; pending: boolean }>>
+  >({});
+  const currentGenericLoads = useRef<Partial<Record<GenericExternalAgentProviderId, { scope: string }>>>({});
+  const genericScopeFor = useCallback((providerId: GenericExternalAgentProviderId) => {
+    const provider = effectiveExternalAgents.find((entry) => entry.id === providerId);
+    const ready = !!(provider?.available && provider.executionFingerprint && provider.models.length);
+    return JSON.stringify([detached, windowFrame?.sessionId, chatScopeId, effectiveActiveConversationId,
+      providerId, provider?.executionFingerprint, provider?.available, ready]);
+  }, [chatScopeId, detached, effectiveActiveConversationId, effectiveExternalAgents, windowFrame?.sessionId]);
+  const activeGenericScope = genericExternalSelection ? genericScopeFor(genericExternalSelection.providerId) : '';
+  const activeGenericCatalogReady = !!(activeGenericProvider?.available && activeGenericProvider.executionFingerprint
+    && activeGenericProvider.models.length);
+  const shouldLoadActiveGenericCatalog = !!genericExternalSelection && !activeGenericCatalogReady
+    && (!activeGenericProvider || (activeGenericProvider.available && !activeGenericProvider.modelCatalogError));
+  const genericRefreshingMap = useMemo(() => {
+    const result: Partial<Record<GenericExternalAgentProviderId, boolean>> = {};
+    for (const [providerId, load] of Object.entries(genericCatalogLoads) as Array<[GenericExternalAgentProviderId, { scope: string; pending: boolean } | undefined]>) {
+      if (load?.pending && load.scope === genericScopeFor(providerId)) result[providerId] = true;
+    }
+    return result;
+  }, [genericCatalogLoads, genericScopeFor]);
+  const genericFailedMap = useMemo(() => {
+    const result: Partial<Record<GenericExternalAgentProviderId, boolean>> = {};
+    for (const [providerId, load] of Object.entries(genericCatalogLoads) as Array<[GenericExternalAgentProviderId, { scope: string; pending: boolean } | undefined]>) {
+      if (load && !load.pending && load.scope === genericScopeFor(providerId)) result[providerId] = true;
+    }
+    return result;
+  }, [genericCatalogLoads, genericScopeFor]);
+  const activeGenericRefreshing = !!(genericExternalSelection && genericRefreshingMap[genericExternalSelection.providerId]);
   // Window frames and task progress change often. Use the last committed
   // dispatcher without refreshing the catalog on every streaming update.
   const latestManaged = useRef(runManaged);
@@ -380,6 +418,33 @@ export default function ChatPanel({
       if (currentAntigravityLoad.current === request) currentAntigravityLoad.current = null;
     }
   }, [antigravityCatalogReady, antigravityRefreshScope]);
+  const refreshGenericExternal = useCallback(async (providerId: GenericExternalAgentProviderId, force: boolean) => {
+    const provider = effectiveExternalAgents.find((entry) => entry.id === providerId);
+    const ready = !!(provider?.available && provider.executionFingerprint && provider.models.length);
+    const scope = genericScopeFor(providerId);
+    if ((!force && ready) || currentGenericLoads.current[providerId]?.scope === scope) return;
+    const request = { scope, pending: true };
+    currentGenericLoads.current[providerId] = request;
+    setGenericCatalogLoads((prev) => ({ ...prev, [providerId]: request }));
+    try {
+      await latestManaged.current(force
+        ? { kind: 'refresh_external_agents', providerId }
+        : { kind: 'refresh_external_agents', providerId, preferCache: true });
+      if (currentGenericLoads.current[providerId] === request) {
+        setGenericCatalogLoads((prev) => {
+          const next = { ...prev };
+          delete next[providerId];
+          return next;
+        });
+      }
+    } catch {
+      if (currentGenericLoads.current[providerId] === request) {
+        setGenericCatalogLoads((prev) => ({ ...prev, [providerId]: { scope, pending: false } }));
+      }
+    } finally {
+      if (currentGenericLoads.current[providerId] === request) delete currentGenericLoads.current[providerId];
+    }
+  }, [effectiveExternalAgents, genericScopeFor]);
   useEffect(() => {
     // 刚授权可能只有连接状态。面板可见时预取一次，失败后仅按用户操作重试。
     if (!(detached || chatOpen) || workbenchTarget || !shouldLoadCatalog) return;
@@ -394,6 +459,13 @@ export default function ChatPanel({
     queueMicrotask(() => { if (!cancelled) void refreshAntigravity(false); });
     return () => { cancelled = true; };
   }, [detached, chatOpen, workbenchTarget, shouldLoadAntigravityCatalog, refreshAntigravity]);
+  useEffect(() => {
+    if (!(detached || chatOpen) || workbenchTarget || !shouldLoadActiveGenericCatalog || !genericExternalSelection) return;
+    const providerId = genericExternalSelection.providerId;
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void refreshGenericExternal(providerId, false); });
+    return () => { cancelled = true; };
+  }, [detached, chatOpen, workbenchTarget, shouldLoadActiveGenericCatalog, genericExternalSelection, activeGenericScope, refreshGenericExternal]);
   const effectiveTeamProfile = useMemo(() => {
     if (detached) return normalizeTeamProfile(detachedSnapshot?.agentTeamProfile);
     if (effectiveActiveConversation?.creationProfile && !config.creationProfiles?.some((profile) => profile.id === effectiveActiveConversation?.creationProfile?.id
@@ -993,7 +1065,8 @@ export default function ChatPanel({
   const sendMessageText = useCallback((content: string, dispatchMode: 'queue' | 'interject' = 'queue', includePendingImages = true) => {
     if (composerDisabled
       || (effectiveExecutionSelection.kind === 'codex' && codexRefreshing)
-      || (effectiveExecutionSelection.kind === 'antigravity' && antigravityRefreshing)) return;
+      || (effectiveExecutionSelection.kind === 'antigravity' && antigravityRefreshing)
+      || (effectiveExecutionSelection.kind === 'external-agent' && activeGenericRefreshing)) return;
     const text = content.trim();
     const imageFileNames = includePendingImages ? effectiveImageDrafts.map((image) => image.fileName) : [];
     if ((!text && !imageFileNames.length) || settingsConversation) return;
@@ -1062,6 +1135,7 @@ export default function ChatPanel({
     composerDraftKey,
     codexRefreshing,
     antigravityRefreshing,
+    activeGenericRefreshing,
     detached,
     effectiveActiveConversationId,
     effectiveAgentMode,
@@ -1366,6 +1440,10 @@ export default function ChatPanel({
                       antigravityRefreshing={antigravityRefreshing}
                       antigravityRefreshFailed={antigravityRefreshFailed}
                       onRefreshAntigravity={refreshAntigravity}
+                      externalAgentProviders={effectiveExternalAgents}
+                      refreshingExternalProviders={genericRefreshingMap}
+                      failedExternalProviders={genericFailedMap}
+                      onRefreshExternalAgent={refreshGenericExternal}
                       onCodexChange={workbenchTarget ? undefined : handleExecutionSelectionChange}
                       teamConfiguration={effectiveExecutionSelection.kind === 'team' ? <div className="flex min-w-0 flex-wrap items-center gap-2">
                         {!workbenchTarget && <CreationProfilePicker profiles={effectiveCreationProfiles} selection={effectiveActiveConversation?.creationProfile}

@@ -8,6 +8,8 @@ import type {
 import {
   ANTIGRAVITY_EXTERNAL_PROVIDER_ID,
   CODEX_EXTERNAL_PROVIDER_ID,
+  getExternalAgentMetadata,
+  isExternalAgentProviderId,
   type ExternalAgentDescriptor,
 } from '../../../types/externalAgent';
 import {
@@ -207,14 +209,18 @@ function TeamExecutionPicker({
                       options={[{ value: 'text-model', label: t('文本模型') }, ...externalAgents.map((provider) => ({ value: provider.id, label: provider.name, disabled: !provider.available })),
                         ...(executor?.kind === 'external-agent' && !external ? [{
                           value: executor.providerId,
-                          label: executor.providerId === ANTIGRAVITY_EXTERNAL_PROVIDER_ID ? t('Antigravity 执行器不可用') : t('Codex 执行器不可用'),
+                          label: executor.providerId === CODEX_EXTERNAL_PROVIDER_ID
+                            ? t('Codex 执行器不可用')
+                            : executor.providerId === ANTIGRAVITY_EXTERNAL_PROVIDER_ID
+                              ? t('Antigravity 执行器不可用')
+                              : t('{name} 执行器不可用', { name: getExternalAgentMetadata(executor.providerId).shortName }),
                           disabled: true,
                         }] : [])]}
                       onChange={(selectedExecutor) => setDraft((current) => {
                         const target: TeamExecutionTarget = selectedExecutor === 'text-model' ? { kind: 'text-model', modelId: current.roles[role] ?? '' }
                           : {
                             kind: 'external-agent',
-                            providerId: selectedExecutor === ANTIGRAVITY_EXTERNAL_PROVIDER_ID ? ANTIGRAVITY_EXTERNAL_PROVIDER_ID : CODEX_EXTERNAL_PROVIDER_ID,
+                            providerId: isExternalAgentProviderId(selectedExecutor) ? selectedExecutor : CODEX_EXTERNAL_PROVIDER_ID,
                             modelId: '',
                           };
                         return { ...current, roleExecutors: { ...current.roleExecutors, [role]: target } };

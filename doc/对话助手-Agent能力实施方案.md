@@ -71,6 +71,10 @@
 
 「设置 → 外部 Agent」新增与 Codex 并列的 **Antigravity ACP** 卡片，通过本机未修改的 `agy acp`（Agent Client Protocol v1 stdio JSON-RPC 2.0）接入 Google 账号登录或 Gemini API Key，显式切换不自动回退。画布助手底部模型菜单与独立窗口同步支持展开「Antigravity」选择模型及思考强度，仅进行纯文字流式直聊、按执行身份/项目/会话/首消息隔离 ACP 会话，不调用画布工具，不修改普通文本模型偏好或注入外部 Token。多模型团队角色支持按角色选择 `antigravity-acp` 单轮执行。原生隔离、权限声明与故障边界见[桌面运行时与安全模块](./桌面运行时与安全模块.md#外部-antigravity-acp-执行器已实现待用户验证)。本次未运行测试，待本机安装 `agy` CLI 后由用户实机验证。
 
+### 主流外部 CLI 统一接入与紧凑设置卡片（已实现，待用户验证）
+
+「设置 → 外部 Agent」重构为顶部统计筛选栏、双列紧凑卡片与独立配置弹窗，在保留 Codex App Server 与 Antigravity ACP 既有 OAuth / API Key 与旧会话兼容的前提下，新增 8 个主流本地 CLI 执行器：**Claude Code**（`claude-code`，`stream-json`）、**OpenCode**（`opencode-acp`）、**Cursor CLI**（`cursor-acp`）、**GitHub Copilot CLI**（`copilot-acp`）、**Kimi Code CLI**（`kimi-acp`）、**Cline**（`cline-acp`）、**WorkBuddy / CodeBuddy**（`workbuddy-acp`，`codebuddy --acp`）与 **豆包 CLI**（`doubao-acp`，`doubao acp serve`，均走标准 ACP v1）。新增执行器复用本机终端已登录 CLI 凭据，配置弹窗提供自动检测、手动登记、启停与官方安装/登录命令一键复制。前端直聊（`kind: 'external-agent'`）、助手底部模型菜单（按已启用或当前绑定按需展示）、独立助手窗口及多模型团队角色/组合包均已按 `providerId` 统一收敛。原生双校验、隔离与权限边界见[桌面运行时与安全模块](./桌面运行时与安全模块.md#通用外部-cli-执行器已实现待用户验证)。本次未运行测试，待用户验收。
+
 2026-10-12 已实现 Skill 按当前上下文分页读取、关键词检索、游标失效和去重重置；公开推理字段与回答正文分开，采用有界脱敏的临时展示，不保存正文到推理元数据或回传模型。流式失败保留已收到回答，压缩显示独立活动与耗时，折叠步骤后仍可恢复任务。权限、成功写操作去重、原生来源授权和最近完整轮次的边界保持由宿主控制。
 
 范围、回滚与桌面验收步骤见[Codex 对照专项](./plans/2026-10-11-agent-codex-alignment.md)。定向检查与发布门禁的实际结果见[0.10.5 发布专项](./发布记录.md)；真实模型、Tauri 文件来源与双窗口实机项待用户验收。

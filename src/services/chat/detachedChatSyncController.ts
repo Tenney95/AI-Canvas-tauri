@@ -76,8 +76,9 @@ import { cancelMainReferencePreview, handleDetachedReferencePreviewAction } from
 import { normalizeExecutionSelection, normalizeTeamProfile } from './teams/teamProfileService';
 import { appendTeamInstruction, readTeamTaskArtifact } from './teams/teamInvocationService';
 import { creationProfileOptions, previewCreationProfileOption, captureCreationProfile, resolveCreationTeamProfile } from '../creationProfiles/creationProfileService';
+import { isExternalAgentProviderId } from '../../types/externalAgent';
 import {
-  getAllExternalAgentCatalogs, getAntigravityAgentCatalog, getExternalAgentCatalog,
+  getAllExternalAgentCatalogs, getExternalAgentCatalog, getExternalAgentCatalogByProvider,
   readExternalAgentCatalog, subscribeExternalAgentCatalog,
 } from './externalAgents/externalAgentService';
 import { editTeamGraph } from './teams/teamRuntime';
@@ -508,20 +509,21 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
   }
   if (operation.kind === 'refresh_external_agents') {
     if (operation.preferCache !== undefined && operation.preferCache !== true) throw new Error('窗口操作参数无效');
-    if (operation.providerId !== undefined && !['codex-app-server', 'antigravity-acp', 'all'].includes(operation.providerId)) {
+    if (operation.providerId !== undefined && operation.providerId !== 'all' && !isExternalAgentProviderId(operation.providerId)) {
       throw new Error('窗口操作参数无效');
     }
     if (operation.preferCache) {
       const cached = readExternalAgentCatalog();
-      const targetId = operation.providerId === 'antigravity-acp' ? 'antigravity-acp'
-        : operation.providerId === 'all' ? undefined : 'codex-app-server';
+      const targetId = operation.providerId === 'all'
+        ? undefined
+        : operation.providerId ?? 'codex-app-server';
       const matches = targetId ? cached.filter((entry) => entry.id === targetId) : cached;
       if (matches.some((entry) => entry.available && entry.executionFingerprint && entry.models.length)) return cached;
     }
-    const catalog = operation.providerId === 'antigravity-acp'
-      ? await getAntigravityAgentCatalog(!operation.preferCache)
-      : operation.providerId === 'all'
-        ? await getAllExternalAgentCatalogs(!operation.preferCache)
+    const catalog = operation.providerId === 'all'
+      ? await getAllExternalAgentCatalogs(!operation.preferCache)
+      : operation.providerId
+        ? await getExternalAgentCatalogByProvider(operation.providerId, !operation.preferCache)
         : await getExternalAgentCatalog(!operation.preferCache);
     assertScope();
     return catalog;
@@ -874,7 +876,9 @@ export function handleDetachedChatAction(
         const current = store.conversations.find((conversation) => conversation.id === store.activeConversationId && !conversation.deletedAt);
         if (current?.workbenchTarget) break;
         // 一个窗口动作同时切换执行方式和文本模型，避免第二条消息因旧窗口快照而被拒绝。
-        if (current?.executionSelection?.kind === 'codex' || current?.executionSelection?.kind === 'antigravity') {
+        if (current?.executionSelection?.kind === 'codex'
+          || current?.executionSelection?.kind === 'antigravity'
+          || current?.executionSelection?.kind === 'external-agent') {
           store.updateConversation(current.id, { executionSelection: { kind: 'single' } });
         }
         const project = store.projects.find((item) => item.id === store.currentProjectId);

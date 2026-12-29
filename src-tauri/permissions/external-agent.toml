@@ -1,6 +1,6 @@
 [[permission]]
 identifier = "allow-external-agent-commands"
-description = "Allows the fixed user-trusted external agent runtimes (Codex and Antigravity ACP) through the local main window only."
+description = "Allows the fixed user-trusted external agent runtimes (Codex, Antigravity ACP, and generic local CLI runtimes) through the local main window only."
 commands.allow = [
   "codex_runtime_account",
   "codex_runtime_status",
@@ -18,6 +18,13 @@ commands.allow = [
   "antigravity_runtime_start",
   "antigravity_runtime_cancel",
   "antigravity_runtime_collect",
+  "external_agent_runtime_status",
+  "external_agent_runtime_register",
+  "external_agent_runtime_configure",
+  "external_agent_runtime_remove",
+  "external_agent_runtime_start",
+  "external_agent_runtime_cancel",
+  "external_agent_runtime_collect",
 ]
 
 [[permission]]
@@ -40,4 +47,11 @@ commands.deny = [
   "antigravity_runtime_start",
   "antigravity_runtime_cancel",
   "antigravity_runtime_collect",
+  "external_agent_runtime_status",
+  "external_agent_runtime_register",
+  "external_agent_runtime_configure",
+  "external_agent_runtime_remove",
+  "external_agent_runtime_start",
+  "external_agent_runtime_cancel",
+  "external_agent_runtime_collect",
 ]

@@ -3,12 +3,215 @@ export const CODEX_EXTERNAL_PROVIDER_ID = 'codex-app-server' as const;
 export const CODEX_EXTERNAL_SECRET_KEY = 'external-agent/codex';
 export const ANTIGRAVITY_EXTERNAL_PROVIDER_ID = 'antigravity-acp' as const;
 export const ANTIGRAVITY_EXTERNAL_SECRET_KEY = 'external-agent/antigravity';
+export const CLAUDE_CODE_EXTERNAL_PROVIDER_ID = 'claude-code' as const;
+export const OPENCODE_EXTERNAL_PROVIDER_ID = 'opencode-acp' as const;
+export const CURSOR_EXTERNAL_PROVIDER_ID = 'cursor-acp' as const;
+export const COPILOT_EXTERNAL_PROVIDER_ID = 'copilot-acp' as const;
+export const KIMI_EXTERNAL_PROVIDER_ID = 'kimi-acp' as const;
+export const CLINE_EXTERNAL_PROVIDER_ID = 'cline-acp' as const;
+export const WORKBUDDY_EXTERNAL_PROVIDER_ID = 'workbuddy-acp' as const;
+export const DOUBAO_EXTERNAL_PROVIDER_ID = 'doubao-acp' as const;
+
+export type GenericExternalAgentProviderId =
+  | typeof CLAUDE_CODE_EXTERNAL_PROVIDER_ID
+  | typeof OPENCODE_EXTERNAL_PROVIDER_ID
+  | typeof CURSOR_EXTERNAL_PROVIDER_ID
+  | typeof COPILOT_EXTERNAL_PROVIDER_ID
+  | typeof KIMI_EXTERNAL_PROVIDER_ID
+  | typeof CLINE_EXTERNAL_PROVIDER_ID
+  | typeof WORKBUDDY_EXTERNAL_PROVIDER_ID
+  | typeof DOUBAO_EXTERNAL_PROVIDER_ID;
 
 export type ExternalAgentProviderId =
   | typeof CODEX_EXTERNAL_PROVIDER_ID
-  | typeof ANTIGRAVITY_EXTERNAL_PROVIDER_ID;
+  | typeof ANTIGRAVITY_EXTERNAL_PROVIDER_ID
+  | GenericExternalAgentProviderId;
 
-export type ExternalAgentAuthMode = 'apiKey' | 'chatgpt' | 'google';
+export type ExternalAgentAuthMode = 'apiKey' | 'chatgpt' | 'google' | 'cli';
+
+export type ExternalAgentProtocol = 'app-server' | 'acp' | 'stream-json';
+
+export interface ExternalAgentMetadata {
+  id: ExternalAgentProviderId;
+  name: string;
+  shortName: string;
+  badgeText: string;
+  protocol: ExternalAgentProtocol;
+  protocolLabel: string;
+  command: string;
+  authKind: 'oauth-or-key' | 'cli';
+  installCommand?: string;
+  loginCommand?: string;
+  docsUrl: string;
+  usageUrl?: string;
+}
+
+export const EXTERNAL_AGENT_METADATA: readonly ExternalAgentMetadata[] = Object.freeze([
+  {
+    id: CODEX_EXTERNAL_PROVIDER_ID,
+    name: 'Codex App Server',
+    shortName: 'Codex',
+    badgeText: 'CX',
+    protocol: 'app-server',
+    protocolLabel: 'App Server',
+    command: 'codex',
+    authKind: 'oauth-or-key',
+    installCommand: 'npm i -g @openai/codex',
+    loginCommand: 'codex login',
+    docsUrl: 'https://github.com/openai/codex',
+    usageUrl: 'https://chatgpt.com/settings/usage',
+  },
+  {
+    id: ANTIGRAVITY_EXTERNAL_PROVIDER_ID,
+    name: 'Antigravity ACP',
+    shortName: 'Antigravity',
+    badgeText: 'AG',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'agy',
+    authKind: 'oauth-or-key',
+    docsUrl: 'https://antigravity.google/docs/getting-started',
+    usageUrl: 'https://antigravity.google/docs/plans',
+  },
+  {
+    id: CLAUDE_CODE_EXTERNAL_PROVIDER_ID,
+    name: 'Claude Code',
+    shortName: 'Claude Code',
+    badgeText: 'CC',
+    protocol: 'stream-json',
+    protocolLabel: 'Stream JSON',
+    command: 'claude',
+    authKind: 'cli',
+    installCommand: 'npm i -g @anthropic-ai/claude-code',
+    loginCommand: 'claude auth login',
+    docsUrl: 'https://docs.anthropic.com/en/docs/claude-code/overview',
+  },
+  {
+    id: OPENCODE_EXTERNAL_PROVIDER_ID,
+    name: 'OpenCode',
+    shortName: 'OpenCode',
+    badgeText: 'OC',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'opencode',
+    authKind: 'cli',
+    installCommand: 'npm i -g opencode-ai',
+    loginCommand: 'opencode auth login',
+    docsUrl: 'https://opencode.ai/docs',
+  },
+  {
+    id: CURSOR_EXTERNAL_PROVIDER_ID,
+    name: 'Cursor CLI',
+    shortName: 'Cursor CLI',
+    badgeText: 'CR',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'cursor-agent',
+    authKind: 'cli',
+    installCommand: 'curl https://cursor.com/install -fsS | bash',
+    loginCommand: 'cursor-agent login',
+    docsUrl: 'https://docs.cursor.com/cli',
+  },
+  {
+    id: COPILOT_EXTERNAL_PROVIDER_ID,
+    name: 'GitHub Copilot CLI',
+    shortName: 'Copilot CLI',
+    badgeText: 'CP',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'copilot',
+    authKind: 'cli',
+    installCommand: 'npm i -g @github/copilot',
+    loginCommand: 'copilot login',
+    docsUrl: 'https://docs.github.com/copilot/concepts/agents/about-copilot-cli',
+  },
+  {
+    id: KIMI_EXTERNAL_PROVIDER_ID,
+    name: 'Kimi Code CLI',
+    shortName: 'Kimi CLI',
+    badgeText: 'KM',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'kimi',
+    authKind: 'cli',
+    installCommand: 'npm i -g @moonshot-ai/kimi-code',
+    loginCommand: 'kimi login',
+    docsUrl: 'https://www.kimi.com/coding',
+  },
+  {
+    id: CLINE_EXTERNAL_PROVIDER_ID,
+    name: 'Cline',
+    shortName: 'Cline',
+    badgeText: 'CL',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'cline',
+    authKind: 'cli',
+    installCommand: 'npm i -g cline',
+    loginCommand: 'cline auth',
+    docsUrl: 'https://docs.cline.bot',
+  },
+  {
+    id: WORKBUDDY_EXTERNAL_PROVIDER_ID,
+    name: 'WorkBuddy / CodeBuddy',
+    shortName: 'WorkBuddy',
+    badgeText: 'WB',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'codebuddy',
+    authKind: 'cli',
+    installCommand: 'npm i -g @tencent-ai/codebuddy-code',
+    loginCommand: 'codebuddy',
+    docsUrl: 'https://cnb.cool/codebuddy/codebuddy-code',
+  },
+  {
+    id: DOUBAO_EXTERNAL_PROVIDER_ID,
+    name: '豆包 CLI',
+    shortName: '豆包',
+    badgeText: 'DB',
+    protocol: 'acp',
+    protocolLabel: 'ACP',
+    command: 'doubao',
+    authKind: 'cli',
+    installCommand: 'npm i -g @bytedance/doubao-cli',
+    loginCommand: 'doubao login',
+    docsUrl: 'https://www.doubao.com',
+  },
+]);
+
+export const EXTERNAL_AGENT_PROVIDER_IDS: readonly ExternalAgentProviderId[] = Object.freeze(
+  EXTERNAL_AGENT_METADATA.map((item) => item.id),
+);
+
+export const GENERIC_EXTERNAL_AGENT_PROVIDER_IDS: readonly GenericExternalAgentProviderId[] = Object.freeze(
+  EXTERNAL_AGENT_METADATA
+    .filter((item): item is ExternalAgentMetadata & { id: GenericExternalAgentProviderId } => item.authKind === 'cli')
+    .map((item) => item.id),
+);
+
+const METADATA_BY_ID = new Map<ExternalAgentProviderId, ExternalAgentMetadata>(
+  EXTERNAL_AGENT_METADATA.map((item) => [item.id, item]),
+);
+
+export function isExternalAgentProviderId(value: unknown): value is ExternalAgentProviderId {
+  return typeof value === 'string' && METADATA_BY_ID.has(value as ExternalAgentProviderId);
+}
+
+export function isGenericExternalAgentProviderId(value: unknown): value is GenericExternalAgentProviderId {
+  return typeof value === 'string'
+    && (GENERIC_EXTERNAL_AGENT_PROVIDER_IDS as readonly string[]).includes(value);
+}
+
+export function getExternalAgentMetadata(providerId: ExternalAgentProviderId): ExternalAgentMetadata {
+  return METADATA_BY_ID.get(providerId) ?? EXTERNAL_AGENT_METADATA[0];
+}
+
+export function isValidExternalAgentModelId(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^[a-zA-Z0-9_.:/ ()+-]{1,128}$/.test(value)
+    && !value.includes('..')
+    && value.trim().length > 0;
+}
 
 export interface ExternalAgentCapabilities {
   oneShot: true;
@@ -35,13 +238,13 @@ export function isCodexEffort(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
 }
 
-/** Antigravity ACP 的 thought_level 选项值可包含大小写字母（如 Low / High / Extra / xhigh）。 */
+/** Antigravity ACP 及其他 ACP / CLI 的思考档位可包含大小写字母（如 Low / High / Extra / xhigh）。 */
 export function isAntigravityEffort(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/.test(value);
 }
 
 export function isExternalAgentEffort(providerId: ExternalAgentProviderId, value: unknown): value is string {
-  return providerId === ANTIGRAVITY_EXTERNAL_PROVIDER_ID ? isAntigravityEffort(value) : isCodexEffort(value);
+  return providerId === CODEX_EXTERNAL_PROVIDER_ID ? isCodexEffort(value) : isAntigravityEffort(value);
 }
 
 export function supportsCodexModel(models: readonly ExternalAgentModel[], modelId: string, effort?: string): boolean {

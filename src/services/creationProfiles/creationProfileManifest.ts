@@ -1,5 +1,6 @@
 /** 可分享组合包的严格白名单合同，校验不安装、不启用、不执行。 */
 import type { CreationProfile, CreationProfileSelection } from '../../types/creationProfile';
+import { isExternalAgentProviderId } from '../../types/externalAgent';
 import { normalizeTeamProfile, TEAM_ROLES, TEAM_TEMPLATES, validateTeamReaders } from '../chat/teams/teamProfileService';
 import { validateTeamGraph } from '../chat/teams/teamGraphService';
 
@@ -63,8 +64,7 @@ export function parseCreationProfile(raw: unknown): CreationProfile {
       for (const target of Object.values(raw.teamProfile.roleExecutors)) {
         if (!record(target)) throw new Error('组合包成员执行器无效');
         keys(target, ['kind', 'providerId', 'modelId']);
-        if (target.kind !== 'text-model' && !(target.kind === 'external-agent'
-          && (target.providerId === 'codex-app-server' || target.providerId === 'antigravity-acp'))) {
+        if (target.kind !== 'text-model' && !(target.kind === 'external-agent' && isExternalAgentProviderId(target.providerId))) {
           throw new Error('组合包外部执行器不受支持');
         }
         if (target.kind === 'text-model' && target.providerId !== undefined) throw new Error('文本成员不接受外部执行器地址');

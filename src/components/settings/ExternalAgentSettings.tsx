@@ -1,174 +1,290 @@
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Icon } from '@iconify/react';
 import { useT } from '../../i18n';
-import { CODEX_EXTERNAL_SECRET_KEY, type ExternalAgentStatus } from '../../types/externalAgent';
-import { deleteAppSecret, writeAppSecret } from '../../services/providerSecretService';
 import {
-  configureCodexRuntime, getExternalAgentStatus, registerCodexRuntime, removeCodexRuntime, updateCodexAccount,
+  ANTIGRAVITY_EXTERNAL_PROVIDER_ID,
+  CODEX_EXTERNAL_PROVIDER_ID,
+  EXTERNAL_AGENT_METADATA,
+  GENERIC_EXTERNAL_AGENT_PROVIDER_IDS,
+  type ExternalAgentMetadata,
+  type ExternalAgentProviderId,
+  type ExternalAgentStatus,
+} from '../../types/externalAgent';
+import {
+  configureAntigravityRuntime,
+  configureCodexRuntime,
+  configureExternalAgentRuntime,
+  getAntigravityAgentStatus,
+  getExternalAgentStatus,
+  getGenericExternalAgentStatus,
 } from '../../services/chat/externalAgents/externalAgentRegistry';
-import { openExternal } from './providerConnection/providerConnectionShared';
-import AntigravityAgentCard from './AntigravityAgentCard';
+import ExternalAgentConfigDialog from './ExternalAgentConfigDialog';
+import { codexExplanation, genericExternalExplanation } from './externalAgentExplanations';
 
-function explanation(code?: string): string {
-  switch (code) {
-    case 'CODEX_DESKTOP_REQUIRED': return '外部执行器仅在桌面端可用';
-    case 'CODEX_NOT_REGISTERED': return '请先登记你信任的 Codex 程序';
-    case 'CODEX_KEY_NOT_CONFIGURED': return '请保存用于本次外部执行器的 OpenAI API 凭据';
-    case 'CODEX_DISABLED': return '执行器已停用';
-    case 'CODEX_IDENTITY_CHANGED': return '程序或凭据身份已变化，请重新登记并确认团队配置';
-    case 'CODEX_VERSION_UNSUPPORTED': return '无法识别 Codex 返回的版本信息，请检查所选程序。';
-    case 'CODEX_PROTOCOL_INCOMPATIBLE': return '此 Codex 程序的协议或安全配置与画布不兼容，请选择其他 Codex 程序。';
-    case 'CODEX_NOT_DETECTED': return '未检测到本机 Codex，请在高级设置中手动选择程序。';
-    case 'CODEX_REGISTRATION_CANCELLED': return '已取消登记';
-    case 'CODEX_EXECUTABLE_REJECTED': return '请选择原生 Codex 可执行文件，不能使用命令脚本或链接';
-    case 'CODEX_CANCELLED': return '已取消登录';
-    case 'CODEX_SECRET_UNAVAILABLE': return '无法访问本机凭据存储，请检查系统设置。';
-    case 'CODEX_OAUTH_BROWSER': return '无法打开浏览器，请检查默认浏览器后重试。';
-    case 'CODEX_OAUTH_TIMEOUT': return '登录超时，请重新登录。';
-    case 'CODEX_OAUTH_DENIED': return 'ChatGPT 授权被拒绝。';
-    case 'CODEX_OAUTH_INVALID': return '无法验证登录结果，请核对账号后重试。';
-    case 'CODEX_OAUTH_SCOPE': return 'ChatGPT 未授予所需权限，请重新授权。';
-    case 'CODEX_OAUTH_EXPIRED': return 'ChatGPT 授权已过期，请重新授权。';
-    case 'CODEX_OAUTH_NETWORK': return '无法连接 ChatGPT，请检查网络后重试。';
-    case 'CODEX_OAUTH_CLIENT': return 'ChatGPT 未接受此应用的登录请求。';
-    case 'CODEX_OAUTH_BUSY': return '已有登录请求，请等待或取消登录。';
-    case 'CODEX_ACCOUNT_REQUIRED': return '请连接 ChatGPT 账号。';
-    default: return '外部执行器操作失败，请检查程序登记与凭据状态。';
+type ExternalAgentFilter = 'all' | 'registered' | 'enabled';
+
+function statusBadge(
+  meta: ExternalAgentMetadata,
+  status: ExternalAgentStatus | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): { label: string; tone: 'success' | 'neutral' } {
+  if (!status) return { label: t('检测中'), tone: 'neutral' };
+  if (status.available) {
+    if (meta.id === CODEX_EXTERNAL_PROVIDER_ID && status.authMode === 'chatgpt' && status.chatgptConnected) {
+      return { label: t('已连接 ChatGPT'), tone: 'success' };
+    }
+    if (meta.id === ANTIGRAVITY_EXTERNAL_PROVIDER_ID && status.authMode !== 'apiKey' && status.accountConnected) {
+      return { label: t('已连接 Google'), tone: 'success' };
+    }
+    return { label: t('可用'), tone: 'success' };
   }
+  if (status.registered && !status.enabled) return { label: t('已停用'), tone: 'neutral' };
+  return { label: t('未就绪'), tone: 'neutral' };
+}
+
+function cardSummary(
+  meta: ExternalAgentMetadata,
+  status: ExternalAgentStatus | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (!status) return t('正在读取本机状态…');
+  if (meta.id === CODEX_EXTERNAL_PROVIDER_ID) {
+    if (status.chatgptConnected && status.accountLabel) return `ChatGPT · ${status.accountLabel}`;
+    if (status.configured) return `${status.authMode === 'chatgpt' ? 'ChatGPT' : 'API Key'}${status.version ? ` · v${status.version}` : ''}`;
+    return status.registered ? t('已登记 · 待连接账号或 API Key') : t('命令：{command} · 未登记', { command: meta.command });
+  }
+  if (meta.id === ANTIGRAVITY_EXTERNAL_PROVIDER_ID) {
+    if (status.accountConnected && status.accountLabel) return `Google · ${status.accountLabel}`;
+    if (status.configured) return `${status.authMode === 'apiKey' ? 'API Key' : 'Google'}${status.version ? ` · v${status.version}` : ''}`;
+    return status.registered ? t('已登记 · 待连接账号或 API Key') : t('命令：{command} · 未登记', { command: meta.command });
+  }
+  if (status.errorCode === 'EXTERNAL_AGENT_RUNTIME_PENDING') {
+    return t('命令：{command} · 待启用原生运行时', { command: meta.command });
+  }
+  if (status.available && status.models.length) {
+    return t('{count} 个可用模型 · 复用本机登录', { count: status.models.length });
+  }
+  if (status.registered) {
+    return status.enabled ? t('已登记 · 等待本机 CLI 就绪') : t('已登记 · 当前已停用');
+  }
+  return t('命令：{command} · 复用本机 CLI 登录', { command: meta.command });
 }
 
 export default function ExternalAgentSettings() {
   const t = useT();
-  const keyId = useId();
-  const [status, setStatus] = useState<ExternalAgentStatus | null>(null);
-  const [key, setKey] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [statuses, setStatuses] = useState<Partial<Record<ExternalAgentProviderId, ExternalAgentStatus>>>({});
+  const [filter, setFilter] = useState<ExternalAgentFilter>('all');
+  const [refreshing, setRefreshing] = useState(false);
+  const [togglingId, setTogglingId] = useState<ExternalAgentProviderId | null>(null);
+  const [activeConfigId, setActiveConfigId] = useState<ExternalAgentProviderId | null>(null);
   const [error, setError] = useState('');
-  const [login, setLogin] = useState<AbortController | null>(null);
+  const mountedRef = useRef(true);
   useEffect(() => {
-    let active = true;
-    void getExternalAgentStatus().then((value) => { if (active) setStatus(value); })
-      .catch(() => { if (active) setError(t('读取外部执行器状态失败')); });
-    return () => { active = false; };
-  }, [t]);
-  useEffect(() => () => login?.abort(), [login]);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
-  const disabled = busy || !status || status.errorCode === 'CODEX_DESKTOP_REQUIRED';
-  const usesChatgpt = status?.authMode === 'chatgpt';
-  const hasKey = status?.apiKeyConfigured ?? (!usesChatgpt && status?.configured);
-  const connected = status?.chatgptConnected;
-  const needsRegistration = !status?.registered || !status.compatible;
-  const perform = async (action: () => Promise<ExternalAgentStatus>) => {
-    if (busy) return;
-    setBusy(true); setError('');
-    try { setStatus(await action()); }
-    catch (reason) {
-      const code = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : undefined;
-      setError(t(explanation(code)));
-      // 登记成功后拒绝授权、停用后保存失败等情况都需要重新读取实际状态。
-      setStatus(await getExternalAgentStatus().catch(() => null));
-    }
-    finally { setBusy(false); }
-  };
-  const ensureRegistration = async () => {
-    if (!needsRegistration) return;
-    const registration = await registerCodexRuntime(true);
-    if (!registration.registered || !registration.compatible) throw new Error(registration.errorCode ?? 'CODEX_NOT_DETECTED');
-    setStatus(registration);
-  };
-  const switchMode = (mode: 'useApiKey' | 'useChatgpt') => perform(async () => {
-    await ensureRegistration();
-    return updateCodexAccount(mode);
-  });
-  const connect = () => perform(async () => {
-    const request = new AbortController();
-    setLogin(request);
-    const cancel = () => { void updateCodexAccount('cancel').catch(() => setError(t('未能取消登录，请关闭浏览器中的授权页面。'))); };
+  const loadAllStatuses = useCallback(async () => {
+    setRefreshing(true);
+    setError('');
     try {
-      await ensureRegistration();
-      if (request.signal.aborted) throw new Error('CODEX_CANCELLED');
-      request.signal.addEventListener('abort', cancel, { once: true });
-      return await updateCodexAccount('login');
+      const queries: Array<Promise<[ExternalAgentProviderId, ExternalAgentStatus | null]>> = [
+        getExternalAgentStatus()
+          .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [CODEX_EXTERNAL_PROVIDER_ID, value])
+          .catch((): [ExternalAgentProviderId, null] => [CODEX_EXTERNAL_PROVIDER_ID, null]),
+        getAntigravityAgentStatus()
+          .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [ANTIGRAVITY_EXTERNAL_PROVIDER_ID, value])
+          .catch((): [ExternalAgentProviderId, null] => [ANTIGRAVITY_EXTERNAL_PROVIDER_ID, null]),
+        ...GENERIC_EXTERNAL_AGENT_PROVIDER_IDS.map((providerId) =>
+          getGenericExternalAgentStatus(providerId)
+            .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [providerId, value])
+            .catch((): [ExternalAgentProviderId, null] => [providerId, null]),
+        ),
+      ];
+      const settled = await Promise.all(queries);
+      if (!mountedRef.current) return;
+      const next: Partial<Record<ExternalAgentProviderId, ExternalAgentStatus>> = {};
+      let failedAll = true;
+      for (const [providerId, value] of settled) {
+        if (value) {
+          next[providerId] = value;
+          failedAll = false;
+        }
+      }
+      if (failedAll) setError(t('读取外部执行器状态失败'));
+      else setStatuses((prev) => ({ ...prev, ...next }));
     } finally {
-      request.signal.removeEventListener('abort', cancel);
-      setLogin(null);
+      if (mountedRef.current) setRefreshing(false);
     }
-  });
-  const changeKey = (clear: boolean) => perform(async () => {
-    if (status?.enabled && !usesChatgpt) await configureCodexRuntime(false);
-    const saved = clear
-      ? await deleteAppSecret(CODEX_EXTERNAL_SECRET_KEY)
-      : key.trim() && await writeAppSecret(CODEX_EXTERNAL_SECRET_KEY, key.trim());
-    if (!saved) throw new Error('secret-update');
-    setKey('');
-    return getExternalAgentStatus();
-  });
+  }, [t]);
 
-  return <div className="space-y-4">
-    <section className="ui-card p-3 space-y-3" aria-label={t('外部执行器')}>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="ui-card__title">Codex App Server</h3>
-      <span role="status" className={status?.available ? 'ui-badge ui-badge--success' : 'ui-badge'}>
-        {status?.available ? (usesChatgpt && connected ? t('已连接 ChatGPT') : t('可用')) : t('未就绪')}
-      </span>
-    </div>
-    <p className="ui-hint">{t('打开助手底部的模型菜单，在 Codex 下选择模型即可续聊。团队任务仍为单次执行，不接管已有的 Codex 桌面对话。')}</p>
-    <div className="space-y-2">
+  useEffect(() => {
+    void loadAllStatuses();
+  }, [loadAllStatuses]);
+
+  const handleStatusChange = useCallback((providerId: ExternalAgentProviderId, next: ExternalAgentStatus) => {
+    setStatuses((prev) => ({ ...prev, [providerId]: next }));
+  }, []);
+
+  const toggleEnabled = async (meta: ExternalAgentMetadata) => {
+    const current = statuses[meta.id];
+    if (!current || togglingId) return;
+    setTogglingId(meta.id);
+    setError('');
+    try {
+      const next = meta.id === CODEX_EXTERNAL_PROVIDER_ID
+        ? await configureCodexRuntime(!current.enabled)
+        : meta.id === ANTIGRAVITY_EXTERNAL_PROVIDER_ID
+          ? await configureAntigravityRuntime(!current.enabled)
+          : await configureExternalAgentRuntime(meta.id, !current.enabled);
+      handleStatusChange(meta.id, next);
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : undefined;
+      setError(t(meta.id === CODEX_EXTERNAL_PROVIDER_ID ? codexExplanation(code) : genericExternalExplanation(code)));
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const readyCount = useMemo(
+    () => EXTERNAL_AGENT_METADATA.filter((item) => statuses[item.id]?.available).length,
+    [statuses],
+  );
+  const visibleItems = useMemo(() => EXTERNAL_AGENT_METADATA.filter((item) => {
+    const status = statuses[item.id];
+    if (filter === 'registered') return !!status?.registered;
+    if (filter === 'enabled') return !!status?.enabled;
+    return true;
+  }), [filter, statuses]);
+
+  return (
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-medium text-canvas-text break-all">ChatGPT{connected && status.accountLabel ? ` · ${status.accountLabel}` : ''}</span>
-        <button type="button" className="ui-btn ui-btn--link" onClick={() => void openExternal('https://chatgpt.com/settings/usage')}>{t('查看用量')}</button>
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-canvas-text">{t('外部 Agent')}</h3>
+            <span className="ui-badge">{t('{ready}/{total} 已就绪', { ready: readyCount, total: EXTERNAL_AGENT_METADATA.length })}</span>
+          </div>
+          <p className="ui-hint mt-0.5">{t('在助手底部模型菜单或团队角色中选择已启用的外部 CLI，仅以只读纯文本模式运行。')}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="ui-segmented ui-segmented--sm" role="group" aria-label={t('筛选外部 Agent')}>
+            {([
+              ['all', '全部'],
+              ['registered', '已登记'],
+              ['enabled', '已启用'],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`ui-segmented__item${filter === value ? ' is-active' : ''}`}
+                aria-pressed={filter === value}
+                onClick={() => setFilter(value)}
+              >
+                {t(label)}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="ui-btn ui-btn--sm"
+            disabled={refreshing}
+            onClick={() => void loadAllStatuses()}
+          >
+            <Icon icon={refreshing ? 'mdi:loading' : 'mdi:refresh'} width="14" className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
+            <span>{t('刷新状态')}</span>
+          </button>
+        </div>
       </div>
-      {!connected && <p className="ui-hint">{t('首次连接会查找本机 Codex。确认登记后，请在浏览器中授权。授权成功后会切换至 ChatGPT 并启用执行器。')}</p>}
-      <p className="ui-hint">{t('任务内容会发送至 OpenAI。ChatGPT 用量受账号套餐限制，额度不足或授权失效时不会自动切换至 API Key。')}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        {login ? <>
-          <span role="status" className="ui-hint">{needsRegistration ? t('正在检测本机 Codex…') : t('请在浏览器中授权…')}</span>
-          <button type="button" className="ui-btn ui-btn--sm" onClick={() => login.abort()}>{t('取消登录')}</button>
-        </> : <>
-          {connected && !usesChatgpt && <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={disabled}
-            onClick={() => void switchMode('useChatgpt')}>{t('切换至 ChatGPT')}</button>}
-          <button type="button" className={connected ? 'ui-btn ui-btn--sm' : 'ui-btn ui-btn--sm ui-btn--primary'} disabled={disabled}
-            onClick={() => void connect()}>{connected ? t('重新授权') : 'Continue with ChatGPT'}</button>
-          {connected && <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={disabled}
-            onClick={() => void perform(() => updateCodexAccount('disconnect'))}>{t('断开连接')}</button>}
-        </>}
-      </div>
-      {status?.revocationUnconfirmed && <p role="alert" className="ui-alert ui-alert--warning text-xs">{t('本机已断开，未能确认远端撤销。请在 ChatGPT 设置中检查授权。')}</p>}
+
+      {error && <p role="alert" className="ui-alert ui-alert--danger text-xs">{error}</p>}
+
+      {visibleItems.length === 0 ? (
+        <div className="ui-card items-center justify-center gap-2 p-4 text-center">
+          <p className="ui-hint">{t('当前筛选条件下没有外部 Agent')}</p>
+          <button type="button" className="ui-btn ui-btn--sm" onClick={() => setFilter('all')}>
+            {t('查看全部')}
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {visibleItems.map((meta) => {
+            const status = statuses[meta.id];
+            const badge = statusBadge(meta, status, t);
+            const summary = cardSummary(meta, status, t);
+            const isToggling = togglingId === meta.id;
+            const canToggle = !!status && status.registered
+              && (status.enabled || (status.compatible && status.configured))
+              && status.errorCode !== 'EXTERNAL_AGENT_RUNTIME_PENDING'
+              && status.errorCode !== 'CODEX_DESKTOP_REQUIRED'
+              && status.errorCode !== 'ANTIGRAVITY_DESKTOP_REQUIRED'
+              && status.errorCode !== 'EXTERNAL_AGENT_DESKTOP_REQUIRED';
+            return (
+              <article
+                key={meta.id}
+                aria-label={meta.name}
+                className="ui-card gap-2 p-2.5 transition-colors hover:border-brand/45"
+              >
+                <div className="flex items-start gap-2">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-canvas-border bg-canvas-bg text-[11px] font-semibold text-canvas-text">
+                    {meta.badgeText}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <h4 className="truncate text-[13px] font-semibold leading-tight text-canvas-text">{meta.name}</h4>
+                      <span className="shrink-0 rounded border border-canvas-border px-1 py-0.5 text-[10px] leading-none text-canvas-text-muted">
+                        {meta.protocolLabel}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-xs text-canvas-text-secondary" title={summary}>
+                      {summary}
+                    </p>
+                  </div>
+                  <span
+                    role="status"
+                    className={`shrink-0 ${badge.tone === 'success' ? 'ui-badge ui-badge--success' : 'ui-badge'}`}
+                  >
+                    {badge.label}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-canvas-border/60 pt-2">
+                  <span className="truncate text-[11px] text-canvas-text-muted">
+                    {status?.version ? `v${status.version}` : meta.command}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {status?.registered && (
+                      <button
+                        type="button"
+                        className="ui-btn ui-btn--sm ui-btn--ghost"
+                        aria-pressed={status.enabled}
+                        disabled={isToggling || !canToggle}
+                        onClick={() => void toggleEnabled(meta)}
+                      >
+                        {status.enabled ? t('停用') : t('启用')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ui-btn ui-btn--sm"
+                      onClick={() => setActiveConfigId(meta.id)}
+                    >
+                      {t('配置')}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <ExternalAgentConfigDialog
+        providerId={activeConfigId}
+        status={activeConfigId ? statuses[activeConfigId] ?? null : null}
+        onClose={() => setActiveConfigId(null)}
+        onStatusChange={handleStatusChange}
+      />
     </div>
-    <div className="flex flex-wrap gap-2 items-center justify-between border-t border-canvas-border pt-3">
-      <div className="text-xs text-canvas-text-secondary">{t('当前登录方式')} · {status?.configured ? (usesChatgpt ? 'ChatGPT' : 'API Key') : '—'}</div>
-      <button type="button" className="ui-btn ui-btn--sm" aria-pressed={status?.enabled ?? false}
-        disabled={disabled || !status?.registered || (!status.enabled && (!status.compatible || !status.configured))}
-        onClick={() => void perform(() => configureCodexRuntime(!status?.enabled))}>{status?.enabled ? t('停用执行器') : t('启用执行器')}</button>
-    </div>
-    {status?.errorCode && !error && !busy && !['CODEX_NOT_REGISTERED', 'CODEX_KEY_NOT_CONFIGURED'].includes(status.errorCode)
-      && <p className="ui-hint" role="status">{t(explanation(status.errorCode))}</p>}
-    {error && <p role="alert" className="ui-alert ui-alert--danger text-xs">{error}</p>}
-    <details className="space-y-3">
-      <summary className="cursor-pointer text-xs font-medium text-canvas-text-secondary">{t('高级设置 · 本机程序与 API Key')}</summary>
-      <dl className="grid grid-cols-2 gap-2 text-xs text-canvas-text-secondary">
-        <dt>{t('程序登记')}</dt><dd>{status?.registered ? t('已登记') : t('未登记')}</dd>
-        <dt>{t('程序版本')}</dt><dd>{status?.version ?? '—'}</dd>
-        <dt>{t('API 凭据')}</dt><dd>{hasKey ? t('已配置') : t('未配置')}</dd>
-      </dl>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="ui-btn ui-btn--sm" disabled={disabled} onClick={() => void perform(() => registerCodexRuntime(true))}>{t('自动检测 Codex')}</button>
-        <button type="button" className="ui-btn ui-btn--sm" disabled={disabled} onClick={() => void perform(() => registerCodexRuntime())}>{t('选择并登记 Codex')}</button>
-        <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={disabled || !status?.registered} onClick={() => void perform(removeCodexRuntime)}>{t('移除登记')}</button>
-      </div>
-      <div className="ui-field">
-        <label className="ui-label" htmlFor={keyId}>{t('OpenAI API Key')}</label>
-        <p className="ui-hint">{t('API Key 模式使用 OpenAI API，可能单独计费，不复用 ChatGPT 订阅额度。')}</p>
-        <input id={keyId} className="ui-input" type="password" autoComplete="new-password" maxLength={8192} value={key} disabled={disabled} onChange={(event) => setKey(event.target.value)} />
-        <p className="ui-hint">{t('凭据仅保存到本机原生凭据存储，保存后输入框清空。')}</p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={disabled || !key.trim()} onClick={() => void changeKey(false)}>{t('保存凭据')}</button>
-        <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={disabled || !hasKey} onClick={() => void changeKey(true)}>{t('清除凭据')}</button>
-        {usesChatgpt && hasKey && <button type="button" className="ui-btn ui-btn--sm" disabled={disabled}
-          onClick={() => void switchMode('useApiKey')}>{t('切换至 API Key')}</button>}
-      </div>
-    </details>
-  </section>
-  <AntigravityAgentCard />
-  </div>;
+  );
 }

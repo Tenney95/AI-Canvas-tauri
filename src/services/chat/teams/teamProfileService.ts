@@ -3,8 +3,14 @@ import type {
   TeamReaderType, TeamRoleId, TeamTemplateId,
 } from '../../../types/agentTeam';
 import {
-  ANTIGRAVITY_EXTERNAL_PROVIDER_ID, CODEX_EXTERNAL_PROVIDER_ID,
-  isAntigravityEffort, isCodexEffort, type ExternalAgentProviderId,
+  CODEX_EXTERNAL_PROVIDER_ID,
+  isAntigravityEffort,
+  isCodexEffort,
+  isExternalAgentEffort,
+  isExternalAgentProviderId,
+  isGenericExternalAgentProviderId,
+  isValidExternalAgentModelId,
+  type ExternalAgentProviderId,
 } from '../../../types/externalAgent';
 import { validateTeamGraph } from './teamGraphService';
 
@@ -98,8 +104,8 @@ export function normalizeTeamProfile(value: unknown): AgentTeamProfile {
       roleExecutors[role] = { kind: 'text-model', modelId: target.modelId.trim().slice(0, 200) };
     } else {
       const providerId: ExternalAgentProviderId = target.kind === 'external-agent'
-        && target.providerId === ANTIGRAVITY_EXTERNAL_PROVIDER_ID
-        ? ANTIGRAVITY_EXTERNAL_PROVIDER_ID
+        && isExternalAgentProviderId(target.providerId)
+        ? target.providerId
         : CODEX_EXTERNAL_PROVIDER_ID;
       roleExecutors[role] = { kind: 'external-agent', providerId,
         modelId: target.kind === 'external-agent' && target.providerId === providerId && typeof target.modelId === 'string'
@@ -144,13 +150,29 @@ export function normalizeExecutionSelection(value: unknown): AssistantExecutionS
   }
   if (value && typeof value === 'object' && 'kind' in value && value.kind === 'antigravity') {
     const effort = 'effort' in value ? value.effort : undefined;
-    if ('modelId' in value && typeof value.modelId === 'string'
-      && /^[a-zA-Z0-9_.:/ ()+-]{1,128}$/.test(value.modelId) && !value.modelId.includes('..') && value.modelId.trim().length > 0
+    if ('modelId' in value && isValidExternalAgentModelId(value.modelId)
       && (effort === undefined || isAntigravityEffort(effort))
       && 'executionFingerprint' in value && typeof value.executionFingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.executionFingerprint)) {
       return { kind: 'antigravity', modelId: value.modelId, ...(effort ? { effort } : {}), executionFingerprint: value.executionFingerprint };
     }
     return { kind: 'antigravity', modelId: '', executionFingerprint: '' };
+  }
+  if (value && typeof value === 'object' && 'kind' in value && value.kind === 'external-agent'
+    && 'providerId' in value && isGenericExternalAgentProviderId(value.providerId)) {
+    const providerId = value.providerId;
+    const effort = 'effort' in value ? value.effort : undefined;
+    if ('modelId' in value && isValidExternalAgentModelId(value.modelId)
+      && (effort === undefined || isExternalAgentEffort(providerId, effort))
+      && 'executionFingerprint' in value && typeof value.executionFingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.executionFingerprint)) {
+      return {
+        kind: 'external-agent',
+        providerId,
+        modelId: value.modelId,
+        ...(effort ? { effort } : {}),
+        executionFingerprint: value.executionFingerprint,
+      };
+    }
+    return { kind: 'external-agent', providerId, modelId: '', executionFingerprint: '' };
   }
   if (value && typeof value === 'object' && 'kind' in value && value.kind === 'team'
     && 'templateId' in value && TEAM_TEMPLATES.includes(value.templateId as TeamTemplateId)) {
