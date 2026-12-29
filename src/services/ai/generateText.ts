@@ -205,7 +205,7 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
   // ── 通用模型 ──
   if (provider === 'general') {
     const gm = resolveGeneralModel(model);
-    if (!gm) throw new Error('未找到该通用模型配置\n请在「设置 → API Key」中检查');
+    if (!gm || gm.category !== 'text') throw new Error(t('文本模型配置已变化，请重新选择'));
     const connection = resolveGeneralModelConnection(model);
     if (!connection) throw new Error(`通用模型 "${gm.name}" 的连接配置不存在`);
     if (!connection.baseUrl) throw new Error(`通用模型 "${gm.name}" 未配置接口地址`);
@@ -235,6 +235,15 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
 
   if (provider !== 'general') {
     modelName = extractModelName(model, provider);
+  }
+
+  // 通用模型按连接中的原始 ID 核对，内置模型沿用目录别名和自动分类。隐藏节点菜单不撤销勾选。
+  const selections = config.providers[providerConfigId]?.selectedModels;
+  const selected = generalModel
+    ? selections?.find((item) => item.id === modelName)
+    : findSelectedTextModel(selections, providerConfigId, modelName);
+  if (selections !== undefined && (!selected || (selected.category !== 'text' && (generalModel || selected.categoryManual)))) {
+    throw new Error(t('文本模型配置已变化，请重新选择'));
   }
 
   const providerCatalogId = resolveProviderCatalogId(providerConfigId, config.providers[providerConfigId]);
@@ -273,8 +282,6 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
     if (videoInput && !nativeVideo && profile?.preset === 'custom') {
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     }
-    const selected = generalModel ? undefined
-      : findSelectedTextModel(config.providers[providerConfigId]?.selectedModels, providerConfigId, modelName);
     const inputModalities = generalModel ? generalModel.inputModalities : selected?.inputModalities;
     if (videoInput && !nativeVideo && !hasVisionInputCapability({ modelId: modelName, inputModalities })) {
       throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');

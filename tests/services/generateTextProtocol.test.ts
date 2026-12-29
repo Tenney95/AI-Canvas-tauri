@@ -47,7 +47,10 @@ describe('文本节点的 Anthropic 兼容输出预算', () => {
       providers: { [key]: {
         name: '测试', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1',
         catalogId: provider === 'general' ? 'custom-openai' : 'apimart', chatApiProtocol: 'anthropic-compatible',
-        selectedModels: [{ id, name: '同名', category: 'text', provider: key, contextWindow }],
+        selectedModels: [
+          { id, name: '同名', category: 'text', provider: key, contextWindow },
+          ...(id === 'another' ? [{ id: 'claude-qa', name: '同名', category: 'text' as const, provider: key }] : []),
+        ],
       } },
       generalModels: [{ id: 'bound', name: '同名', category: 'text', modelId: 'claude-qa',
         providerConfigId: 'custom-text', contextWindow: provider === 'general' ? contextWindow : 64_000 }],
@@ -171,6 +174,61 @@ it('sends all five reference images through the native Responses text-node path'
   expect(fetchMock.mock.calls[0][0]).toBe('https://gateway.example/v1/responses');
   expect(JSON.parse(fetchMock.mock.calls[0][1].body).input[0].content.slice(1))
     .toEqual(images.map((url) => ({ type: 'input_image', image_url: url, detail: 'auto' })));
+});
+
+describe('已有文本型号的勾选状态', () => {
+  function setup(provider: 'general' | 'apimart', state: 'unchecked' | 'empty' | 'changed' | 'hidden' | 'legacy' | 'auto') {
+    const connection = provider === 'general' ? 'custom-text' : provider;
+    const id = 'qa-text';
+    const selected = {
+      id: state === 'unchecked' ? 'qa-other' : id, name: '同名', provider: connection,
+      category: state === 'changed' || state === 'auto' ? 'image' as const : 'text' as const,
+      categoryManual: state === 'changed',
+    };
+    useAppStore.setState(({ config }) => ({ config: {
+      ...config,
+      providers: { [connection]: {
+        name: '测试', apiKey: 'fixture', baseUrl: 'https://gateway.example/v1',
+        catalogId: provider === 'general' ? 'custom-openai' : 'apimart',
+        selectedModels: state === 'legacy' ? undefined : state === 'empty' ? [] : [selected],
+        visibleModelCategories: state === 'hidden' ? ['image'] : undefined,
+      } },
+      generalModels: [{ id: 'bound', name: '同名', category: state === 'changed' ? 'image' : 'text',
+        modelId: id, providerConfigId: 'custom-text' }],
+    } }));
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ choices: [{ message: { content: '完成' } }] }));
+    vi.stubGlobal('fetch', fetch);
+    const model = provider === 'general' ? 'general/bound' : 'apimart/qa-text';
+    return { fetch, params: { provider, model, prompt: '正文' } };
+  }
+
+  describe.each(['apimart', 'general'] as const)('%s', (provider) => {
+    it.each(['unchecked', 'empty', 'changed'] as const)('在解析素材和请求前拒绝 %s，不切换到同名型号', async (state) => {
+      const { fetch, params } = setup(provider, state);
+      const resolve = vi.spyOn(promptResolver, 'resolvePromptToChatContent');
+      try {
+        await expect(generateText(params)).rejects.toThrow('文本模型配置已变化，请重新选择');
+        await expect(generateTextResult({ ...params, nodeId: 'old-node' })).rejects.toThrow('文本模型配置已变化，请重新选择');
+        expect(resolve).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        resolve.mockRestore();
+      }
+    });
+
+    it.each(['hidden', 'legacy'] as const)('仅隐藏分类或未提供勾选清单时按原型号提交 %s', async (state) => {
+      const { fetch, params } = setup(provider, state);
+      await expect(generateText(params)).resolves.toBe('完成');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toMatchObject({ model: 'qa-text' });
+    });
+  });
+
+  it('内置型号保留自动分类的兼容性', async () => {
+    const { fetch, params } = setup('apimart', 'auto');
+    await expect(generateText(params)).resolves.toBe('完成');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('文本模型显式关闭图片输入', () => {
