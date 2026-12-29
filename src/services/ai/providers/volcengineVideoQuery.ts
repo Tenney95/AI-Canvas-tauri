@@ -32,10 +32,13 @@ export function pollVolcengineVideoTask(options: {
       return { url, completionTokens: typeof usage?.completion_tokens === 'number' ? usage.completion_tokens : undefined };
     },
     isFailed: (raw) => {
-      if (raw.status !== 'failed' && raw.status !== 'cancelled') return null;
-      onFailed(raw.status);
+      // expired 是方舟的终态：任务超过 execution_expires_after 后已被终止，再查也不会出片。
+      const expired = raw.status === 'expired';
+      if (raw.status !== 'failed' && raw.status !== 'cancelled' && !expired) return null;
+      onFailed(raw.status === 'cancelled' ? 'cancelled' : 'failed');
       const error = raw.error as { message?: string } | undefined;
-      return redactVolcengineErrorText(`任务失败: ${error?.message || raw.status}`, apiKey);
+      const reason = error?.message || (expired ? '方舟任务已过期，没有生成视频' : raw.status);
+      return redactVolcengineErrorText(`任务失败: ${reason}`, apiKey);
     },
     interval: 3000, maxDuration, onFetchError: 'throw', signal,
   });

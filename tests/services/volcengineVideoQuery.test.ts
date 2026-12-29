@@ -25,6 +25,16 @@ it.each(['failed', 'cancelled'])('远端 %s 回传终态给原有账本处理', 
   expect(onFailed).toHaveBeenCalledWith(status);
 });
 
+it('远端 expired 是终态，按失败回传并停止查询', async () => {
+  http.mockImplementation(async () => new Response(JSON.stringify({ id: 'task-1', status: 'expired' })));
+  const onFailed = vi.fn();
+  const error = await pollVolcengineVideoTask({ ...options, maxDuration: 1000, onFailed }).catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(PollTaskFailedError);
+  expect(error).toMatchObject({ message: '任务失败: 方舟任务已过期，没有生成视频' });
+  expect(onFailed).toHaveBeenCalledExactlyOnceWith('failed');
+  expect(http).toHaveBeenCalledOnce();
+});
+
 it('恢复轮询的失败消息在离开查询模块前移除签名链接与 Ark Key', async () => {
   const url = 'https://private-bucket.tos-cn-beijing.ivolces.com/ref.mp4?X-Tos-Credential=fixtureAK&X-Tos-Signature=fixtureSignature';
   http.mockResolvedValue(new Response(JSON.stringify({ status: 'failed',
