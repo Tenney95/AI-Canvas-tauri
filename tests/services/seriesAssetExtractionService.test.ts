@@ -68,6 +68,24 @@ beforeEach(() => {
 });
 
 describe('全剧剧本资产提取', () => {
+  it.each(['apimart', 'volcengine'])('仅隐藏 %s 文本节点菜单时，分集和全剧仍优先使用项目指定的文本型号', async (provider) => {
+    const ref = provider + '/qa-text';
+    const update = (enabled: boolean) => useAppStore.setState(({ projects, config }) => ({
+      projects: projects.map((p) => p.id === 'episode-1' ? { ...p, settings: { defaultModels: { text: ref } } } : p),
+      config: { ...config, providers: { ...config.providers, [provider]: {
+        name: '项目', apiKey: 'fixture', visibleModelCategories: [],
+        selectedModels: enabled ? [{ id: 'qa-text', name: '项目型号', provider, category: 'text' }] : [],
+      } } },
+    }));
+    update(true);
+    expect(resolveAssetExtractionTextModel('episode-1')).toEqual({ provider, model: ref, modelId: ref });
+    generateText.mockResolvedValue(JSON.stringify({ kind: 'scene', items: [] }));
+    await extractSeriesAssetsFromFullScript({ kind: 'scene', seriesId: 'series-1', projectId: 'episode-1' });
+    expect(generateText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: ref, provider }));
+    update(false);
+    expect(resolveAssetExtractionTextModel('episode-1')?.model).toBe('general/extract-model');
+  });
+
   it.each([
     ['character', DRAMA_EXTRACT_MARKER.character],
     ['scene', DRAMA_EXTRACT_MARKER.scene],

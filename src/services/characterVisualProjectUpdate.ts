@@ -1,4 +1,4 @@
-import { getConfiguredModelGroups, getGeneralModelGroups } from './ai/modelCatalog';
+import { getAssistantTextModelGroups } from './ai/modelCatalog';
 import { t } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import { seriesOwnerId } from '../store/store.utils';
@@ -18,7 +18,7 @@ const fieldLimits = { visualNotes: 2000, wardrobeDefault: 800 } as const;
 const fieldKeys = Object.keys(fieldLimits) as (keyof CharacterVisualFieldPatch)[];
 
 export function listCharacterVisualAnalysisModels(config: AppConfig) {
-  const groups = [...getConfiguredModelGroups(config, 'ai-text'), ...getGeneralModelGroups(config.generalModels ?? [], config, 'ai-text')];
+  const groups = getAssistantTextModelGroups(config, config.generalModels);
   return groups.flatMap((group) => group.models).filter((model) => {
     const resolved = resolveAssistantModel(undefined, model.value);
     return resolved?.supportsVision && (resolved.usesChatApiProtocol || resolved.protocol.streamFormat === 'openai-sse');

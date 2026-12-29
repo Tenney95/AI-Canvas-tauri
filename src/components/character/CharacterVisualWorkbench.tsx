@@ -40,7 +40,7 @@ import {
   type CharacterVisualRun,
   type CharacterVisualTarget,
 } from '../../services/characterVisualWorkbenchService';
-import { getConfiguredModelGroups, getGeneralModelGroups } from '../../services/ai/modelCatalog';
+import { getAssistantTextModelGroups } from '../../services/ai/modelCatalog';
 import CharacterVisualGenerationSettings from './CharacterVisualGenerationSettings';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
@@ -278,10 +278,9 @@ export default function CharacterVisualWorkbench({
   const size = sizes.find((value) => value.toLowerCase() === imageSize.toLowerCase())
     ?? model?.defaultResolution ?? sizes[0] ?? '';
   const generationValues = model ? resolveCharacterVisualParameters(model, generationParameters, config) : generationParameters;
-  const textModels = useMemo(() => optimizeOpen ? [
-    ...getConfiguredModelGroups(config, 'ai-text'),
-    ...getGeneralModelGroups(config.generalModels ?? [], config, 'ai-text'),
-  ].flatMap((group) => group.models) : [], [config, optimizeOpen]);
+  const textModels = useMemo(() => optimizeOpen
+    ? getAssistantTextModelGroups(config, config.generalModels).flatMap((group) => group.models)
+    : [], [config, optimizeOpen]);
   const codex = useCodexTextModels({ active: optimizeOpen, value: textModelId });
   const textModel = codex.bound ? codex.selection : textModels.find((item) => item.value === textModelId) ?? textModels[0];
   const activeRun = runs.find((run) => run.id === selectedRunId) ?? runs[0];

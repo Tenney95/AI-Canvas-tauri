@@ -26,6 +26,7 @@ import type {
 } from '../types';
 import { useAppStore } from '../store/useAppStore';
 import {
+  getAssistantTextModelGroups,
   getConfiguredModelGroups,
   isProviderCategoryVisible,
 } from '../services/ai/modelCatalog';
@@ -120,7 +121,9 @@ function buildModelGroups(
   config: AppConfig,
 ): ModelOptionGroup[] {
   const seen = new Set<string>();
-  const groups = getConfiguredModelGroups(config, row.nodeType).flatMap((group) => {
+  const surface = row.kind === 'text' ? 'assistant' : 'node';
+  const configured = surface === 'assistant' ? getAssistantTextModelGroups(config) : getConfiguredModelGroups(config, row.nodeType);
+  const groups = configured.flatMap((group) => {
     const options = group.models.flatMap((model) => {
       if (
         model.provider === 'runninghubwf'
@@ -136,7 +139,7 @@ function buildModelGroups(
   const generalOptions = (config.generalModels ?? []).flatMap((model) => {
     if (
       model.category !== row.kind
-      || !isProviderCategoryVisible(config, model.providerConfigId, model.category)
+      || !isProviderCategoryVisible(config, model.providerConfigId, model.category, surface)
     ) return [];
     const value = `general/${model.id}`;
     if (seen.has(value)) return [];

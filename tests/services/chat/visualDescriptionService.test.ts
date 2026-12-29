@@ -43,6 +43,29 @@ beforeEach(() => {
 });
 
 describe('project visual description cache', () => {
+  it.each(['vision', 'text', 'auto'])('仅隐藏节点分类时 %s 仍可使用勾选的内置识图模型', (mode) => {
+    const ref = 'apimart/qa-vision';
+    const set = (active: boolean, image: boolean) => useAppStore.setState(({ projects, config }) => ({
+      projects: projects.map((project) => ({ ...project, settings: mode === 'auto' ? {}
+        : mode === 'text' ? { defaultModels: { text: ref } } : { visionModelId: ref } })),
+      config: {
+        ...config, assistantModelId: undefined, generalModels: mode === 'auto' ? [] : config.generalModels,
+        providers: { ...config.providers, apimart: {
+          name: '项目', apiKey: 'fixture', visibleModelCategories: ['image'],
+          selectedModels: active ? [{ id: 'qa-vision', provider: 'apimart', name: '识图', category: 'text',
+            inputModalities: image ? ['text', 'image'] : ['text'] }] : [],
+        } },
+      },
+    }));
+    set(true, true);
+    expect(resolveProjectVisionModel('project-visual-cache')).toEqual({ provider: 'apimart', model: ref });
+    const fallback = mode === 'auto' ? null : { provider: 'general', model: 'general/vision-model' };
+    set(true, false);
+    expect(resolveProjectVisionModel('project-visual-cache')).toEqual(fallback);
+    set(false, true);
+    expect(resolveProjectVisionModel('project-visual-cache')).toEqual(fallback);
+  });
+
   it('uses the explicit project vision model', () => {
     expect(resolveProjectVisionModel('project-visual-cache')).toEqual({
       model: 'general/vision-model',

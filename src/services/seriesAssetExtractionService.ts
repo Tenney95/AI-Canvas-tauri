@@ -3,7 +3,7 @@
  *
  * 复用结构化提示词与解析，只返回可审阅候选。入库由显式提交动作完成。
  */
-import { getConfiguredModelGroups } from './ai/modelCatalog';
+import { getAssistantTextModelGroups } from './ai/modelCatalog';
 import {
   fillTemplate,
   getSlashCommands,
@@ -115,7 +115,7 @@ export function resolveAssetExtractionTextModel(projectId: string): { model: str
   const state = useAppStore.getState();
   const project = state.projects.find((item) => item.id === projectId);
   const candidates = getAssistantTextModelCandidates(project?.settings, state.config.assistantModelId);
-  const builtInModels = getConfiguredModelGroups(state.config, 'ai-text').flatMap((group) => group.models);
+  const builtInModels = getAssistantTextModelGroups(state.config).flatMap((group) => group.models);
 
   for (const candidate of candidates) {
     if (isCodexTextRef(candidate)) {

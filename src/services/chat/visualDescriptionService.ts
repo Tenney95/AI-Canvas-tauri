@@ -10,7 +10,7 @@ import {
   getProjectVisualDescription,
   putProjectVisualDescription,
 } from '../indexedDbService';
-import { getConfiguredModelGroups } from '../ai/modelCatalog';
+import { getAssistantTextModelGroups } from '../ai/modelCatalog';
 import { hasVisionInputCapability } from '../ai/textModelCapabilities';
 import { generateText } from '../ai/generateText';
 import { resolveGeneralModelConnection } from '../ai/helpers';
@@ -65,7 +65,7 @@ export function resolveProjectVisionModel(projectId: string): {
     if (general) {
       return { model: `general/${general.id}`, provider: 'general' };
     }
-    const builtin = getConfiguredModelGroups(state.config, 'ai-text')
+    const builtin = getAssistantTextModelGroups(state.config)
       .flatMap((group) => group.models)
       .find((model) => model.value === candidate && hasVisionInputCapability({
         modelId: model.value,
@@ -76,7 +76,7 @@ export function resolveProjectVisionModel(projectId: string): {
 
   const general = state.config.generalModels?.find(isAvailableVisionModel);
   if (general) return { model: `general/${general.id}`, provider: 'general' };
-  const builtin = getConfiguredModelGroups(state.config, 'ai-text')
+  const builtin = getAssistantTextModelGroups(state.config)
     .flatMap((group) => group.models)
     .find((model) => hasVisionInputCapability({
       modelId: model.value,
