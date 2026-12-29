@@ -103,6 +103,25 @@ it('ties the open model menu to its glass trigger and releases the link on close
   expect(trigger(render([])).props['aria-controls']).toBeUndefined();
 });
 
+it('节点保留隐藏分类的已选名称，菜单和独立窗口不补回该项', () => {
+  driver.config.providers = { apimart: {
+    name: 'APIMart', apiKey: 'fixture', visibleModelCategories: [],
+    selectedModels: [{ id: 'saved', name: '仅显示名称', category: 'image' }],
+  } };
+  const renderHidden = (override?: ModelGroup[]) => {
+    driver.stateIndex = 0;
+    driver.effectIndex = 0;
+    return all(ModelSelector({ nodeType: 'ai-image', configuredGroupsOverride: override, appearance: 'pill',
+      selectedModel: 'apimart/saved', selectedProvider: 'apimart', onSelect: vi.fn() }));
+  };
+  const trigger = (items: Element[]) => items.find((element) => String(element.props.className).startsWith('model-selector-trigger'))!;
+  const button = trigger(renderHidden());
+  expect(button.props.title).toBe('仅显示名称');
+  click(button);
+  expect(menu(renderHidden())?.groups.some(({ id }) => id === 'apimart')).toBe(false);
+  expect(trigger(renderHidden([])).props.title).toBe('选择模型');
+});
+
 it('uses the Metaso provider badge for the node list and the selected metallic pill', () => {
   const groups: ModelGroup[] = [{ id: 'metaso', name: 'MetaSo', description: '', models: [
     { value: 'general/metaso-happywan', label: 'HappyWan', provider: 'general', nodeTypes: ['ai-video'] },

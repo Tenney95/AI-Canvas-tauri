@@ -17,6 +17,7 @@ import {
   defaultModelGroups,
   getConfiguredModelGroups,
   getGeneralModelGroups,
+  getHiddenNodeModelLabel,
   isWorkflowModelVisible,
 } from '../../../services/ai/modelCatalog';
 import { useAppStore } from '../../../store/useAppStore';
@@ -348,9 +349,15 @@ export default function ModelSelector({
     ? codex.selection ? [codex.selection.label, ...(codex.efforts.length ? [codex.effortLabel] : [])].join(' · ')
       : codex.placeholder
     : undefined;
+  const hiddenValue = !currentModel && !selectedWorkflowId && groups === defaultModelGroups
+    && !configuredGroupsOverride && !generalModelsOverride ? effectiveModel : undefined;
+  const hiddenLabel = useMemo(
+    () => hiddenValue ? getHiddenNodeModelLabel(config, modelNodeType, hiddenValue) : undefined,
+    [config, hiddenValue, modelNodeType],
+  );
   const displayLabel = activeExtraGroup?.activeLabel ?? codexLabel ?? (currentWorkflow
     ? currentWorkflow.name
-    : currentModel?.label ?? t('选择模型'));
+    : currentModel?.label ?? hiddenLabel ?? t('选择模型'));
   const { motion, handlers, labelRef } = useModelTriggerMotion(disabled, displayLabel);
   const canClearSelection = appearance === 'pill' && !!onClear && !!(effectiveModel || selectedWorkflowId);
 

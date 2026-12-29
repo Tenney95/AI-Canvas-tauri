@@ -19,6 +19,7 @@ import {
   getConfiguredModelGroups,
   getGeneralModelGroups,
   getMediaModelOptions,
+  getHiddenNodeModelLabel,
 } from '../../src/services/ai/modelCatalog';
 import { assertVideoModelCapability } from '../../src/services/ai/videoRequestResolver';
 import { resolveConfiguredVideoCapability } from '../../src/services/ai/videoModelCapabilityResolver';
@@ -75,6 +76,44 @@ it('目录局部更新保留本地的提示词上限、时长和显式 false', a
       .toMatchObject({ promptMaxCharacters: 30_000, minDuration: 4, maxDuration: 180,
         maxImageReferences: 10, supportsStandaloneAudio: false });
   } finally { vi.unstubAllGlobals(); }
+});
+
+describe('只隐藏节点分类时的已选名称', () => {
+  it.each(['text', 'image', 'video', 'audio'] as const)('%s 仍有名称但不会出现在菜单', (category) => {
+    const nodeType = `ai-${category}` as const;
+    const selected = { provider: 'apimart', id: 'saved', name: '保留的型号', category };
+    const connection: ApiProviderConfig = {
+      name: '连接', apiKey: 'fixture', baseUrl: 'https://example.com/v1',
+      selectedModels: [selected], visibleModelCategories: [],
+    };
+    const config = {
+      providers: { apimart: connection, other: { ...connection, catalogId: 'custom-openai' } },
+      generalModels: [{ id: 'g', name: '自定义型号', modelId: 'saved', providerConfigId: 'other', category }],
+    };
+    expect(getHiddenNodeModelLabel(config, nodeType, 'apimart/saved')).toBe('保留的型号');
+    expect(getHiddenNodeModelLabel(config, nodeType, 'general/g')).toBe('自定义型号');
+    expect(getConfiguredModelGroups(config, nodeType)).toEqual([]);
+    expect(getGeneralModelGroups(config.generalModels, config, nodeType)).toEqual([]);
+    expect(config.providers.apimart.visibleModelCategories).toEqual([]);
+    expect(getHiddenNodeModelLabel(config, nodeType, 'general/other')).toBeUndefined();
+  });
+
+  it('缺少连接、取消勾选、分类已改、无凭据或分类可见时都不补名称', () => {
+    const image = { provider: 'apimart', id: 'saved', name: '图片型号', category: 'image' } as const;
+    const connection: ApiProviderConfig = {
+      name: '连接', apiKey: 'fixture', selectedModels: [image], visibleModelCategories: [],
+    };
+    const generalModels = [{ id: 'g', name: '自定义型号', modelId: 'saved', providerConfigId: 'apimart', category: 'image' as const }];
+    for (const change of [
+      { selectedModels: [] }, { selectedModels: [{ ...image, category: 'text', categoryManual: true }] },
+      { apiKey: '' }, { visibleModelCategories: ['image'] },
+    ] satisfies Partial<ApiProviderConfig>[]) {
+      const config = { providers: { apimart: { ...connection, ...change } }, generalModels };
+      expect(getHiddenNodeModelLabel(config, 'ai-image', 'apimart/saved')).toBeUndefined();
+      expect(getHiddenNodeModelLabel(config, 'ai-image', 'general/g')).toBeUndefined();
+    }
+    expect(getHiddenNodeModelLabel({ providers: {}, generalModels }, 'ai-image', 'general/g')).toBeUndefined();
+  });
 });
 
 describe('远端媒体目录长度合并', () => {

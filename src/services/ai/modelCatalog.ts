@@ -731,6 +731,39 @@ export const defaultModelGroups: ModelGroup[] = [
   },
 ];
 
+/** 仅给已有节点的按钮补名称，菜单、选择和提交仍使用各自的原始目录。 */
+export function getHiddenNodeModelLabel(
+  config: ProviderModelVisibilityConfig & Pick<AppConfig, 'generalModels'>,
+  nodeType: NodeType,
+  value: string,
+): string | undefined {
+  const category = modelCategoryForNodeType(nodeType);
+  if (!category) return undefined;
+  const [source] = value.split('/', 1);
+  const general = source === 'general'
+    ? config.generalModels?.find((model) => `general/${model.id}` === value)
+    : undefined;
+  const id = general?.providerConfigId ?? providerConfigIdForGroup(source);
+  const provider = config.providers[id];
+  if (!provider?.visibleModelCategories || provider.visibleModelCategories.includes(category)
+    || isRetiredProviderConnection(id, provider)) return undefined;
+  if (general) {
+    if (general.category !== category || !provider.apiKey?.trim()) return undefined;
+    const selected = provider.selectedModels;
+    if (selected && !selected.some((item) => item.id === general.modelId && item.category === category)) return undefined;
+    return generalModelLabel(general, config);
+  }
+
+  const group = defaultModelGroups.find((entry) => entry.id === source);
+  if (!group) return undefined;
+  // 只对这个连接临时忽略分类可见性，保留勾选、手动分类和专用型号过滤。
+  const [visible] = getConfiguredModelGroups({
+    providers: { [id]: { ...provider, visibleModelCategories: undefined } },
+    dreaminaAuth: config.dreaminaAuth,
+  }, nodeType, [group]);
+  return visible?.models.find((model) => model.value === value)?.label;
+}
+
 function modelCategoryForNodeType(nodeType: NodeType): GeneralModelCategory | null {
   if (nodeType === 'ai-text') return 'text';
   if (nodeType === 'ai-image' || nodeType === 'ai-animation' || nodeType === 'ai-panorama') return 'image';
