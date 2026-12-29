@@ -3,7 +3,7 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 import { mkdir } from '@tauri-apps/plugin-fs';
-import { getBaseDir, isTauriEnv, joinPath } from '../fs/core';
+import { getBaseDir, getDefaultBaseDir, isTauriEnv, joinPath } from '../fs/core';
 import { useAppStore } from '../../store/useAppStore';
 import type { AppConfig } from '../../types';
 import type { PriceQuote } from './volcenginePricing';
@@ -82,6 +82,18 @@ export async function hasBillingHistory(config: BillingStorageConfig = {}): Prom
   if (!isTauriEnv()) return false;
   try {
     return await invoke<boolean>('billing_has_history', { path: await resolveBillingDirectory(config) });
+  } catch (error) { throw createPublicBillingStorageError(error); }
+}
+
+/** 保存前仍在使用旧根目录，按拟保存的设置只读检查目标；不改变同步状态。 */
+export async function verifyBillingStorageRoot(
+  config: Pick<AppConfig, 'baseDataDir' | 'volcengineBillingPath'>,
+): Promise<void> {
+  if (!isTauriEnv() || config.volcengineBillingPath?.trim()) return;
+  try {
+    const root = config.baseDataDir?.trim() || await getDefaultBaseDir();
+    if (!root) throw new Error('无法确定账本的文件保存根目录');
+    await invoke<boolean>('billing_has_history', { path: joinPath(root, 'billing'), checkSwitch: true });
   } catch (error) { throw createPublicBillingStorageError(error); }
 }
 

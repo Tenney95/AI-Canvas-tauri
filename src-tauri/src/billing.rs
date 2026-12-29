@@ -15,6 +15,7 @@ pub struct BillingStoragePath(pub Mutex<Option<PathBuf>>);
 // 迁移快照与账本读写串行，防止迁移完成后仍有写入落到旧库。
 static BILLING_OPERATIONS: Mutex<()> = Mutex::new(());
 const DATABASE_FILE: &str = "volcengine-usage.sqlite";
+const EXISTING_LEDGER_CONFLICT: &str = "目标目录中已存在火山方舟账本，请先选择其他目录";
 
 fn lock_operations() -> Result<MutexGuard<'static, ()>, String> {
     BILLING_OPERATIONS.lock().map_err(|_| "账本存储服务不可用".into())
@@ -170,26 +171,45 @@ fn history_probe_files(directory: &Path, mut authorize: impl FnMut(&Path) -> Res
     Ok(main_exists)
 }
 
+fn probe_billing_history(
+    selected: &Path,
+    target: Option<&Path>,
+    check_switch: bool,
+    mut existing_ledger: impl FnMut(&Path) -> Result<Option<PathBuf>, String>,
+) -> Result<bool, String> {
+    let current = existing_ledger(selected)?;
+    let Some(target) = target else {
+        if check_switch { return Err("账本探测目录格式无效".into()); }
+        return Ok(current.is_some());
+    };
+    if selected == target { return Ok(current.is_some()); }
+    // 当前有历史也要完整校验目标。使用已核准的真实目录，避免把同一账本判为冲突。
+    let destination = existing_ledger(target)?;
+    if check_switch && destination.is_some() && destination != current {
+        return Err(EXISTING_LEDGER_CONFLICT.into());
+    }
+    Ok(current.is_some() || destination.is_some())
+}
+
 /// 固定账本的只读存在性探测；不打开 SQLite，也不创建目录、空库或切换活动路径。
 #[tauri::command]
-pub fn billing_has_history(webview: Webview, app: tauri::AppHandle, path: Option<String>) -> Result<bool, String> {
+pub fn billing_has_history(
+    webview: Webview,
+    app: tauri::AppHandle,
+    path: Option<String>,
+    check_switch: Option<bool>,
+) -> Result<bool, String> {
     ensure_trusted_caller(&webview)?;
     let _operation = lock_operations()?;
-    let mut directories = vec![selected_directory(&app)?];
-    if let Some(path) = path {
-        let target = PathBuf::from(path);
-        if !directories.contains(&target) { directories.push(target); }
-    }
-    let mut found = false;
-    for directory in directories {
-        if let Some(directory) = history_probe_directory(&app, &directory)? {
-            found |= history_probe_files(&directory, |file| {
+    probe_billing_history(&selected_directory(&app)?, path.as_deref().map(Path::new),
+        check_switch.unwrap_or(false), |directory| {
+            let Some(directory) = history_probe_directory(&app, directory)? else { return Ok(None); };
+            let found = history_probe_files(&directory, |file| {
                 authorize_existing_plain_file(&app, file.to_str().ok_or("账本探测目录格式无效")?)
                     .map(|_| ()).map_err(|_| "账本历史文件无法读取或未获授权".into())
             })?;
-        }
-    }
-    Ok(found)
+            Ok(found.then_some(directory))
+        })
 }
 
 fn verify_database(path: &Path) -> Result<(), String> {
@@ -208,7 +228,7 @@ fn verify_database(path: &Path) -> Result<(), String> {
 
 fn prepare_database(previous: &Path, target: &Path, restore_existing: bool) -> Result<(), String> {
     if target.exists() {
-        if !restore_existing { return Err("目标目录中已存在火山方舟账本，请先选择其他目录".into()); }
+        if !restore_existing { return Err(EXISTING_LEDGER_CONFLICT.into()); }
         return verify_database(target);
     }
     // 独占预留空文件，失败只清理本次创建的目标，不覆盖已有账本。
@@ -522,6 +542,36 @@ pub fn billing_export(webview: Webview, app: tauri::AppHandle, filter: BillingFi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_root_rejects_only_a_different_existing_ledger() {
+        let current = Path::new("current");
+        let occupied = Path::new("occupied");
+        let empty = Path::new("empty");
+        let probe = |dir: &Path| Ok(if dir == empty { None } else { Some(dir.to_path_buf()) });
+        assert!(probe_billing_history(current, Some(occupied), false, probe).unwrap());
+        assert!(probe_billing_history(empty, Some(occupied), false, probe).unwrap());
+        assert!(!probe_billing_history(empty, None, false, probe).unwrap());
+        for source in [current, empty] {
+            assert_eq!(probe_billing_history(source, Some(occupied), true, probe).unwrap_err(), EXISTING_LEDGER_CONFLICT);
+            assert_eq!(probe_billing_history(source, Some(empty), true, probe).unwrap(), source == current);
+        }
+        assert!(probe_billing_history(current, Some(current), true, probe).unwrap());
+        assert!(probe_billing_history(current, Some(Path::new("alias")), true,
+            |_| Ok(Some(current.to_path_buf()))).unwrap());
+        assert_eq!(probe_billing_history(current, None, true, probe).unwrap_err(), "账本探测目录格式无效");
+    }
+
+    #[test]
+    fn history_never_skips_target_authorization_when_current_ledger_exists() {
+        for check_switch in [false, true] {
+            let current = Path::new("current");
+            let error = probe_billing_history(current, Some(Path::new("blocked")), check_switch, |dir| {
+                if dir == current { Ok(Some(dir.to_path_buf())) } else { Err("账本目录未获授权".into()) }
+            }).unwrap_err();
+            assert_eq!(error, "账本目录未获授权");
+        }
+    }
 
     #[test]
     fn history_probe_never_creates_or_modifies_a_ledger() {

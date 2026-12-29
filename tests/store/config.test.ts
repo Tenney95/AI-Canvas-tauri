@@ -84,6 +84,74 @@ beforeEach(() => {
 });
 
 describe('config hydration guard', () => {
+  it('根目录账本同名时在持久化和目录切换前拒绝，仅撤回冲突的根目录', async () => {
+    const billing = await import('../../src/services/billing/volcengineBillingService');
+    fileMocks.isTauriEnv.mockReturnValue(true);
+    fileMocks.loadConfig.mockResolvedValue({ providers: {}, baseDataDir: '/old', language: 'zh-CN' });
+    await useAppStore.getState().loadConfig();
+    fileMocks.setBaseDataDir.mockClear();
+    fileMocks.syncAuthorizedDirectories.mockClear();
+    const reason = '目标目录中已存在火山方舟账本，请先选择其他目录';
+    const probe = vi.spyOn(billing, 'verifyBillingStorageRoot').mockRejectedValueOnce(new Error(reason));
+    const sync = vi.spyOn(billing, 'syncBillingStoragePath');
+    try {
+      useAppStore.getState().updateConfig({ baseDataDir: '/occupied', performanceMode: true });
+      await expect(useAppStore.getState().saveConfig({ silent: true, throwOnError: true })).rejects.toThrow(reason);
+      expect(probe).toHaveBeenCalledWith({ baseDataDir: '/occupied', volcengineBillingPath: undefined });
+      expect(storageMocks.invoke).toHaveBeenCalledWith('verify_native_project_storage_root',
+        { baseDataDir: '/occupied', projectIds: [] });
+      expect(fileMocks.saveConfig).not.toHaveBeenCalled();
+      expect(fileMocks.setBaseDataDir).not.toHaveBeenCalled();
+      expect(fileMocks.syncAuthorizedDirectories).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+      expect(useAppStore.getState()).toMatchObject({ configSaveStatus: 'error', configDirty: true,
+        configSaveError: expect.stringContaining('已保留原保存根目录'), configEditBaseline: { baseDataDir: '/old' },
+        config: { baseDataDir: '/old', performanceMode: true } });
+      await useAppStore.getState().saveConfig({ silent: true });
+      expect(probe).toHaveBeenCalledOnce();
+      expect(fileMocks.saveConfig).toHaveBeenCalledOnce();
+      expect(useAppStore.getState().configDirty).toBe(false);
+    } finally { probe.mockRestore(); sync.mockRestore(); }
+  });
+
+  it('根目录账本探测使用本次提交的路径，清空根目录时也先检查', async () => {
+    const billing = await import('../../src/services/billing/volcengineBillingService');
+    fileMocks.isTauriEnv.mockReturnValue(true);
+    fileMocks.loadConfig.mockResolvedValue({ providers: {}, baseDataDir: '/old', volcengineBillingPath: '/separate' });
+    await useAppStore.getState().loadConfig();
+    const probe = vi.spyOn(billing, 'verifyBillingStorageRoot').mockResolvedValue(undefined);
+    try {
+      useAppStore.getState().updateConfig({ baseDataDir: '/new' });
+      await useAppStore.getState().saveConfig({ silent: true });
+      expect(probe).toHaveBeenNthCalledWith(1, { baseDataDir: '/new', volcengineBillingPath: '/separate' });
+      expect(probe.mock.invocationCallOrder[0]).toBeLessThan(fileMocks.saveConfig.mock.invocationCallOrder[0]);
+      useAppStore.getState().updateConfig({ baseDataDir: '', volcengineBillingPath: '' });
+      await useAppStore.getState().saveConfig({ silent: true });
+      expect(probe).toHaveBeenNthCalledWith(2, { baseDataDir: '', volcengineBillingPath: '' });
+      expect(fileMocks.saveConfig).toHaveBeenCalledTimes(2);
+      expect(fileMocks.setBaseDataDir).toHaveBeenLastCalledWith('');
+    } finally { probe.mockRestore(); }
+  });
+
+  it('根目录账本检查失败保留等待期间的新选择，错误不带本机路径', async () => {
+    const billing = await import('../../src/services/billing/volcengineBillingService');
+    fileMocks.isTauriEnv.mockReturnValue(true);
+    fileMocks.loadConfig.mockResolvedValue({ providers: {}, baseDataDir: '/old', language: 'zh-CN' });
+    await useAppStore.getState().loadConfig();
+    const probe = vi.spyOn(billing, 'verifyBillingStorageRoot').mockImplementationOnce(async () => {
+      useAppStore.getState().updateConfig({ baseDataDir: '/later' });
+      throw new Error('permission denied /private/billing/data');
+    });
+    try {
+      useAppStore.getState().updateConfig({ baseDataDir: '/blocked' });
+      await expect(useAppStore.getState().saveConfig()).rejects.toThrow('账本目录没有读写权限');
+      expect(useAppStore.getState().configSaveError).not.toContain('/private');
+      expect(useAppStore.getState().config.baseDataDir).toBe('/later');
+      expect(useAppStore.getState().configEditBaseline.baseDataDir).toBe('/old');
+      expect(fileMocks.saveConfig).not.toHaveBeenCalled();
+    } finally { probe.mockRestore(); }
+  });
+
   it('rejects a storage root that cannot resolve existing native projects before publishing settings', async () => {
     const projectId = 'p2-11111111-1111-4111-8111-111111111111';
     fileMocks.isTauriEnv.mockReturnValue(true);

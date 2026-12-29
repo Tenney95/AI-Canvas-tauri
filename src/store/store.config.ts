@@ -69,8 +69,8 @@ const MODEL_PREF_KEY = 'canvas-model-prefs';
 const DEFAULT_STORAGE_ROOT_ERROR = '所选目录无法打开现有新项目的素材，已保留原保存根目录。请重新选择项目原本所在的目录。';
 
 class ProjectStorageRootError extends Error {
-  constructor(cause: unknown) {
-    const reason = extractSafeProjectErrorReason(cause);
+  constructor(cause: unknown, source: 'project' | 'billing' = 'project') {
+    const reason = source === 'billing' ? t(getBillingStorageErrorMessage(cause)) : extractSafeProjectErrorReason(cause);
     const message = reason
       ? t('所选保存根目录不可用：{reason}，已保留原保存根目录。', { reason })
       : DEFAULT_STORAGE_ROOT_ERROR;
@@ -78,7 +78,7 @@ class ProjectStorageRootError extends Error {
   }
 }
 
-async function verifyProjectStorageRoot(baseDataDir: string | undefined): Promise<void> {
+async function verifyProjectStorageRoot({ baseDataDir, volcengineBillingPath }: Pick<AppConfig, 'baseDataDir' | 'volcengineBillingPath'>): Promise<void> {
   if (!fileService.isTauriEnv()) return;
   try {
     const { listNativeProjects } = await import('../services/indexedDb/nativeProjectRepository');
@@ -88,6 +88,12 @@ async function verifyProjectStorageRoot(baseDataDir: string | undefined): Promis
     }
   } catch (error) {
     throw new ProjectStorageRootError(error);
+  }
+  try {
+    const { verifyBillingStorageRoot } = await import('../services/billing/volcengineBillingService');
+    await verifyBillingStorageRoot({ baseDataDir, volcengineBillingPath });
+  } catch (error) {
+    throw new ProjectStorageRootError(error, 'billing');
   }
 }
 
@@ -799,7 +805,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         const changes = createConfigPatch(completeAppearance
           ? { ...configEditBaseline, appearance: persistedAppearance }
           : configEditBaseline, submitted);
-        if (changes.some((change) => change.path[0] === 'baseDataDir')) await verifyProjectStorageRoot(normalized.baseDataDir);
+        if (changes.some((change) => change.path[0] === 'baseDataDir')) await verifyProjectStorageRoot(normalized);
         try {
           unstored = await fileService.saveConfig(normalized, {
             baseline, changes, secretChanges, rollbackNewProviderId: newProviderId,

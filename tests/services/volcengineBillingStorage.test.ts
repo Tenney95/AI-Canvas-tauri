@@ -8,12 +8,13 @@ const configured = { providers: {
 } };
 
 const driver = vi.hoisted(() => ({
-  desktop: true, getBaseDir: vi.fn(), invoke: vi.fn(), mkdir: vi.fn(), dispatchEvent: vi.fn(),
+  desktop: true, getBaseDir: vi.fn(), getDefaultBaseDir: vi.fn(), invoke: vi.fn(), mkdir: vi.fn(), dispatchEvent: vi.fn(),
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: driver.invoke }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ mkdir: driver.mkdir }));
 vi.mock('../../src/services/fs/core', () => ({
   getBaseDir: driver.getBaseDir,
+  getDefaultBaseDir: driver.getDefaultBaseDir,
   isTauriEnv: () => driver.desktop,
   joinPath: (...parts: string[]) => parts.join('/'),
 }));
@@ -23,6 +24,7 @@ beforeEach(() => {
   vi.resetModules();
   driver.desktop = true;
   driver.getBaseDir.mockReset().mockResolvedValue('/files');
+  driver.getDefaultBaseDir.mockReset().mockResolvedValue('/default');
   driver.invoke.mockReset().mockImplementation(async (command: string) => command === 'billing_has_history'
     ? false : '/files/billing/volcengine-usage.sqlite');
   driver.mkdir.mockReset().mockResolvedValue(undefined);
@@ -32,6 +34,52 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('billing storage follows the file save root', () => {
+  it.each([
+    ['  /new  ', '/new/billing'],
+    [undefined, '/default/billing'],
+    ['  ', '/default/billing'],
+  ])('切换保存根目录到 %s 前只读核对目标，不读取仍然生效的旧根目录', async (root, path) => {
+    const { verifyBillingStorageRoot } = await import('../../src/services/billing/volcengineBillingService');
+    driver.invoke.mockResolvedValueOnce(true);
+    await verifyBillingStorageRoot({ baseDataDir: root, volcengineBillingPath: ' ' });
+    expect(driver.invoke.mock.calls).toEqual([['billing_has_history', { path, checkSwitch: true }]]);
+    expect(driver.getBaseDir).not.toHaveBeenCalled();
+    expect(driver.mkdir).not.toHaveBeenCalled();
+    expect(driver.dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it('目标已有其他账本时提示冲突，不迁移也不改变同步状态', async () => {
+    const { verifyBillingStorageRoot, setBillingStoragePath, syncBillingStoragePath } =
+      await import('../../src/services/billing/volcengineBillingService');
+    await setBillingStoragePath('/files/billing');
+    const message = '目标目录中已存在火山方舟账本，请先选择其他目录';
+    driver.invoke.mockRejectedValueOnce(message);
+    await expect(verifyBillingStorageRoot({ baseDataDir: '/old' })).rejects.toThrow(message);
+    await syncBillingStoragePath(configured);
+    expect(driver.invoke.mock.calls.map(c => c[0])).toEqual(['billing_set_storage_path', 'billing_has_history']);
+    expect(driver.dispatchEvent).toHaveBeenCalledOnce();
+    expect(driver.mkdir).not.toHaveBeenCalled();
+  });
+
+  it('单独配置的账本和网页模式均跳过根目录切换检查', async () => {
+    const { verifyBillingStorageRoot } = await import('../../src/services/billing/volcengineBillingService');
+    await verifyBillingStorageRoot({ baseDataDir: '/other', volcengineBillingPath: '/external' });
+    driver.desktop = false;
+    await verifyBillingStorageRoot({ baseDataDir: '/other' });
+    expect(driver.invoke).not.toHaveBeenCalled();
+    expect(driver.getDefaultBaseDir).not.toHaveBeenCalled();
+  });
+
+  it('重置时取不到默认根目录或原生检查失败，拒绝切换且不暴露路径', async () => {
+    const { verifyBillingStorageRoot } = await import('../../src/services/billing/volcengineBillingService');
+    driver.getDefaultBaseDir.mockResolvedValueOnce(null);
+    await expect(verifyBillingStorageRoot({})).rejects.toThrow('无法确定账本的文件保存根目录');
+    expect(driver.invoke).not.toHaveBeenCalled();
+    driver.invoke.mockRejectedValueOnce(new Error('/private/user/ledger'));
+    await expect(verifyBillingStorageRoot({ baseDataDir: '/new' })).rejects.toThrow('账本目录同步失败');
+    expect(driver.mkdir).not.toHaveBeenCalled();
+  });
+
   it('P4 owner汇总把退役Canvas alias原值交给SQLite统一分页，不逐集分页拼装或重写账本', async () => {
     const { queryOwnerBillingRuns } = await import('../../src/services/billing/volcengineBillingService');
     await queryOwnerBillingRuns('S', [
