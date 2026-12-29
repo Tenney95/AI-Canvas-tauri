@@ -201,11 +201,19 @@ export default function ProviderConnectionDialog({
       // 副本以保存的启用模型为准，避免旧目录中的参数或协议覆盖它们。
       const copiedSelections = creatingCopy ? new Map(initialSelectedModels.map((model) => [model.id, model])) : undefined;
       // Kling 的目录保留官方默认值，已启用模型保存用户收紧的限制。
-      return mergeModels(catalog, initialSelectedModels, {
+      const merged = mergeModels(catalog, initialSelectedModels, {
         preferIncomingConfiguration: options.preferIncomingConfiguration || initialDefinition?.id === 'kling',
         preferIncomingManualMetadata: editing,
-      })
-        .map((model) => copiedSelections?.get(model.id) ?? applyKnownVideoTemplateDefaults(model, initialBaseUrl));
+      });
+      // 自定义图片的已选协议和参考图格式优先于同名缓存，未配置的型号沿用目录默认值。
+      const configuredImages = editing && initialDefinition?.id === 'custom-openai'
+        ? initialSelectedModels.filter((model) => model.category === 'image'
+          && (model.executionProfile || model.imageReferenceRequestMode))
+        : [];
+      const restored = configuredImages.length
+        ? mergeModels(merged, configuredImages, { preferIncomingConfiguration: true })
+        : merged;
+      return restored.map((model) => copiedSelections?.get(model.id) ?? applyKnownVideoTemplateDefaults(model, initialBaseUrl));
     },
   );
   const [magpieSnapshot, setMagpieSnapshot] = useState(() => initialDefinition?.id === 'magpie' && initialConfig?.catalogModels !== undefined

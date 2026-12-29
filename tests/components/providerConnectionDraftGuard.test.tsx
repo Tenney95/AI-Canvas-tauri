@@ -654,6 +654,46 @@ it('副本沿用源模型协议和 Key，直接添加时为所有模型换用新
 });
 
 describe('自定义连接参考图默认传输', () => {
+  it.each(['直接选择', '旧默认值', '仅有格式', '仅有协议', '未配置'] as const)(
+    '编辑时已勾选图片的%s与同名缓存冲突，保存后仍使用预期的协议和格式',
+    async (source) => {
+      const bare: ProviderModelSelection = { id: 'image-c', name: 'Image C', category: 'image', provider: 'custom-user' };
+      const stored = { executionProfile: { preset: 'openai-image' as const }, imageReferenceRequestMode: 'generation-json-image-urls' as const };
+      const cached: ProviderModelSelection = { ...bare, executionProfile: { preset: 'gpt-image-gateway-json' },
+        imageReferenceRequestMode: 'generation-json-image-data-urls' };
+      const backup = { ...cached, id: 'unchecked', name: '未勾选' };
+      const saved = source === '直接选择' ? { ...bare, ...stored }
+        : source === '仅有格式' ? { ...bare, imageReferenceRequestMode: stored.imageReferenceRequestMode }
+        : source === '仅有协议' ? { ...bare, executionProfile: stored.executionProfile } : bare;
+      const config: ApiProviderConfig = {
+        ...props.initialConfig!, selectedModels: [saved], catalogModels: [cached, backup],
+        ...(source === '旧默认值' ? { imageProtocolDefault: stored.executionProfile,
+          imageReferenceRequestModeDefault: stored.imageReferenceRequestMode } : {}),
+      };
+      const expectedProfile = source === '未配置' || source === '仅有格式' ? cached.executionProfile : stored.executionProfile;
+      const expectedMode = source === '未配置' ? cached.imageReferenceRequestMode
+        : source === '仅有协议' ? undefined : stored.imageReferenceRequestMode;
+      driver.scope = { values: [], index: 0 };
+      props = { ...props, initialConfig: config, initialModelId: 'image-c' };
+      render();
+      expect(section().selectedModels[0].executionProfile).toEqual(expectedProfile);
+      expect(section().selectedModels[0].imageReferenceRequestMode).toBe(expectedMode);
+      click('保存更改');
+      await settle();
+      expect(props.onSave).toHaveBeenCalledOnce();
+      const result = vi.mocked(props.onSave).mock.calls[0][1];
+      for (const list of [result.selectedModels, result.catalogModels]) {
+        const image = list?.find((item) => item.id === bare.id);
+        expect(image?.executionProfile).toEqual(expectedProfile);
+        expect(image?.imageReferenceRequestMode).toBe(expectedMode);
+      }
+      expect(result.selectedModels).toHaveLength(1);
+      expect(result.catalogModels?.find((item) => item.id === backup.id)).toMatchObject(backup);
+      expect(result.imageProtocolDefault).toBeUndefined();
+      expect(result.imageReferenceRequestModeDefault).toBeUndefined();
+    },
+  );
+
   it.each([
     ['沿用默认方式', undefined, 'edits-multipart'],
     ['明确选择 URL', 'generation-json-image-urls', 'generation-json-image-urls'],
