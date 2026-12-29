@@ -38,8 +38,12 @@ fn gif_bytes(frames: &[RgbaImage], fps: u32, looping: bool) -> Result<Vec<u8>, S
             .map_err(|_| "设置 GIF 循环失败")?;
     }
 
-    let delay = Delay::from_numer_denom_ms(1000, fps);
+    // GIF 只能记录整百分之一秒。保留余数并从半个单位起算，使每个帧边界按累计时间四舍五入。
+    let mut remainder = fps / 2;
     for (index, frame) in frames.iter().enumerate() {
+        remainder += 100;
+        let delay = Delay::from_numer_denom_ms((remainder / fps) * 10, 1);
+        remainder %= fps;
         encoder
             .encode_frame(Frame::from_parts(frame.clone(), 0, 0, delay))
             .map_err(|error| format!("写入第 {} 帧失败: {error}", index + 1))?;
@@ -300,6 +304,33 @@ mod tests {
             slice_frames(&sheet, 40, 2, 4).is_err(),
             "格子小于 1px 应报错"
         );
+    }
+
+    #[test]
+    fn gif_frame_boundaries_stay_within_half_a_tick_at_every_supported_fps() {
+        use image::{codecs::gif::GifDecoder, AnimationDecoder};
+        use std::io::Cursor;
+
+        // 每种帧率至少覆盖一个完整的舍入周期。
+        let frames = vec![RgbaImage::new(1, 1); 60];
+        for fps in 1..=60 {
+            let bytes = gif_bytes(&frames, fps, false).unwrap();
+            let decoder = GifDecoder::new(Cursor::new(bytes)).unwrap();
+            let decoded = decoder.into_frames().collect_frames().unwrap();
+            assert_eq!(decoded.len(), frames.len());
+            let mut elapsed_ms = 0;
+            for (index, frame) in decoded.iter().enumerate() {
+                let (ms, divisor) = frame.delay().numer_denom_ms();
+                assert_eq!(divisor, 1);
+                assert!(ms == (100 / fps) * 10 || ms == 100_u32.div_ceil(fps) * 10);
+                elapsed_ms += ms;
+                let target = (index as u32 + 1) * 1000;
+                assert!(
+                    (elapsed_ms * fps).abs_diff(target) <= 5 * fps,
+                    "{fps} fps, frame {index}, elapsed {elapsed_ms} ms"
+                );
+            }
+        }
     }
 
     #[test]
