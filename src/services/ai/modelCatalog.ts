@@ -1035,6 +1035,11 @@ export function getGeneralModelGroups(
       || !isProviderCategoryVisible(config, model.providerConfigId, model.category, options.surface)
     ) continue;
     const option = createGeneralModelOption(model, config);
+    // 自定义文本节点允许非流式协议，助手须与发送前的 SSE 声明检查一致。
+    if (options.surface === 'assistant' && model.category === 'text'
+      && model.executionProfile?.preset === 'custom' && model.executionProfile.protocol?.streamFormat !== 'openai-sse') {
+      option.assistantProtocolUnsupported = true;
+    }
     const presentation = dedicatedGeneralModelGroup(model, config);
     if (!presentation) {
       genericModels.push(option);

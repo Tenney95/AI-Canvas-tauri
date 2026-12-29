@@ -116,6 +116,7 @@ const chat = {
   "外部成员不可用，请检查登记与模型选择": "External member unavailable. Check registration and model selection.",
   "外部成员的单任务模型覆盖与角色模型不一致，请先使用角色模型": "The task model override differs from the external role model. Select Use role model first.",
   "请为任务负责人选择文本模型": "Select a text model for the task owner",
+  "此模型的自定义协议未声明对话兼容，请选择其他模型": "This model’s custom protocol does not declare chat compatibility. Choose another model.",
   "刷新外部执行器失败": "Failed to refresh external executors",
   "正在刷新执行器…": "Refreshing executors…",
   "刷新外部执行器": "Refresh external executors",

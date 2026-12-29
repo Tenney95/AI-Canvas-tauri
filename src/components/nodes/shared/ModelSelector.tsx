@@ -360,6 +360,8 @@ export default function ModelSelector({
     : currentModel?.label ?? hiddenLabel ?? t('选择模型'));
   const { motion, handlers, labelRef } = useModelTriggerMotion(disabled, displayLabel);
   const canClearSelection = appearance === 'pill' && !!onClear && !!(effectiveModel || selectedWorkflowId);
+  const incompatibleTitle = currentModel?.assistantProtocolUnsupported && !activeExtraGroup?.activeLabel && !codexLabel && !currentWorkflow
+    ? `${displayLabel} · ${t('此模型的自定义协议未声明对话兼容，请选择其他模型')}` : undefined;
 
   // 切换分组折叠（不可用分组拒绝展开）
   const toggleGroup = (groupId: string) => {
@@ -384,7 +386,12 @@ export default function ModelSelector({
     disabledReason: isGroupAvailable(group.id) ? undefined : group.id === 'muse'
       ? t('请在桌面应用的设置中连接 Muse 并完成网页登录')
       : t('请先在设置中配置 {name} API Key', { name: group.name }),
-    items: group.models.map((model) => ({ value: model.value, label: model.label, description: model.description })),
+    items: group.models.map((model) => ({
+      value: model.value,
+      label: model.label,
+      description: model.assistantProtocolUnsupported ? t('此模型的自定义协议未声明对话兼容，请选择其他模型') : model.description,
+      disabled: model.assistantProtocolUnsupported,
+    })),
   })) : [];
   if (menuOpen && mergedExtraGroups.length > 0) menuGroups.push(...mergedExtraGroups);
   if (menuOpen && codex.visible) {
@@ -456,6 +463,7 @@ export default function ModelSelector({
     const group = filteredGroups.find((candidate) => candidate.models.some((model) => model.value === value));
     const external = codex.visible ? codex.resolve(value) : undefined;
     const model = external ?? group?.models.find((candidate) => candidate.value === value);
+    if (model?.assistantProtocolUnsupported) return;
     if (model && (external || (group && isGroupAvailable(group.id)))) {
       if (persistPreference && !external) saveModelPreference(generationNodeType, model.value);
       onSelect(model);
@@ -505,7 +513,7 @@ export default function ModelSelector({
         aria-haspopup="menu" aria-controls={menuOpen ? menuId : undefined}
         aria-expanded={open && !disabled}
         disabled={disabled}
-        title={displayLabel}
+        title={incompatibleTitle ?? displayLabel}
         onClick={(e) => {
           e.stopPropagation();
           if (open) { setMenuHost(null); return; }

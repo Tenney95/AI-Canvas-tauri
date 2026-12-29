@@ -216,6 +216,39 @@ describe('模型选择器工作流可用性', () => {
     expect(JSON.parse(localStorage.getItem('canvas-model-prefs')!)).toEqual({ 'ai-text': 'general/preferred' });
   });
 
+  it('助手保留不兼容的已选名称，置灰并拒绝回调，仍可切换到兼容型号', () => {
+    const onSelect = vi.fn();
+    const groups: ModelGroup[] = [{ id: 'configured', name: '文字', description: '', models: [
+      { value: 'general/node', label: '仅文本节点', provider: 'general', nodeTypes: ['ai-text'],
+        description: '原始说明', assistantProtocolUnsupported: true },
+      { value: 'general/chat', label: '兼容对话', provider: 'general', nodeTypes: ['ai-text'], description: '双模式' },
+    ] }];
+    const draw = () => {
+      driver.stateIndex = 0; driver.effectIndex = 0;
+      const elements = all(ModelSelector({ nodeType: 'ai-text', selectedModel: 'general/node',
+        configuredGroupsOverride: groups, groupAvailability: { configured: true }, onSelect }));
+      driver.pending.splice(0).forEach((effect) => effect());
+      return elements;
+    };
+    const elements = draw();
+    const trigger = elements.find((e) => e.props['aria-haspopup'] === 'menu')!;
+    expect(elements.find((e) => e.props.className === 'model-selector-label')?.props.children).toBe('仅文本节点');
+    expect(trigger.props.title).toContain('未声明对话兼容');
+    expect(trigger.props.disabled).toBe(false);
+    click(trigger);
+    const picker = menu(draw())!;
+    const [node, chat] = picker.groups[0].items;
+    expect(node).toMatchObject({ value: 'general/node', disabled: true, description: expect.stringContaining('未声明对话兼容') });
+    expect(chat.disabled).toBeFalsy();
+    expect(chat.description).toBe('双模式');
+    picker.onChange(node.value);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(localStorage.getItem('canvas-model-prefs')).toBeNull();
+    picker.onChange(chat.value);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(groups[0].models[1]);
+    expect(groups[0].models[0].description).toBe('原始说明');
+  });
+
   it('显示实际绑定而非历史偏好，临时选择仍回调但不改全局偏好', () => {
     localStorage.setItem('canvas-model-prefs', JSON.stringify({ 'ai-text': 'general/old' }));
     const onSelect = vi.fn();

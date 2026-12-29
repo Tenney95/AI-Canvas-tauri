@@ -2,6 +2,7 @@
  * detachedChatSyncController — 回归测试：detached chat sync controller。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getModelProtocolPreset } from '../../../src/services/ai/modelProtocolPresets';
 import type { ChatAction, ChatComposerHandoff } from '../../../src/services/chat/chatWindowService';
 
 const conversationControllerMocks = vi.hoisted(() => ({
@@ -337,6 +338,29 @@ describe('独立助手关闭与草稿交接', () => {
 });
 
 describe('detached chat sync controller', () => {
+  it('独立窗口同步自定义文本协议的兼容标记，保留已选名称并隔离协议和密钥', () => {
+    const state = useAppStore.getState();
+    for (const streamFormat of [undefined, 'openai-sse', undefined] as const) {
+      const config = {
+        ...state.config,
+        assistantModelId: 'general/fixture',
+        providers: { custom: { name: '本地连接', apiKey: 'session-fixture', catalogId: 'custom-openai' } },
+        generalModels: [{
+          id: 'fixture', modelId: 'raw', category: 'text' as const, name: '已选文本', providerConfigId: 'custom',
+          executionProfile: { preset: 'custom' as const, protocol: { ...getModelProtocolPreset('openai-chat'), streamFormat } },
+        }],
+      };
+      const current = { ...state, config };
+      const options = buildChatModelCatalog(current).assistantModelGroups;
+      const snapshot = buildDetachedChatSnapshot(current);
+      expect(snapshot.assistantModelGroups).toEqual(options);
+      const selected = options?.flatMap((group) => group.models).find((option) => option.value === config.assistantModelId);
+      expect(selected?.label).toBe('已选文本');
+      expect(selected?.assistantProtocolUnsupported).toBe(streamFormat ? undefined : true);
+      expect(JSON.stringify(snapshot.assistantModelGroups)).not.toMatch(/session-fixture|executionProfile|streamFormat|chat\/completions/);
+    }
+  });
+
   it('旧窗已接收但尚未执行的异步请求不能在重开后获准执行', async () => {
     let releaseDigest!: (value: ArrayBuffer) => void;
     const hashing = new Promise<ArrayBuffer>((resolve) => { releaseDigest = resolve; });

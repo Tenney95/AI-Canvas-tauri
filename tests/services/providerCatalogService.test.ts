@@ -33,6 +33,7 @@ import { RELAYON_IMAGE_MODEL_IDS, RELAYON_MODEL_MANIFEST, RELAYON_VIDEO_MODEL_ID
 import { RELAYON_PROVIDER_GROUPS, getRelayonGroupPresetModels, relayonConnectionName } from '../../src/services/ai/relayonProviderGroups';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { ApiProviderConfig, AppConfig, ProviderModelSelection } from '../../src/types';
+import { getModelProtocolPreset } from '../../src/services/ai/modelProtocolPresets';
 import { getProviderPolicy } from '../../src/services/ai/providerPolicies';
 import { resolveGeneralModelConnection } from '../../src/services/ai/helpers';
 import { buildChatModelCatalog } from '../../src/services/chat/detachedChatSyncController';
@@ -77,6 +78,27 @@ it('目录局部更新保留本地的提示词上限、时长和显式 false', a
       .toMatchObject({ promptMaxCharacters: 30_000, minDuration: 4, maxDuration: 180,
         maxImageReferences: 10, supportsStandaloneAudio: false });
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('助手目录只标记缺少对话兼容声明的自定义文本协议，节点目录保持原样', () => {
+  const protocol = getModelProtocolPreset('openai-chat');
+  const config = { providers: { custom: { name: '自定义', apiKey: 'local', catalogId: 'custom-openai' } } };
+  const text = { name: '自定义文本', providerConfigId: 'custom', category: 'text' as const, modelId: 'text' };
+  const models = [
+    { ...text, id: 'sync', executionProfile: { preset: 'custom' as const, protocol: { ...protocol, streamFormat: undefined } } },
+    { ...text, id: 'dual', executionProfile: { preset: 'custom' as const, protocol } },
+    { ...text, id: 'follow' },
+    { ...text, id: 'chat', executionProfile: { preset: 'openai-chat' as const } },
+    { ...text, id: 'plugin', executionProfile: { preset: 'plugin' as const, plugin: { pluginId: 'local', presetId: 'text' } } },
+    { ...text, id: 'native', executionProfile: { preset: 'anthropic-chat' as const } },
+  ];
+  const options = getAssistantTextModelGroups(config, models).flatMap((group) => group.models);
+  expect(options.map((option) => option.value)).toEqual(models.map((model) => `general/${model.id}`));
+  expect(options.filter((option) => option.assistantProtocolUnsupported).map((option) => option.value)).toEqual(['general/sync']);
+  const node = getGeneralModelGroups(models, config, 'ai-text').flatMap((group) => group.models);
+  expect(node).toHaveLength(models.length);
+  expect(node.every((option) => !('assistantProtocolUnsupported' in option))).toBe(true);
+  expect(JSON.stringify(models)).not.toContain('assistantProtocolUnsupported');
 });
 
 describe('只隐藏节点分类时的已选名称', () => {

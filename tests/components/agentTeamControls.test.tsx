@@ -12,8 +12,9 @@ import TeamGraphEditor from '../../src/components/shared/agentTeams/TeamGraphEdi
 import { createTemplateTeamGraph } from '../../src/services/chat/teams/teamGraphService';
 import { setLocale } from '../../src/i18n';
 
+const modal = vi.hoisted(() => ({ showConfiguration: false }));
 vi.mock('../../src/components/shared/ModalOverlay', () => ({
-  default: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) => isOpen ? <div>{children}</div> : null,
+  default: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) => isOpen || modal.showConfiguration ? <div>{children}</div> : null,
 }));
 
 function task(application?: TeamApplicationReceipt): AgentTask {
@@ -42,6 +43,23 @@ const receipt = (status: TeamApplicationReceipt['status']): TeamApplicationRecei
 });
 
 describe('team result controls', () => {
+  it('团队配置仅获得公开目录时仍识别角色和读者的短标识，说明所选协议不兼容', () => {
+    const profile = createDefaultTeamProfile('node');
+    profile.readers = [{ id: 'reader-1', type: 'causality', scope: 'outline', modelId: 'general/node' }];
+    const change = vi.fn();
+    modal.showConfiguration = true;
+    try {
+      const html = renderToStaticMarkup(<TeamExecutionPicker value={{ kind: 'team', templateId: 'outline' }}
+        profile={profile} onChange={change} onProfileChange={change} generalModels={[]}
+        modelGroups={[{ id: 'custom', name: '自定义', description: '', models: [
+          { value: 'general/node', provider: 'general', label: '非流式文本', nodeTypes: ['ai-text'], assistantProtocolUnsupported: true },
+        ] }]} />);
+      expect(html.match(/title="非流式文本[^"]*未声明对话兼容/g)).toHaveLength(8);
+      expect(change).not.toHaveBeenCalled();
+      expect(profile.roles.writer).toBe('node');
+    } finally { modal.showConfiguration = false; }
+  });
+
   it('distinguishes smart dispatch from a fixed team without requiring team configuration', () => {
     const props = { onChange: vi.fn(), profile: createDefaultTeamProfile(), onProfileChange: vi.fn() };
     const html = renderToStaticMarkup(<TeamExecutionPicker value={{ kind: 'single' }} {...props} />);

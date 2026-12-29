@@ -62,6 +62,13 @@ function TeamExecutionPicker({
   const readers = draft.readers ?? [];
   const activeReaderIds = new Set(getTeamReadersForTemplate(draft, templateId).filter((reader) => reader.id).map((reader) => reader.id));
   const plannedCalls = draftGraph.nodes.length + activeReaderIds.size;
+  // 独立窗口只有公开目录，旧配置中角色和读者都可能只保存通用模型的短标识。
+  const selectedModelValue = (id: string) => {
+    if (!id || modelGroups?.some((group) => group.models.some((model) => model.value === id))) return id;
+    const fullId = `general/${id}`;
+    return generalModels?.some((model) => model.id === id && model.category === 'text')
+      || modelGroups?.some((group) => group.models.some((model) => model.value === fullId)) ? fullId : id;
+  };
 
   const openConfiguration = () => {
     setDraft(structuredClone(profile));
@@ -190,7 +197,7 @@ function TeamExecutionPicker({
               const executor = draft.roleExecutors?.[role];
               const selected = (executor?.kind === 'text-model' ? executor.modelId : draft.roles[role]) ?? '';
               const external = executor?.kind === 'external-agent' ? externalAgents.find((provider) => provider.id === executor.providerId) : undefined;
-              const isGeneral = generalModels?.some((model) => model.id === selected && model.category === 'text');
+              const selectedValue = selectedModelValue(selected);
               return (
                 <li key={role} className="ui-list__item min-w-0 flex-col">
                   <div className="grid w-full min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-2 sm:grid-cols-[6rem_7rem_minmax(0,1fr)]"
@@ -218,7 +225,7 @@ function TeamExecutionPicker({
                         options={[{ value: '', label: t('选择外部模型'), disabled: true }, ...(external?.models ?? []).map((model) => ({ value: model.id, label: model.name })),
                           ...(executor.modelId && !external?.models.some((model) => model.id === executor.modelId) ? [{ value: executor.modelId, label: executor.modelId, disabled: true }] : [])]}
                         onChange={(modelId) => setDraft((current) => ({ ...current, roleExecutors: { ...current.roleExecutors, [role]: { kind: 'external-agent', providerId: executor.providerId, modelId } } }))} />
-                        : <ModelSelector size="sm" nodeType="ai-text" persistPreference={false} theme={theme} selectedModel={isGeneral ? `general/${selected}` : selected}
+                        : <ModelSelector size="sm" nodeType="ai-text" persistPreference={false} theme={theme} selectedModel={selectedValue}
                         configuredGroupsOverride={modelGroups} generalModelsOverride={modelGroups ? [] : generalModels}
                         groupAvailability={groupAvailability} disabled={saving}
                         onSelect={(model) => setDraft((current) => ({ ...current, roles: { ...current.roles, [role]: model.value }, roleExecutors: { ...current.roleExecutors, [role]: { kind: 'text-model', modelId: model.value } } }))} />}
@@ -240,8 +247,7 @@ function TeamExecutionPicker({
             {readers.length > 0 && <p className="ui-hint">{t('读者只回答“是”或“否”。同一范围的所有读者都投出有效票后，赞成过半才通过，平票也不通过。')}</p>}
             {readers.map((reader, index) => {
               const fieldId = `${templateInputId}-reader-${reader.id}`;
-              const isGeneral = generalModels?.some((model) => model.id === reader.modelId && model.category === 'text')
-                || modelGroups?.some((group) => group.models.some((model) => model.value === `general/${reader.modelId}`));
+              const selectedValue = selectedModelValue(reader.modelId);
               const invalidReader = !reader.id;
               return (
                 <div className="ui-card min-w-0 gap-2 p-2" key={reader.id}>
@@ -262,7 +268,7 @@ function TeamExecutionPicker({
                       <div className="ui-field min-w-0" role="group" aria-labelledby={`${fieldId}-model`}>
                         <span className="ui-label" id={`${fieldId}-model`}>{t('决策模型')}</span>
                         <ModelSelector size="sm" nodeType="ai-text" persistPreference={false} theme={theme}
-                          selectedModel={isGeneral ? `general/${reader.modelId}` : reader.modelId}
+                          selectedModel={selectedValue}
                           configuredGroupsOverride={modelGroups} generalModelsOverride={modelGroups ? [] : generalModels}
                           groupAvailability={groupAvailability} disabled={saving || invalidReader}
                           onSelect={(model) => updateReader(reader.id, { modelId: model.value })} />
