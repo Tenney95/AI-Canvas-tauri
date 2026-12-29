@@ -37,6 +37,20 @@ describe('shared image request dimensions', () => {
 });
 
 describe('真实连接的音频参数能力', () => {
+  it.each(['gpt-4o-mini-tts', 'apimart/gpt-4o-mini-tts'])('仅 APIMart 语音 %s 沿用面板的六种音色和五种格式', (model) => {
+    const config = { providers: { apimart: { name: 'APIMart', apiKey: 'key' } }, generalModels: [] };
+    expect(resolveAudioParameterCapability(model, 'apimart', config)).toEqual({
+      kind: 'speech', voiceInput: 'select', supportsVoiceReference: false,
+      voices: ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'], defaultVoice: 'alloy',
+      formats: ['wav', 'opus', 'aac', 'flac', 'pcm'], defaultFormat: 'wav',
+      speed: { min: 0.25, max: 4, step: 0.05, default: 1 },
+    });
+    expect(resolveAudioParameterCapability(model, 'general', config)).toBeUndefined();
+    expect(resolveAudioParameterCapability(model, 'other', config)).toBeUndefined();
+    expect(resolveAudioParameterCapability('other/gpt-4o-mini-tts', 'apimart', config)).toBeUndefined();
+    expect(resolveAudioParameterCapability(model + '-custom', 'apimart', config)).toBeUndefined();
+  });
+
   it.each(['speech-2.8-hd', 'speech-2.8-turbo'])('%s 的声音、格式与语速来自官方精确合同且不修改保存配置', (modelId) => {
     const config: Pick<AppConfig, 'providers' | 'generalModels'> = {
       providers: { official: { name: '自用 MiniMax', catalogId: 'minimax', apiKey: '' } },

@@ -9,6 +9,7 @@ import AnimatedButton from '../../shared/AnimatedButton';
 import Select from '../../shared/Select';
 import QwenSpeechControls from './QwenSpeechControls';
 import { AUDIO_SPEECH_PACES, AUDIO_SPEECH_VOICES, audioSpeechModeIssue, normalizeAudioSpeechSettings } from '../../../services/ai/audioSpeechSettings';
+import { DEFAULT_SPEECH_CAPABILITY } from '../../../services/ai/mediaModelCapabilities';
 import { useT } from '../../../i18n';
 
 interface AudioParamSelectorProps {
@@ -38,17 +39,6 @@ interface AudioParamSelectorProps {
   onChangeAutoGenerateLyrics?: (value: boolean) => void;
   onContinuousEditEnd?: () => void;
 }
-
-const VOICES: Array<{ value: AudioTtsVoice; label: string }> = [
-  { value: 'alloy', label: 'Alloy' },
-  { value: 'echo', label: 'Echo' },
-  { value: 'fable', label: 'Fable' },
-  { value: 'onyx', label: 'Onyx' },
-  { value: 'nova', label: 'Nova' },
-  { value: 'shimmer', label: 'Shimmer' },
-];
-
-const FORMATS: AudioOutputFormat[] = ['wav', 'opus', 'aac', 'flac', 'pcm'];
 
 function AudioParamSelector({
   capability,
@@ -104,12 +94,17 @@ function AudioParamSelector({
   const effectivePurpose = capability?.kind ?? purpose;
   if (!effectivePurpose) return null;
 
-  const selectedVoice = voice ?? capability?.defaultVoice ?? (capability ? '' : 'alloy');
-  const selectedFormat = format ?? capability?.defaultFormat ?? (capability ? undefined : 'wav');
-  const selectedSpeed = speed ?? capability?.speed?.default ?? (capability ? undefined : 1);
-  const voices = capability?.voices?.map((value) => ({ value, label: value })) ?? VOICES;
-  const formats = capability ? capability.formats ?? [] : FORMATS;
-  const speedControl: AudioModelCapability['speed'] = capability ? capability.speed : { min: 0.25, max: 4, step: 0.05, default: 1 };
+  const speechCapability: AudioModelCapability = capability ?? DEFAULT_SPEECH_CAPABILITY;
+  const selectedVoice = voice ?? speechCapability.defaultVoice ?? '';
+  const selectedFormat = format ?? speechCapability.defaultFormat;
+  const selectedSpeed = speed ?? speechCapability.speed?.default;
+  const voiceChoices = speechCapability.voices ?? DEFAULT_SPEECH_CAPABILITY.voices;
+  const voices = voiceChoices.map((value) => ({
+    value,
+    label: voiceChoices === DEFAULT_SPEECH_CAPABILITY.voices ? value.charAt(0).toUpperCase() + value.slice(1) : value,
+  }));
+  const formats = speechCapability.formats ?? [];
+  const speedControl = speechCapability.speed;
   const musicControls = capability?.musicControls;
 
   const speech = { ...speechSettings, ...normalizeAudioSpeechSettings(speechSettings, speechControls?.duration) };

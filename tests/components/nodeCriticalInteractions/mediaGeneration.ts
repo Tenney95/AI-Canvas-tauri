@@ -10,6 +10,48 @@ import {
 } from './nodeFixture';
 
 export function registerMediaGenerationTests() {
+  async function audioSelectionPanel(store: ReturnType<typeof createStore>) {
+    await installReactHookDriver();
+    installStoreMock(store);
+    vi.doMock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
+    vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
+    vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
+    vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
+    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
+    vi.doMock('../../../src/services/aiService', () => ({ generateText: vi.fn(), generateTextResult: vi.fn(), generateImage: vi.fn(), generateImagesBatch: vi.fn(),
+      generateVideo: vi.fn(), generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn() }));
+    vi.doMock('../../../src/services/pollManager', () => ({ ...mockComfyDeliveries(), getPendingTasksForProject: () => [],
+      prepareMediaNodeGeneration: vi.fn(), registerMediaNodeOperation: () => vi.fn(), completeMediaNodeTask: vi.fn() }));
+    const Dialog = (await import('../../../src/components/nodes/AINodeDialog')).default as unknown as () => unknown;
+    return () => findElement(Dialog(), (element) => componentName(element) === 'PromptPanelMock');
+  }
+
+  it.each([
+    ['Cherry', 'mp3', 1.25, undefined, undefined, 1.25],
+    ['shimmer', 'mp3', 0.1, 'shimmer', undefined, undefined],
+    ['other-id', 'wav', 4.1, undefined, 'wav', undefined],
+    ['echo', 'opus', 0.25, 'echo', 'opus', 0.25],
+    ['nova', 'aac', 4, 'nova', 'aac', 4],
+    ['onyx', 'pcm', 1.55, 'onyx', 'pcm', 1.55],
+  ] as const)('切换至 APIMart 语音时分别校验音色 %s、格式 %s 和语速 %s', async (audioVoice, audioFormat, audioSpeed, voice, format, speed) => {
+    const store = createStore([{
+      id: 'speech-node', type: 'ai-audio', position: { x: 0, y: 0 },
+      data: { type: 'ai-audio', label: '配音', status: 'idle', model: 'general/other', provider: 'general',
+        audioVoice, audioFormat, audioSpeed },
+    }], () => 1);
+    store.activeNodeId = 'speech-node';
+    store.config = { ...store.config, providers: { apimart: { name: 'APIMart', apiKey: 'fixture' } } };
+    const panel = await audioSelectionPanel(store);
+    const model = { value: 'apimart/gpt-4o-mini-tts', provider: 'apimart', audioPurpose: 'speech' };
+    (panel().props.onModelSelect as (value: typeof model) => void)(model);
+    expect(store.nodes[0].data).toMatchObject({ model: model.value, provider: 'apimart', audioPurpose: 'speech',
+      audioVoice: voice, audioFormat: format, audioSpeed: speed });
+    // 重新点选同一型号不清洗已存节点。
+    Object.assign(store.nodes[0].data, { audioVoice, audioFormat, audioSpeed });
+    (panel().props.onModelSelect as (value: typeof model) => void)(model);
+    expect(store.nodes[0].data).toMatchObject({ audioVoice, audioFormat, audioSpeed });
+  });
+
   it.each([
     { catalogId: 'libapi', modelId: 'gm-3.1-flash-tts', customized: false, adapted: true },
     { catalogId: 'custom-openai', modelId: 'gm-3.1-flash-tts', customized: false, adapted: false },
@@ -33,19 +75,7 @@ export function registerMediaGenerationTests() {
     store.config = { ...store.config, providers: { 'audio-connection': { name: '音频连接', apiKey: 'fixture', catalogId } },
       generalModels: [{ id: 'selected-audio', name: selected.name, modelId: selected.id, category: 'audio',
         providerConfigId: 'audio-connection', executionProfile: selected.executionProfile }] };
-    await installReactHookDriver();
-    installStoreMock(store);
-    vi.doMock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
-    vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
-    vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
-    vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
-    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
-    vi.doMock('../../../src/services/aiService', () => ({ generateText: vi.fn(), generateTextResult: vi.fn(), generateImage: vi.fn(), generateImagesBatch: vi.fn(),
-      generateVideo: vi.fn(), generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn() }));
-    vi.doMock('../../../src/services/pollManager', () => ({ ...mockComfyDeliveries(), getPendingTasksForProject: () => [],
-      prepareMediaNodeGeneration: vi.fn(), registerMediaNodeOperation: () => vi.fn(), completeMediaNodeTask: vi.fn() }));
-    const Dialog = (await import('../../../src/components/nodes/AINodeDialog')).default as unknown as () => unknown;
-    const panel = () => findElement(Dialog(), (element) => componentName(element) === 'PromptPanelMock');
+    const panel = await audioSelectionPanel(store);
     (panel().props.onModelSelect as (model: Record<string, unknown>) => void)({
       value: 'general/selected-audio', provider: 'general', audioPurpose: 'speech',
     });

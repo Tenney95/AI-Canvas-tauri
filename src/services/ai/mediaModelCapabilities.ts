@@ -779,12 +779,27 @@ export function buildImageCapabilityRequest(
 
 export type AudioCapabilityKind = 'speech' | 'music';
 
+/** APIMart 语音与未声明专用参数的旧面板共用同一套可选值。 */
+export const DEFAULT_SPEECH_CAPABILITY = {
+  kind: 'speech',
+  voiceInput: 'select',
+  voices: ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'],
+  defaultVoice: 'alloy',
+  formats: ['wav', 'opus', 'aac', 'flac', 'pcm'],
+  defaultFormat: 'wav',
+  speed: { min: 0.25, max: 4, step: 0.05, default: 1 },
+  supportsVoiceReference: false,
+} satisfies AudioModelCapability;
+
 /** 音频参数与执行共用真实连接及完整合同；同名自定义模型不继承官方能力。 */
 export function resolveAudioParameterCapability(
   model: string | undefined,
   provider: string | undefined,
   config: Pick<AppConfig, 'providers' | 'generalModels'>,
 ): AudioModelCapability | undefined {
+  if (provider === 'apimart' && (model === 'apimart/gpt-4o-mini-tts' || model === 'gpt-4o-mini-tts')) {
+    return DEFAULT_SPEECH_CAPABILITY;
+  }
   if (!model || provider !== 'general') return undefined;
   const selected = config.generalModels?.find((item) => item.id === model.replace(/^general\//, ''));
   if (selected?.category !== 'audio') return undefined;
@@ -805,11 +820,7 @@ export function resolveAudioParameterCapability(
 }
 
 const AUDIO_CAPABILITIES: Record<string, AudioModelCapability> = {
-  'gpt-4o-mini-tts': {
-    kind: 'speech',
-    voices: ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'],
-    supportsVoiceReference: false,
-  },
+  'gpt-4o-mini-tts': DEFAULT_SPEECH_CAPABILITY,
   flowmusic: {
     kind: 'music',
     supportsVoiceReference: false,
