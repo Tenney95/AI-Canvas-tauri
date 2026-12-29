@@ -283,6 +283,7 @@ export default function CharacterVisualWorkbench({
     : [], [config, optimizeOpen]);
   const codex = useCodexTextModels({ active: optimizeOpen, value: textModelId });
   const textModel = codex.bound ? codex.selection : textModels.find((item) => item.value === textModelId) ?? textModels[0];
+  const unsupportedTextHint = t('此模型的自定义协议未声明对话兼容，请选择其他模型');
   const activeRun = runs.find((run) => run.id === selectedRunId) ?? runs[0];
   const activeRunId = activeRun?.id;
   const candidateKey = activeRun?.candidateIds.length ? activeRun.candidateIds.join(',') : '';
@@ -589,7 +590,7 @@ export default function CharacterVisualWorkbench({
     setAuxiliary('project');
   };
   const optimize = () => {
-    if (!textModel || !prompt.trim()) return;
+    if (!textModel || textModel.assistantProtocolUnsupported || !prompt.trim()) return;
     void runAction('optimize', async (signal) => {
       const result = await polishCharacterVisualPrompt(prompt, target.projectId, signal, textModel.value, character.id);
       signal.throwIfAborted();
@@ -919,8 +920,15 @@ export default function CharacterVisualWorkbench({
               <div className="flex flex-wrap gap-2">
                 <Select value={textModel?.value ?? ''} aria-label={t('文本模型')}
                   placeholder={codex.bound ? codex.placeholder : t('选择文本模型')}
-                  disabled={Boolean(pending) || (!textModels.length && !codex.visible)} onChange={setTextModelId}>
-                  {textModels.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                  disabled={Boolean(pending) || (!textModels.length && !codex.visible)}
+                  onChange={(value) => {
+                    if (!textModels.some((item) => item.value === value && item.assistantProtocolUnsupported)) setTextModelId(value);
+                  }}>
+                  {textModels.map((item) => (
+                    <option key={item.value} value={item.value} disabled={item.assistantProtocolUnsupported}>
+                      {item.assistantProtocolUnsupported ? `${item.label} · ${unsupportedTextHint}` : item.label}
+                    </option>
+                  ))}
                   {codex.visible && (
                     <optgroup label={codex.description} disabled={!codex.ready}>
                       {codex.options.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
@@ -932,9 +940,10 @@ export default function CharacterVisualWorkbench({
                     disabled={Boolean(pending)} onChange={setTextModelId} />
                 )}
                 <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
-                  disabled={Boolean(pending) || !textModel || !prompt.trim() || !isTargetCurrent}
+                  disabled={Boolean(pending) || !textModel || textModel.assistantProtocolUnsupported || !prompt.trim() || !isTargetCurrent}
                   onClick={optimize}>{t(pending === 'optimize' ? '优化中…' : '生成优化建议')}</button>
               </div>
+              {textModel?.assistantProtocolUnsupported && <p role="status" className="ui-card__desc">{unsupportedTextHint}</p>}
               {optimizedPrompt && (
                 <>
                   <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-sm">{optimizedPrompt}</p>

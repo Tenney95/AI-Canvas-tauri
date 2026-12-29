@@ -3,12 +3,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CanvasProject, GeneralModelConfig, ProviderModelSelection } from '../../src/types';
 import type { DramaCharacter } from '../../src/types/dramaAssets';
 import { useAppStore } from '../../src/store/useAppStore';
+import { getModelProtocolPreset } from '../../src/services/ai/modelProtocolPresets';
+import { polishCharacterVisualPrompt } from '../../src/services/characterVisualPromptPolish';
 import ProjectSettingsPopover from '../../src/components/ProjectSettingsPopover';
 import CharacterVisualWorkbench from '../../src/components/character/CharacterVisualWorkbench';
 import type { SelectOptions } from '../../src/components/shared/Select';
 import { createHostRenderer, node, nodes, text, type HostNode } from './reactHostRenderer';
 
 vi.mock('@iconify/react', () => ({ Icon: () => null }));
+vi.mock('../../src/services/characterVisualPromptPolish', () => ({
+  polishCharacterVisualPrompt: vi.fn(async () => '润色稿'),
+}));
 vi.mock('react-dom', async (original) => ({
   ...await original<typeof import('react-dom')>(), createPortal: (child: ReactElement) => child,
 }));
@@ -110,4 +115,39 @@ it('角色优化可选隐藏分类的文本模型，取消勾选和移除连接�
   });
   expect(choices()).not.toContain(builtin);
   expect(choices()).not.toContain(general);
+});
+
+it('角色优化保留不兼容的已选名称和原因，恢复流式声明后仍用原型号', async () => {
+  const protocol = getModelProtocolPreset('openai-chat');
+  const setCompatible = async (supported: boolean) => {
+    await act(async () => {
+      const { config } = useAppStore.getState();
+      useAppStore.setState({ config: { ...config, generalModels: [
+        { ...vision, executionProfile: { preset: 'custom', protocol: supported ? protocol : { ...protocol, streamFormat: undefined } } },
+      ] } });
+    });
+  };
+  const selector = () => fields().find((field) => field['aria-label'] === '文本模型')!;
+  const option = () => nodes(container).find((item) => item.type === 'option' && item.props.value === general)!;
+  const submit = () => button('生成优化建议');
+  await setCompatible(true);
+  await showWorkbench();
+  await act(async () => { selector().onChange(general); });
+  expect(submit().props.disabled).toBe(false);
+  await setCompatible(false);
+  expect(selector().value).toBe(general);
+  expect(option().props.disabled).toBe(true);
+  expect(text(option())).toContain('识图文本');
+  expect(text(option())).toContain('未声明对话兼容');
+  expect(submit().props.disabled).toBe(true);
+  await act(async () => { (submit().props.onClick as () => void)(); });
+  expect(polishCharacterVisualPrompt).not.toHaveBeenCalled();
+  await setCompatible(true);
+  expect(selector().value).toBe(general);
+  expect(option().props.disabled).toBeFalsy();
+  expect(text(container)).not.toContain('未声明对话兼容');
+  expect(submit().props.disabled).toBe(false);
+  await act(async () => { (submit().props.onClick as () => void)(); });
+  expect(polishCharacterVisualPrompt).toHaveBeenCalledOnce();
+  expect(polishCharacterVisualPrompt).toHaveBeenCalledWith(expect.any(String), undefined, expect.any(AbortSignal), general, person.id);
 });
