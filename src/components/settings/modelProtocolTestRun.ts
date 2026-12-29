@@ -4,6 +4,7 @@
 import type { ProviderModelSelection } from '../../types';
 import type { MediaReference, ModelProtocolPresetId, NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../types/aiTypes';
 import { collectModelProtocolTemplatePaths, parseModelExecutionProtocol, type ModelProtocolVariables } from '../../services/ai/modelProtocol';
+import { readModelProtocolPathValues } from '../../services/ai/modelProtocolResponse';
 import type { PluginModelProtocolReference } from '../../types/plugin';
 import { parsePluginProtocolReference } from '../../services/plugins/pluginProtocolPresetService';
 import { assertConfiguredImageReferences, resolveConfiguredImageParameters } from '../../services/ai/modelCapabilityValidation';
@@ -222,6 +223,21 @@ function trialImageReferenceCount(input: ModelProtocolVariables, paths: string[]
   return references?.length ?? original.length;
 }
 
+function assertTrialImageEncoding(input: ModelProtocolVariables, submit: NormalizedModelExecutionProtocol['submit']) {
+  // $file 会转换为二进制文件。按字段和下标检查其余映射，防止同一图片也进入普通表单或 JSON。
+  const source = JSON.stringify(submit, (key, value) => {
+    if (key === '$whenPresent' || (key === '$file' && submit.bodyEncoding === 'multipart')) return undefined;
+    return value;
+  });
+  for (const path of collectModelProtocolTemplatePaths(source)) {
+    if (!['imageUrls', 'referenceUrls', 'inlineReferences'].includes(path.split('.')[0])) continue;
+    const values = readModelProtocolPathValues(input, path).flat();
+    if (values.some((value) => typeof value === 'string' && /^data:/i.test(value.trimStart()))) {
+      throw new Error('该图片模型不支持 Base64 参考图，请改用图片网址或文件上传');
+    }
+  }
+}
+
 export async function buildImageTestVariables(
   model: ProviderModelSelection,
   input: ModelProtocolVariables,
@@ -239,6 +255,10 @@ export async function buildImageTestVariables(
     const count = trialImageReferenceCount(input, paths);
     assertImageOutputInput(model.imageCapability, imageOutput, { imageCount: count, aspectRatio: stringValue(input.aspectRatio) });
     assertConfiguredImageReferences(capability, count);
+    if (submit && !kling && capability.supportsDataUrlReference === false
+      && (!model.executionProfile || model.executionProfile.preset === 'custom' || catalogId === 'custom-openai')) {
+      assertTrialImageEncoding(input, submit);
+    }
   }
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
   const overrides = usesGoogleParts && input.googleImageParts === undefined

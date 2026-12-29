@@ -366,6 +366,9 @@ export function assertModelCapabilityProtocol(model: ProviderModelSelection): vo
     if (capability.supportsImageReference === false && modelProtocolUsesVariable(source, ...references)) {
       throw new Error(`模型“${model.name}”声明不支持参考图，但协议仍映射参考图`);
     }
+    if (capability.supportsDataUrlReference === false && modelProtocolUsesVariable(source, 'inlineReferences', 'googleImageParts')) {
+      throw new Error(`模型“${model.name}”声明不支持 Base64 参考图，但请求方式会发送 Base64`);
+    }
   } else if (model.category === 'video') {
     const capability = model.videoCapability;
     if (!capability) return;

@@ -171,6 +171,30 @@ it('其他模板变量不能充当参考图映射', () => {
   expect(shareImage(model).diagnostics).toHaveLength(1);
 });
 
+it.each(['inlineReferences', 'googleImageParts'])('关闭 Base64 后拒绝 %s 自定义内嵌映射', (field) => {
+  const model = mappedImage(field, true);
+  model.imageCapability = { supportsDataUrlReference: false };
+  expect(() => assertModelCapabilityProtocol(model)).toThrow('声明不支持 Base64 参考图');
+  expect(shareImage(model).diagnostics).toHaveLength(1);
+  model.imageCapability.supportsDataUrlReference = true;
+  expect(() => assertModelCapabilityProtocol(model)).not.toThrow();
+  expect(shareImage(model).diagnostics).toEqual([]);
+});
+
+it.each(['imageUrls', 'referenceUrls'])('关闭 Base64 仍允许 %s 网址映射', (field) => {
+  const model = mappedImage(field, true);
+  model.imageCapability!.supportsDataUrlReference = false;
+  expect(() => assertModelCapabilityProtocol(model)).not.toThrow();
+  expect(shareImage(model).diagnostics).toEqual([]);
+});
+
+it('保留内置协议对图片来源的处理', () => {
+  const model = mappedImage('googleImageParts', true);
+  model.imageCapability!.supportsDataUrlReference = false;
+  model.executionProfile!.preset = 'google-image-native';
+  expect(() => assertModelCapabilityProtocol(model)).not.toThrow();
+});
+
 describe('自定义媒体连接 JSON', () => {
   it('图片和视频的参数、默认值、参考限制及协议在启用列表和目录中完整往返', () => {
     const models: ProviderModelSelection[] = [

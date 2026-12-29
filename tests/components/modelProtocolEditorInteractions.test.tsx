@@ -757,6 +757,25 @@ describe('model protocol editor interactions', () => {
     expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({ variables: expect.objectContaining({ [field]: [url] }) }));
   });
 
+  it('关闭 Base64 时，图片试跑不能把手填的图片数据通过网址字段发送', async () => {
+    props.model = { ...props.model, imageCapability: { supportsImageReference: true, supportsDataUrlReference: false } };
+    render();
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.body = { images: '{{imageUrls}}' };
+    change(protocolField(), JSON.stringify(protocol));
+    const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+    change(trial, JSON.stringify({ imageUrls: ['data:image/png;base64,YQ=='] }));
+    await click(button('试跑'));
+    expect(driver.execute).not.toHaveBeenCalled();
+    expect(driver.prepareFiles).not.toHaveBeenCalled();
+    const imageUrls = ['https://cdn.local/photo.png'];
+    change(trial, JSON.stringify({ imageUrls }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledTimes(1);
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({ variables: expect.objectContaining({ imageUrls }) }));
+  });
+
   it('counts only inline images in explicitly edited Google parts against the configured reference limits', async () => {
     props.model = { ...props.model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
     render();

@@ -129,6 +129,29 @@ describe('真实图片试跑参数', () => {
     await expect(trial(['https://cdn.local/b.png'])).rejects.toThrow('参考图来源不一致');
   });
 
+  it.each(['imageUrls', 'referenceUrls'])('关闭 Base64 时在 %s 中拒绝手填图片数据，仍可发送网址', async (field) => {
+    const submit = { ...getDefaultCustomProtocol('image').submit, body: { images: `{{${field}}}` } };
+    const disabled = { ...model, imageCapability: { supportsDataUrlReference: false } };
+    const trial = (url: string) => buildImageTestVariables(disabled, { [field]: [url] }, false, undefined, 'custom-openai', submit);
+    await expect(trial('data:image/png;base64,YQ==')).rejects.toThrow('不支持 Base64 参考图');
+    await expect(trial('  DATA:IMAGE/PNG;BASE64,YQ==')).rejects.toThrow('不支持 Base64 参考图');
+    await expect(trial('https://cdn.local/photo.png')).resolves.toMatchObject({ [field]: ['https://cdn.local/photo.png'] });
+    await expect(buildImageTestVariables(model, { [field]: ['data:image/png;base64,YQ=='] },
+      false, undefined, 'custom-openai', submit)).resolves.toMatchObject({ [field]: ['data:image/png;base64,YQ=='] });
+  });
+
+  it('关闭 Base64 后，文件字段按下标单独上传，同一输入转发到普通字段仍须拦截', async () => {
+    const submit = { ...getDefaultCustomProtocol('image').submit, bodyEncoding: 'multipart' as const };
+    const imageUrls = ['data:image/png;base64,YQ==', 'https://cdn.local/b.png'];
+    const disabled = { ...model, imageCapability: { supportsDataUrlReference: false } };
+    const trial = (ref: string) => buildImageTestVariables(disabled, { imageUrls }, false, undefined, 'custom-openai', {
+      ...submit, body: { image: { $file: '{{imageUrls.0}}' }, remaining: ref },
+    });
+    await expect(trial('{{imageUrls.1}}')).resolves.toMatchObject({ imageUrls });
+    await expect(trial('{{imageUrls.0}}')).rejects.toThrow('不支持 Base64 参考图');
+    await expect(trial('{{imageUrls}}')).rejects.toThrow('不支持 Base64 参考图');
+  });
+
   it('试跑张数兼容两种变量名，省略时沿用模型下限，拒绝冲突值', async () => {
     const grouped = { ...model, imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
     const trial = (params: Parameters<typeof buildImageTestVariables>[1]) => buildImageTestVariables(grouped, params, false);
