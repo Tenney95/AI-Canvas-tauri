@@ -203,6 +203,7 @@ export default function ProviderConnectionDialog({
       // Kling 的目录保留官方默认值，已启用模型保存用户收紧的限制。
       return mergeModels(catalog, initialSelectedModels, {
         preferIncomingConfiguration: options.preferIncomingConfiguration || initialDefinition?.id === 'kling',
+        preferIncomingManualMetadata: editing,
       })
         .map((model) => copiedSelections?.get(model.id) ?? applyKnownVideoTemplateDefaults(model, initialBaseUrl));
     },

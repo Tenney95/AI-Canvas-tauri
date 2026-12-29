@@ -28,7 +28,7 @@ export function materializeLegacyImageProtocolDefault(
 export function mergeModels(
   current: ProviderModelSelection[],
   incoming: ProviderModelSelection[],
-  options: { preferIncomingConfiguration?: boolean } = {},
+  options: { preferIncomingConfiguration?: boolean; preferIncomingManualMetadata?: boolean } = {},
 ): ProviderModelSelection[] {
   const models = new Map(current.map((model) => [model.id, model]));
   for (const model of incoming) {
@@ -50,16 +50,21 @@ export function mergeModels(
     const fallbackConfiguration = options.preferIncomingConfiguration ? currentContract : incomingContract;
     // 显式协议及其能力成套保留。裸目录项只能提供元数据，不能把另一个操作的能力拼进当前协议。
     const fallback = configuration?.executionProfile ? undefined : fallbackConfiguration;
+    // 编辑初始化时分别恢复已勾选项的手动值。刷新目录时仍以当前编辑为准。
+    const keepDescription = existing?.descriptionManual
+      && !(options.preferIncomingManualMetadata && model.descriptionManual);
+    const keepModalities = existing?.inputModalitiesManual
+      && !(options.preferIncomingManualMetadata && incomingContract?.inputModalitiesManual);
     models.set(model.id, {
       ...existing,
       ...model,
       name: preserveExistingMetadata ? existing.name : model.name,
       category,
-      description: existing?.descriptionManual
+      description: keepDescription
         ? existing.description
         : model.descriptionManual ? model.description : model.description || existing?.description,
       descriptionManual: existing?.descriptionManual || model.descriptionManual,
-      inputModalities: existing?.inputModalitiesManual
+      inputModalities: keepModalities
         ? existing.inputModalities
         : incomingContract?.inputModalities ?? currentContract?.inputModalities,
       inputModalitiesManual: existing?.inputModalitiesManual || incomingContract?.inputModalitiesManual,

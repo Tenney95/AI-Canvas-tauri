@@ -136,6 +136,28 @@ it.each([
   },
 );
 
+it.each([false, true])('编辑已有连接保留已选文本模型的手动图片输入 %s 和选型说明', async (enabled) => {
+  const saved: ProviderModelSelection = {
+    id: 'gpt-4o', name: '对话', category: 'text', provider: 'custom-user', executionProfile: { preset: 'openai-chat' },
+    inputModalities: enabled ? ['text', 'image'] : ['text'], inputModalitiesManual: true,
+    description: enabled ? '按需接收图片' : '', descriptionManual: true,
+  };
+  const cached: ProviderModelSelection = {
+    ...saved, inputModalities: enabled ? ['text'] : ['text', 'image'], description: '缓存中的说明',
+  };
+  const config = { ...props.initialConfig!, selectedModels: [saved], catalogModels: [cached] };
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, initialConfig: config, initialModelId: undefined, providerConfigs: { 'custom-user': config } };
+  render();
+  const expected = { inputModalities: saved.inputModalities, inputModalitiesManual: true,
+    description: saved.description, descriptionManual: true };
+  expect(section().selectedModels[0]).toMatchObject(expected);
+  click('保存更改');
+  await settle();
+  expect(props.onSave).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(props.onSave).mock.calls[0][1].selectedModels?.[0]).toMatchObject(expected);
+});
+
 it('新建连接厂商列表用秘塔标识替代 MS', () => {
   driver.scope = { values: [], index: 0 };
   props = { ...props, connectionId: undefined, initialConfig: undefined, initialModelId: undefined, connectedProviderIds: [] };

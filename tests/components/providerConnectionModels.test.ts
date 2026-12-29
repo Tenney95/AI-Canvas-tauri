@@ -20,6 +20,28 @@ it('初始化和刷新目录时保留手动清空的说明与关闭的视觉输�
   }
 });
 
+describe('重新编辑保存过的型号', () => {
+  const cached: ProviderModelSelection = {
+    id: 'saved', name: '型号', provider: 'custom-user', category: 'text',
+    description: '缓存说明', descriptionManual: true, inputModalities: ['text', 'image'], inputModalitiesManual: true,
+  };
+
+  it.each([[true, true], [true, false], [false, true], [false, false]])(
+    '分别核对选中项的手动说明 %s 和图片输入 %s', (descriptionManual, inputModalitiesManual) => {
+      const saved: ProviderModelSelection = { ...cached, description: '', descriptionManual, inputModalities: ['text'], inputModalitiesManual };
+      const [initial] = mergeModels([cached], [saved], { preferIncomingManualMetadata: true });
+      expect(initial).toMatchObject({
+        description: descriptionManual ? '' : '缓存说明', descriptionManual: true,
+        inputModalities: inputModalitiesManual ? ['text'] : ['text', 'image'], inputModalitiesManual: true,
+      });
+      expect(mergeModels([initial], [cached])[0]).toMatchObject({
+        description: initial.description, inputModalities: initial.inputModalities,
+      });
+      expect(mergeModels([cached], [saved], { preferIncomingConfiguration: true })[0]).toMatchObject(cached);
+    },
+  );
+});
+
 it('preserves configured image tiers and video limits when refreshing a raw catalog', () => {
   const configured = [
     { id: 'image', name: 'Image', category: 'image' as const, provider: 'custom', imageCapability: { resolutions: ['1K'], maxBatchCount: 2 } },
