@@ -12,6 +12,7 @@ import { assertMagiGatewayOrigin, magiVideoGateway } from './ai/providers/magiVi
 import { resolveConfiguredVideoCapability } from './ai/videoModelCapabilityResolver';
 import { collectConnectedReferenceMedia } from './ai/connectedReferenceMedia';
 import { parseProjectModelRef } from './projectSettingsService';
+import { mediaSelectionIssue } from './generationInput';
 import { comfyBaseUrlFor, probeComfyServer } from './comfyWorkflow/comfyServers';
 import { isComfyH3Workflow, resolveComfyH3MemorySettings } from './comfyWorkflow/comfyH3Memory';
 import { comfyH3MemoryFingerprint } from '../types/comfyLaunch';
@@ -102,6 +103,10 @@ export function inspectVideoNode(node: Node<BaseNodeData>, state: Workspace): Vi
   const issues: string[] = [];
   if (d.type !== 'ai-video') issues.push('不是视频生成节点');
   if (!d.model || !d.provider) issues.push('未选择视频模型');
+  else if (!d.workflowId) {
+    const issue = mediaSelectionIssue('video', d.model, d.provider, state.config);
+    if (issue) issues.push(issue);
+  }
   if (d.status === 'loading') issues.push('节点正在生成，请等待完成');
   if (d.workflowId && !state.workflows.some((w) => w.id === d.workflowId)) issues.push('工作流已删除或未载入');
   if (d.provider === 'comfyui' && !d.workflowId) issues.push('未选择 ComfyUI 工作流');

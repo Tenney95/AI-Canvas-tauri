@@ -9,6 +9,7 @@ import type { BatchContext } from '../../src/services/ai/batchExecute';
 import { DRAMA_EXTRACT_MARKER } from '../../src/types/dramaAssets';
 
 const mocks = vi.hoisted(() => ({
+  providers: {} as AppState['config']['providers'],
   generateText: vi.fn(),
   generateImage: vi.fn(), generateImagesBatch: vi.fn(),
   generateVideo: vi.fn(),
@@ -75,7 +76,7 @@ vi.mock('../../src/store/useAppStore', () => ({
       projects: mocks.projects, workflows: mocks.workflows, customStyles: [], edges: mocks.edges,
       showToast: mocks.showToast, updateNodeData: vi.fn(() => { throw new Error('批量不应逐节点提交历史'); }),
       addNodesTransient: (nodes: Node<BaseNodeData>[]) => { mocks.liveState.nodes = [...mocks.liveState.nodes, ...nodes]; },
-      config: { providers: {}, generalModels: [] },
+      config: { providers: mocks.providers, generalModels: [] },
       getCurrentRevision: () => mocks.liveState.revision,
       syncDramaAssetImageFromNode: mocks.syncDramaAssetImageFromNode,
       mergeDramaExtract: mocks.mergeDramaExtract,
@@ -150,6 +151,7 @@ function createTextContext(node: Node<BaseNodeData>): TestContext {
 }
 
 beforeEach(() => {
+  mocks.providers = {};
   mocks.completeMedia.mockClear(); mocks.pauseMedia.mockClear(); mocks.endOperation.mockClear();
   mocks.liveState = { currentProjectId: null, nodes: [], revision: 0 };
   mocks.projects = []; mocks.workflows = []; mocks.edges = []; mocks.showToast.mockClear();
@@ -842,6 +844,16 @@ describe('batchExecuteNodes', () => {
     expect(ctx.commitToHistory).toHaveBeenCalledOnce();
     expect(ctx.recordOutputHistory).toHaveBeenCalledWith(node.id, expect.objectContaining({ model: 'general/default-image', provider: 'general' }));
     expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+
+  it('批量执行跳过已取消勾选的旧节点，保留只隐藏分类的同连接节点', async () => {
+    mocks.providers = { apimart: { name: '连接', apiKey: 'fixture', visibleModelCategories: [],
+      selectedModels: [{ id: 'kept', provider: 'apimart', category: 'image', name: '同名' }] } };
+    mocks.generateImage.mockResolvedValue({ url: 'https://example.com/image.png' });
+    const nodes = ['removed', 'kept'].map((id) => createNode(id, 'ai-image', { provider: 'apimart', model: `apimart/${id}` }));
+    await batchExecuteNodes(nodes.map((node) => node.id), nodes, [], createContext());
+    expect(mocks.generateImage.mock.calls.map(([request]) => request.nodeId)).toEqual(['kept']);
+    expect(nodes[0].data.model).toBe('apimart/removed');
   });
 
   it('空提示词云工作流和 RunningHub 可执行，显式清空的模型不会回退', async () => {

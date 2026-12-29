@@ -26,6 +26,35 @@ beforeEach(() => {
     { id: 'img', type: 'source-image', position: { x: 0, y: 0 }, data: { type: 'source-image', label: '参考图', imageUrl: 'ref.png' } }] });
 });
 
+it.each(['unchecked', 'empty', 'changed', 'hidden', 'legacy'] as const)('视频批次对项目默认视频模型复核 %s', (action) => {
+  const state = useAppStore.getState();
+  const selected = { provider: 'apimart', id: action === 'unchecked' ? 'other' : 'chosen', name: '同名',
+    category: action === 'changed' ? 'text' as const : 'video' as const, categoryManual: action === 'changed' };
+  const node = { ...state.nodes[0], data: { ...state.nodes[0].data, model: undefined, provider: undefined } };
+  const item = inspectVideoNode(node, {
+    ...state,
+    projects: [{ id: 'p', name: '项目', createdAt: 1, updatedAt: 1, settings: { defaultModels: { video: 'apimart/chosen' } } }],
+    config: { ...state.config, providers: { apimart: {
+      name: '测试', apiKey: 'fixture', selectedModels: action === 'legacy' ? undefined : action === 'empty' ? [] : [selected],
+      visibleModelCategories: action === 'hidden' ? [] : undefined,
+    } } },
+  });
+  expect(item.issues).toEqual(action === 'legacy' || action === 'hidden' ? [] : ['模型配置已变化，请重新选择']);
+});
+
+it('批次预检拒绝清单里已经移除或不再属于视频的通用模型', () => {
+  const state = useAppStore.getState();
+  const video = { id: 'test', modelId: 'video-one', name: '测试', category: 'video' as const, providerConfigId: 'custom' };
+  for (const generalModels of [[], [video], [{ ...video, category: 'audio' as const }]]) {
+    const item = inspectVideoNode(state.nodes[0], {
+      ...state, config: { ...state.config, generalModels,
+        providers: { custom: { catalogId: 'custom-openai', name: '连接', apiKey: 'fixture', selectedModels: [] } },
+      },
+    });
+    expect(item.issues).toContain('模型配置已变化，请重新选择');
+  }
+});
+
 function configureH3Preflight() {
   const state = useAppStore.getState();
   useAppStore.setState({

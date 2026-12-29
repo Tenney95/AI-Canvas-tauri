@@ -32,6 +32,38 @@ it.each(['image', 'video', 'audio'] as const)('未选择模型的 %s 节点提�
   }), undefined, expect.any(Function));
 });
 
+it.each(['image', 'video', 'audio'] as const)('提交 %s 时区分取消勾选、手动改类、仅隐藏与旧配置', async (kind) => {
+  const data: BaseNodeData = { type: `ai-${kind}`, label: '节点', prompt: '正文', model: 'apimart/chosen', provider: 'apimart' };
+  const choice = { id: 'chosen', name: '同名', provider: 'apimart', category: kind };
+  const config = useAppStore.getState().config;
+  useAppStore.setState({ nodes: [{ id: 'node', type: data.type, position: { x: 0, y: 0 }, data }] });
+  for (const selectedModels of [[], [{ ...choice, id: 'other' }], [{ ...choice, category: 'text' as const, categoryManual: true }]]) {
+    useAppStore.setState({ config: { ...config, providers: { apimart: { name: '测试', apiKey: 'fixture', selectedModels } } } });
+    await expect(executeGeneration('node')).resolves.toMatchObject({ success: false, message: '模型配置已变化，请重新选择' });
+    expect(mocks[kind]).not.toHaveBeenCalled();
+    expect(useAppStore.getState().nodes[0].data.model).toBe('apimart/chosen');
+  }
+  for (const selectedModels of [[{ ...choice, id: 'apimart/chosen' }], undefined]) {
+    mocks[kind].mockClear();
+    useAppStore.setState({ config: { ...config, providers: { apimart: {
+      name: '测试', apiKey: 'fixture', visibleModelCategories: [], selectedModels,
+    } } } });
+    await executeGeneration('node');
+    expect(mocks[kind]).toHaveBeenCalledWith(expect.objectContaining({ provider: 'apimart', model: 'apimart/chosen' }),
+      undefined, expect.any(Function));
+  }
+});
+
+it.each(['ai-image', 'ai-panorama', 'ai-animation'] as const)('%s 拒绝改成文本的通用图片型号', async (type) => {
+  const data: BaseNodeData = { type, label: '图片', prompt: '正文', model: 'general/chosen', provider: 'general' };
+  useAppStore.setState(({ config }) => ({
+    nodes: [{ id: 'node', type, position: { x: 0, y: 0 }, data }],
+    config: { ...config, generalModels: [{ id: 'chosen', name: '模型', modelId: 'raw', category: 'text', providerConfigId: 'custom' }] },
+  }));
+  await expect(executeGeneration('node')).resolves.toMatchObject({ success: false, message: '模型配置已变化，请重新选择' });
+  expect(mocks.image).not.toHaveBeenCalled();
+});
+
 it.each(['image', 'video', 'audio'] as const)('明确选择的 %s 模型不被项目工作流覆盖', async (kind) => {
   const data: BaseNodeData = { type: `ai-${kind}`, label: '节点', prompt: '生成内容', model: 'general/explicit', provider: 'general' };
   useAppStore.setState({ nodes: [{ id: 'node', type: data.type, position: { x: 0, y: 0 }, data }] });
