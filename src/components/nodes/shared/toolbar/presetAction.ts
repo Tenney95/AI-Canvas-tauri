@@ -1,14 +1,14 @@
 /**
  * presetAction.ts — 快捷指令/预设按钮的查找与点击处理
  */
-import type { NodeType, UserPreset, BaseNodeData, GeneralModelCategory, ImagePostProcess } from '../../../../types';
+import type { NodeType, UserPreset, BaseNodeData, ImagePostProcess } from '../../../../types';
 import { CATEGORY_TO_NODE_TYPES } from '../../../../types';
 import { t } from '../../../../i18n';
 import type { Node, Edge } from '@xyflow/react';
 import { getSlashCommands, fillTemplate } from '../slashCommands';
 import { generateId, useAppStore } from '../../../../store/useAppStore';
 import { derivedNodePlacement } from '../../../../store/store.utils';
-import { defaultModelGroups, getConfiguredModelGroups, isProviderCategoryVisible } from '../../../../services/ai/modelCatalog';
+import { getConfiguredModelGroups, isProviderCategoryVisible } from '../../../../services/ai/modelCatalog';
 import { getModelPreferenceType, readNodeModelPreference } from '../../../../services/modelPreferenceService';
 import { isCodexTextRef } from '../../../../services/ai/codexTextModel';
 import { CODEX_EXTERNAL_PROVIDER_ID } from '../../../../types/externalAgent';
@@ -29,31 +29,24 @@ export function resolveEffectiveModel(nodeType: string, nodeData?: BaseNodeData)
     const model = nodeData?.model || store.projects?.find((item) => item.id === store.currentProjectId)?.settings?.defaultModels?.text;
     if (model && isCodexTextRef(model)) return { model, provider: CODEX_EXTERNAL_PROVIDER_ID };
   }
-  // 2) 只按完整引用恢复通用模型，同名型号可能来自不同连接。
-  const generalModels = store.config?.generalModels || [];
+  // 2) 内置和拉取的型号都按当前节点菜单核对，静态目录不能证明用户仍在使用该型号。
   const preferred = readNodeModelPreference(nodeType as NodeType);
   const preferenceType = getModelPreferenceType(nodeType as NodeType);
-  if (preferred?.provider === 'general') {
-    const choice = generalModels.find((gm) => `general/${gm.id}` === preferred.model);
-    if (choice && CATEGORY_TO_NODE_TYPES[choice.category]?.includes(preferenceType)
-      && isProviderCategoryVisible(store.config, choice.providerConfigId, choice.category)) {
-      return preferred;
-    }
-  } else if (preferred) {
-    for (const group of defaultModelGroups) {
-      const m = group.models.find((m) => m.value === preferred.model && m.nodeTypes.includes(nodeType as NodeType));
-      if (m) return { model: m.value, provider: m.provider };
-    }
-    // 拉取目录后新增的型号只存在于当前节点可选项中。
+  if (preferred && preferred.provider !== 'general') {
     const configured = getConfiguredModelGroups(store.config, preferenceType);
     if (configured.some((group) => group.models.some((m) => m.value === preferred.model && m.provider === preferred.provider))) {
       return preferred;
     }
   }
-  // 3) config generalModels
-  const matched = generalModels.find((gm) =>
-    CATEGORY_TO_NODE_TYPES[gm.category as GeneralModelCategory]?.includes(nodeType as NodeType),
+  // 3) 按原配置顺序回退，避免菜单分组改变同类通用模型的优先级。
+  const candidates = (store.config.generalModels ?? []).filter((model) =>
+    CATEGORY_TO_NODE_TYPES[model.category]?.includes(preferenceType)
+    && isProviderCategoryVisible(store.config, model.providerConfigId, model.category),
   );
+  if (preferred?.provider === 'general' && candidates.some((model) => `general/${model.id}` === preferred.model)) {
+    return preferred;
+  }
+  const matched = candidates[0];
   // 通用模型统一用 general/<id> 引用，provider 固定 general；给 modelId + category 会解析不到连接
   if (matched) return { model: `general/${matched.id}`, provider: 'general' };
   return null;

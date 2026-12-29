@@ -89,6 +89,45 @@ describe('基本指令读取通用模型偏好', () => {
     expect(JSON.parse(localStorage.getItem('canvas-model-prefs')!)[generationType]).toBe(second.model);
   });
 
+  it.each(['unchecked', 'reclassified', 'hidden', 'no-key', 'removed'] as const)('内置型号 %s 后只从当前菜单恢复，显式绑定不变', (reason) => {
+    const choice = { id: 'gemini-3.8-flash', name: '内置', provider: 'apimart', category: 'text' as const };
+    const connection = { name: 'APIMart', apiKey: 'key', selectedModels: [choice] };
+    const preferred = { model: 'apimart/' + choice.id, provider: 'apimart' };
+    const backup = { id: 'second', name: '备用', category: 'text' as const, modelId: 'other', providerConfigId: 'second' };
+    const config = { ...original.config, providers: { apimart: connection, second: { name: '备用', apiKey: 'key' } }, generalModels: [backup] };
+    useAppStore.setState({ config });
+    saveModelPreference('ai-text', preferred.model);
+    expect(resolveEffectiveModel('ai-text')).toEqual(preferred);
+
+    useAppStore.setState({ config: { ...config, providers: {
+      second: config.providers.second,
+      ...(reason !== 'removed' && { apimart: {
+        ...connection,
+        apiKey: reason === 'no-key' ? '' : 'key',
+        visibleModelCategories: reason === 'hidden' ? [] : undefined,
+        selectedModels: reason === 'unchecked' ? [] : reason === 'reclassified'
+          ? [{ ...choice, category: 'image' as const, categoryManual: true }] : [choice],
+      } }),
+    } } });
+    expect(resolveEffectiveModel('ai-text')).toEqual({ model: 'general/second', provider: 'general' });
+    expect(createPresetNode(source({ type: 'source-text', ...preferred }), resolved).node.data).toMatchObject(preferred);
+    useAppStore.setState({ config });
+    expect(resolveEffectiveModel('ai-text')).toEqual(preferred);
+  });
+
+  it.each(['text', 'image', 'video', 'audio'] as const)('没有偏好时按原顺序跳过不可选的 %s 连接，没有候选则不自动选', (category) => {
+    const generalModels = ['removed', 'hidden', 'first', 'second'].map((id) => ({
+      id, name: id, modelId: id, providerConfigId: id, category,
+    }));
+    const hidden = { name: '隐藏', apiKey: 'key', visibleModelCategories: [] };
+    const visible = { name: '显示', apiKey: 'key' };
+    const config = { ...original.config, providers: { hidden, first: visible, second: visible }, generalModels };
+    useAppStore.setState({ config });
+    expect(resolveEffectiveModel('source-' + category)).toEqual({ model: 'general/first', provider: 'general' });
+    useAppStore.setState({ config: { ...config, providers: { hidden } } });
+    expect(resolveEffectiveModel('source-' + category)).toBeNull();
+  });
+
   it.each(['missing', 'wrong-kind', 'hidden', 'removed'] as const)('%s 偏好不可用时保留原有回退', (reason) => {
     const provider = { name: '连接', apiKey: 'test', baseUrl: 'https://provider.test' };
     const first = { id: 'a', providerConfigId: 'a', name: '默认', modelId: 'first', category: 'text' as const };

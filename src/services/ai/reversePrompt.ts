@@ -11,7 +11,7 @@ import { textNodeHeight } from '../../utils/num';
 import { getNodeBounds, getParentOffset } from '../../utils/nodeBounds';
 import { t } from '../../i18n';
 import { resolveEffectiveModel } from '../../components/nodes/shared/toolbar/presetAction';
-import { getConfiguredModelGroups } from './modelCatalog';
+import { getConfiguredModelGroups, isProviderCategoryVisible } from './modelCatalog';
 import { hasVisionInputCapability } from './textModelCapabilities';
 import { generateText } from './generateText';
 import { isCodexTextRef, type CodexTextScope } from './codexTextModel';
@@ -73,7 +73,7 @@ export function resolveVisionTextModel(): { model: string; provider: string } | 
   if (isCodexTextRef(preferred?.model)) return null;
   const config = useAppStore.getState().config;
   const configured = getConfiguredModelGroups(config, 'ai-text').flatMap((group) => group.models);
-  const preferredOption = configured.find((model) => model.value === preferred?.model);
+  const preferredOption = configured.find((model) => model.value === preferred?.model && model.provider === preferred.provider);
   const preferredGeneral = preferred?.provider === 'general'
     ? config.generalModels?.find((model) => `general/${model.id}` === preferred.model) : undefined;
   if (preferred && hasVisionInputCapability(preferredGeneral ?? {
@@ -84,7 +84,8 @@ export function resolveVisionTextModel(): { model: string; provider: string } | 
   if (builtin) return { model: builtin.value, provider: builtin.provider };
 
   const general = (config?.generalModels || []).find((model) => (
-    model.category === 'text' && hasVisionInputCapability(model)
+    model.category === 'text' && isProviderCategoryVisible(config, model.providerConfigId, 'text')
+    && hasVisionInputCapability(model)
   ));
   if (general) return { model: `general/${general.id}`, provider: 'general' };
 
