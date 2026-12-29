@@ -16,6 +16,7 @@ import { createH3QuickAdaptTemplate } from '../../src/services/ai/h3ModelCapabil
 import { SORA2U_MODEL_MANIFEST } from '../../src/services/ai/providers/sora2uModelManifest';
 import {
   defaultModelGroups,
+  getAssistantTextModelGroups,
   getConfiguredModelGroups,
   getGeneralModelGroups,
   getMediaModelOptions,
@@ -993,6 +994,35 @@ describe('即梦登录后的模型目录与选择', () => {
       expect(getConfiguredModelGroups(hiddenConfig, 'ai-video')).toEqual([]);
       expect(getMediaModelOptions([], hiddenConfig).filter((model) => model.mediaKind === 'video')).toEqual([]);
     }
+  });
+});
+
+describe('文本模型的节点分类开关', () => {
+  it('保留对话中已启用的内置和通用项，节点、退役连接及其它分类仍按原规则过滤', () => {
+    const config: AppConfig = { theme: 'dark', providers: {
+      apimart: { name: '内置', apiKey: 'fixture', visibleModelCategories: [], selectedModels: [
+        { provider: 'apimart', id: 'added-text', category: 'text', name: '隐藏节点菜单', contextWindow: 4_600 },
+        { provider: 'apimart', id: 'added-image', category: 'image', name: '仅图片' },
+      ] },
+      grsai: { name: '已取消勾选', apiKey: 'fixture', selectedModels: [], visibleModelCategories: [] },
+      external: { name: '通用', apiKey: 'fixture', catalogId: 'custom-openai', visibleModelCategories: ['image'] },
+      retired: { name: '退役', apiKey: 'fixture', catalogId: 'sora2u' },
+    }, generalModels: [
+      { id: 'text', category: 'text', modelId: 'vendor', name: '通用', providerConfigId: 'external' },
+      { id: 'image', category: 'image', modelId: 'image', name: '图片', providerConfigId: 'external' },
+      { id: 'retired', category: 'text', modelId: 'off', name: '退役', providerConfigId: 'retired' },
+      { id: 'missing', category: 'text', modelId: 'gone', name: '已删除', providerConfigId: 'absent' },
+    ] };
+    const original = structuredClone(config);
+    expect(getConfiguredModelGroups(config, 'ai-text')).toEqual([]);
+    expect(getConfiguredModelGroups(config, 'ai-image')).toEqual([]);
+    expect(getGeneralModelGroups(config.generalModels!, config, 'ai-text')).toEqual([]);
+    const assistant = getAssistantTextModelGroups(config, config.generalModels);
+    expect(assistant.flatMap((g) => g.models.map((m) => m.value))).toEqual(['apimart/added-text', 'general/text']);
+    expect(getAssistantTextModelGroups(config).flatMap((g) => g.models)).toMatchObject([
+      { value: 'apimart/added-text', contextWindow: 4_600 },
+    ]);
+    expect(config).toEqual(original);
   });
 });
 

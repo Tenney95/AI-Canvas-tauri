@@ -71,6 +71,29 @@ beforeEach(() => {
 });
 
 describe('项目助手回退时的模型预算', () => {
+  it.each(['apimart', 'grsai', 'volcengine'])('%s 隐藏文本节点选项时仍走已勾选的项目模型，取消勾选才回退', (provider) => {
+    configureAssistant();
+    const ref = provider + '/qa-text';
+    const change = (selected: boolean) => useAppStore.setState(({ config }) => ({
+      currentProjectId: 'test',
+      projects: [{ id: 'test', name: '测试', createdAt: 1, updatedAt: 1, settings: { defaultModels: { text: ref } } }],
+      config: { ...config, providers: { ...config.providers, [provider]: {
+        name: '项目', apiKey: 'fixture', baseUrl: 'https://project.example/v1', visibleModelCategories: ['video'],
+        selectedModels: selected ? [{ id: 'qa-text', category: 'text', name: '项目模型', provider, contextWindow: 12_700 }] : [],
+      } } },
+    }));
+    change(true);
+    for (const refOrDefault of [undefined, ref]) {
+      expect(resolveAssistantModel('test', refOrDefault)).toMatchObject({
+        selectionId: ref, providerConfigId: provider, modelName: 'qa-text', contextSpec: { contextWindow: 12_700 },
+      });
+      expect(resolveAssistantContextSpec('test', refOrDefault).contextWindow).toBe(12_700);
+    }
+    change(false);
+    expect(resolveAssistantModel()?.providerConfigId).toBe('custom-assistant');
+    expect(resolveAssistantModel('test', ref)).toBeNull();
+  });
+
   it.each(['连接移除', '地址空白', '厂商停用', '协议缺失', '连接正常'])('%s 时按实际发送连接计算，显式指定严格匹配', (mode) => {
     configureAssistant();
     const projectId = 'fallback-project';

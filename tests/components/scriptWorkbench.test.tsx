@@ -64,9 +64,10 @@ function shotlistButton(html: string): string | undefined {
 }
 
 describe('工作台助手快照', () => {
-  function checkPublishedSelection(projectModel: string, applicationModel: string) {
+  function checkPublishedSelection(projectModel: string, applicationModel: string, hideNodeOptions = false) {
     const initial = appStore.useAppStore.getInitialState();
-    const provider = { name: '连接', apiKey: 'private-fixture', baseUrl: 'https://fallback.example/v1' };
+    const provider = { name: '连接', apiKey: 'private-fixture', baseUrl: 'https://fallback.example/v1',
+      ...(hideNodeOptions ? { visibleModelCategories: [] } : {}) };
     const model = { name: '同名', category: 'text' as const, modelId: 'm' };
     const selected = { defaultModels: { text: projectModel } };
     const state: appStore.AppState = {
@@ -99,6 +100,10 @@ describe('工作台助手快照', () => {
       }
     } finally { source.mockRestore(); view.mockRestore(); }
   }
+
+  it('只隐藏文本节点分类时，工作台菜单仍显示绑定分集和应用回退的通用模型', () => {
+    checkPublishedSelection('target', 'app', true);
+  });
 
   it('按绑定分集解析可用模型，回退与恢复均不改画布或已保存设置', () => {
     checkPublishedSelection('general/target', 'general/app');

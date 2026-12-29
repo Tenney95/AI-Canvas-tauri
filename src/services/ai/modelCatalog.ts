@@ -839,17 +839,21 @@ export function isProviderCategoryVisible(
   config: ProviderModelVisibilityConfig,
   providerConfigId: string | undefined,
   category: GeneralModelCategory,
+  surface: 'node' | 'assistant' = 'node',
 ): boolean {
   if (!providerConfigId) return true;
   const provider = config.providers[providerConfigId];
   if (!provider || isRetiredProviderConnection(providerConfigId, provider)) return false;
-  return provider.visibleModelCategories === undefined
+  // 连接的分类开关只隐藏节点选项，不停用已勾选的助手文本模型。
+  return (surface === 'assistant' && category === 'text')
+    || provider.visibleModelCategories === undefined
     || provider.visibleModelCategories.includes(category);
 }
 
 interface ConfiguredModelGroupOptions {
   /** Special-purpose model groups may use adapter-specific IDs that are not catalog IDs. */
   filterSelectedModels?: boolean;
+  surface?: 'node' | 'assistant';
 }
 
 /**
@@ -880,7 +884,7 @@ export function getConfiguredModelGroups(
     const dreaminaLegacyConnection = group.id === 'dreamina' && !!config.dreaminaAuth?.loggedIn;
     if (!provider && !dreaminaLegacyConnection) return [];
     if (group.id !== 'dreamina' && group.id !== 'muse' && !provider?.apiKey) return [];
-    if (provider && !isProviderCategoryVisible(config, providerConfigId, category)) return [];
+    if (provider && !isProviderCategoryVisible(config, providerConfigId, category, options.surface)) return [];
 
     const modelProvider = group.models[0]?.provider || group.id;
     const selections = group.id === 'apimart'
@@ -994,14 +998,14 @@ export function getGeneralModelGroups(
   generalModels: GeneralModelConfig[],
   config: ProviderModelVisibilityConfig,
   nodeType: NodeType,
-  labels: { genericName?: string; genericDescription?: string } = {},
+  options: { genericName?: string; genericDescription?: string; surface?: 'node' | 'assistant' } = {},
 ): ModelGroup[] {
   const dedicatedGroups = new Map<string, ModelGroup>();
   const genericModels: ModelOption[] = [];
   for (const model of generalModels) {
     if (
       !CATEGORY_TO_NODE_TYPES[model.category].includes(nodeType)
-      || !isProviderCategoryVisible(config, model.providerConfigId, model.category)
+      || !isProviderCategoryVisible(config, model.providerConfigId, model.category, options.surface)
     ) continue;
     const option = createGeneralModelOption(model, config);
     const presentation = dedicatedGeneralModelGroup(model, config);
@@ -1017,13 +1021,22 @@ export function getGeneralModelGroups(
   if (genericModels.length > 0) {
     groups.push({
       id: 'general-models',
-      name: labels.genericName || '通用模型',
-      description: labels.genericDescription || '用户自定义的兼容接口模型',
+      name: options.genericName || '通用模型',
+      description: options.genericDescription || '用户自定义的兼容接口模型',
       iconType: 'badge',
       badgeText: 'GM',
       models: genericModels,
     });
   }
+  return groups;
+}
+
+/** 请求和预算单独解析通用模型；窗口传入通用项以获得同一规则下的完整目录。 */
+export function getAssistantTextModelGroups(
+  config: ProviderModelVisibilityConfig, generalModels?: GeneralModelConfig[],
+): ModelGroup[] {
+  const groups = getConfiguredModelGroups(config, 'ai-text', defaultModelGroups, { surface: 'assistant' });
+  if (generalModels) groups.push(...getGeneralModelGroups(generalModels, config, 'ai-text', { surface: 'assistant' }));
   return groups;
 }
 

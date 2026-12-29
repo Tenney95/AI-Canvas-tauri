@@ -12,7 +12,7 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import { projectMemoryOwnerId } from '../../store/store.utils';
-import { getConfiguredModelGroups } from '../ai/modelCatalog';
+import { getAssistantTextModelGroups } from '../ai/modelCatalog';
 import {
   resolveTextModelContextSpec,
   type TextModelContextSpec,
@@ -100,7 +100,7 @@ export function resolveAssistantContextSpec(projectId?: string, modelId?: string
       (item) => item.id === selectedModelId && item.category === 'text',
     );
     if (generalModel) return toAssistantContextSpec(generalModel);
-    const configuredModel = getConfiguredModelGroups(config, 'ai-text')
+    const configuredModel = getAssistantTextModelGroups(config)
       .flatMap((group) => group.models).find((item) => item.value === candidate);
     if (configuredModel) {
       return toAssistantContextSpec({

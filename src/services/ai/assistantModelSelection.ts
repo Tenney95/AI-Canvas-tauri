@@ -7,7 +7,7 @@ import { getAssistantTextModelCandidates } from '../projectSettingsService';
 import { resolveChatApiProtocol, resolveNativeTextChatProtocol } from './chatApiProtocol';
 import { isCodexTextRef, parseCodexTextRef } from './codexTextModel';
 import { extractModelName, resolveGeneralModelConnection } from './helpers';
-import { getConfiguredModelGroups, selectedTextInputModalities } from './modelCatalog';
+import { getAssistantTextModelGroups, selectedTextInputModalities } from './modelCatalog';
 import { getModelProtocolPreset, resolveModelExecutionProfile } from './modelProtocol';
 import { MUSE_BASE_URL, MUSE_TEXT_MODEL } from './museModels';
 import { hasVisionInputCapability, isVisionCapableTextModel, resolveTextModelContextSpec } from './textModelCapabilities';
@@ -108,7 +108,7 @@ function resolveAssistantModelById(config: AppConfig, assistantModelId: string):
     };
   }
 
-  const builtInModel = getConfiguredModelGroups(config, 'ai-text')
+  const builtInModel = getAssistantTextModelGroups(config)
     .flatMap((group) => group.models)
     .find((model) => model.value === assistantModelId);
   if (!builtInModel) return null;

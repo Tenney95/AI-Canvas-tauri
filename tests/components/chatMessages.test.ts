@@ -732,6 +732,31 @@ describe('ChatMessages', () => {
     expect(updateProjectSettings).toHaveBeenCalledWith({ defaultModels: { text: 'ordinary' } });
   });
 
+  it('只隐藏文本节点分类时，内嵌对话输入框显示当前型号和手填窗口', async () => {
+    preparePanel([createMessage('m1', 'user', '核对选中项')]);
+    hooks.effectsEnabled = false;
+    const { buildChatModelCatalog } = await vi.importActual<typeof import('../../src/services/chat/detachedChatSyncController')>(
+      '../../src/services/chat/detachedChatSyncController',
+    );
+    const id = 'apimart/gpt-5.4';
+    const config: AppState['config'] = { ...hooks.panelState.config, assistantModelId: id, providers: {
+      apimart: { name: '内置', apiKey: 'fixture', visibleModelCategories: [], selectedModels: [
+        { provider: 'apimart', id, name: '项目文本', category: 'text', contextWindow: 42_113 },
+      ] },
+    } };
+    hooks.panelState = { ...hooks.panelState, config };
+    hooks.assistantGroups = buildChatModelCatalog({ config, workflows: [] }).assistantModelGroups!;
+    const input = panelChild<{ assistantModelId: string; assistantModelGroups: typeof hooks.assistantGroups }>(
+      renderPanel(), 'chat-input',
+    );
+    expect(input.assistantModelId).toBe(id);
+    expect(input.assistantModelGroups.flatMap((group) => group.models)).toContainEqual(
+      expect.objectContaining({ value: id, contextWindow: 42_113 }),
+    );
+    expect(hooks.estimateUsage).toHaveBeenLastCalledWith(expect.any(Array), undefined,
+      expect.objectContaining({ modelId: id, contextWindow: 42_113 }));
+  });
+
   it('内嵌模型和占用跟随可用的回退连接，恢复原连接后仍使用项目选择', () => {
     preparePanel([createMessage('m1', 'user', '检查回退')]);
     hooks.effectsEnabled = false;

@@ -1038,6 +1038,32 @@ describe('detached chat sync controller', () => {
     expect(useAppStore.getState().currentProjectId).toBe('episode-a');
   });
 
+  it('只隐藏文本节点分类时，两种对话菜单保留已勾选模型和窗口，取消勾选后同步移除', () => {
+    const id = 'apimart/gpt-5.4';
+    for (const selected of [true, false, true]) {
+      useAppStore.setState(({ config }) => ({
+        config: { ...config, assistantModelId: id, providers: {
+          apimart: { name: '内置', apiKey: 'hidden-key', visibleModelCategories: [],
+            selectedModels: selected ? [{ id, name: '同名', provider: 'apimart', category: 'text', contextWindow: 17_000 }] : [] },
+          custom: { name: '通用', catalogId: 'custom-openai', apiKey: 'hidden-key',
+            baseUrl: 'https://hidden.example/v1', visibleModelCategories: ['image'] },
+        }, generalModels: [
+          { id: 'custom', name: '同名', modelId: 'text', category: 'text', providerConfigId: 'custom' },
+          { id: 'video', name: '视频', modelId: 'video', category: 'video', providerConfigId: 'custom' },
+        ] },
+      }));
+      const state = useAppStore.getState();
+      const { assistantModelGroups } = buildChatModelCatalog(state);
+      const next = buildDetachedChatSnapshot(state);
+      expect(next.assistantModelGroups).toBe(assistantModelGroups);
+      const models = assistantModelGroups!.flatMap((group) => group.models);
+      expect(models.map((model) => model.value)).toEqual(selected ? [id, 'general/custom'] : ['general/custom']);
+      if (selected) expect(models[0].contextWindow).toBe(17_000);
+      expect(next.mediaModelOptions.some((option) => option.value === 'general/video')).toBe(false);
+      expect(JSON.stringify(next)).not.toMatch(/hidden-key|hidden\.example/);
+    }
+  });
+
   it('projects configured text model groups without provider credentials', () => {
     useAppStore.setState((state) => ({
       config: {

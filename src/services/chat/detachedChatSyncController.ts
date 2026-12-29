@@ -17,8 +17,7 @@ import type {
 import type { AgentTask } from '../../types/agent';
 import type { ChatConversation, ChatMessage } from '../../types/chat';
 import {
-  getConfiguredModelGroups,
-  getGeneralModelGroups,
+  getAssistantTextModelGroups,
   getMediaModelOptions,
   type MediaModelOption,
 } from '../ai/modelCatalog';
@@ -303,10 +302,7 @@ export function buildChatModelCatalog(state: Pick<AppState, 'config' | 'workflow
   const models = config.generalModels ?? [];
   const mediaModelOptions = getMediaModelOptions(models, config, workflows);
   cachedModelCatalog = {
-    assistantModelGroups: [
-      ...getConfiguredModelGroups(config, 'ai-text'),
-      ...getGeneralModelGroups(models, config, 'ai-text'),
-    ],
+    assistantModelGroups: getAssistantTextModelGroups(config, models),
     mediaModelOptions,
     mediaModelAvailability: getMediaModelAvailability(mediaModelOptions, models, config.providers, !!config.dreaminaAuth?.loggedIn),
   };

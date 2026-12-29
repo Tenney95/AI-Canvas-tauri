@@ -315,6 +315,25 @@ describe('conversation summary input budget', () => {
     } }));
   }
 
+  it('隐藏文本节点菜单后，摘要仍服从已选项目模型的输入预算', async () => {
+    const ref = 'apimart/qa-text';
+    useAppStore.setState(({ projects, config }) => ({
+      projects: projects.map((p) => ({ ...p, settings: { defaultModels: { text: ref } } })),
+      config: { ...config, providers: {
+        'test-provider': { name: '应用连接', apiKey: 'fixture', baseUrl: 'https://app.example/v1' },
+        apimart: { name: '项目连接', apiKey: 'fixture', visibleModelCategories: [],
+          selectedModels: [{ id: 'qa-text', name: '项目模型', provider: 'apimart', category: 'text', contextWindow: 2_048 }] },
+      } },
+    }));
+    setWindow(12_700);
+    const messages = Array.from({ length: 16 }, (_, i) => chat(i + 1, i % 2 ? 'assistant' : 'user', '文'.repeat(421)));
+    loadMessages.mockResolvedValue({ messages, total: messages.length });
+    await expect(compressConversationContext('conversation-1')).rejects.toMatchObject({ code: 'CONTEXT_INPUT_TOO_LARGE' });
+    expect(stream).not.toHaveBeenCalled();
+    expect(resolveAssistantContextSpec('project-1')).toMatchObject({ inputBudget: 1_024, modelName: '项目模型' });
+    expect(resolveAssistantContextSpec('project-1', ref).inputBudget).toBe(1_024);
+  });
+
   it('项目连接失效时以应用模型预算拦截过长摘要，不更新原会话', async () => {
     const update = vi.fn();
     useAppStore.setState(({ projects, config }) => ({
