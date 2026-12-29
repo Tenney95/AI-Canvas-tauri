@@ -46,7 +46,11 @@ describe('项目 Agent 工作目录', () => {
     const input = await file();
     native.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(text);
     const results = await Promise.all([writeImmutableProjectFile(input), writeImmutableProjectFile(input)]);
-    expect(results.map((r) => r.created)).toEqual([true, false]);
+    // 两次调用在排队前各自异步核对摘要，先获得写锁的调用才是创建者。
+    expect(results).toEqual(expect.arrayContaining([
+      { ...input.reference, created: true },
+      { ...input.reference, created: false },
+    ]));
     expect(await readVerifiedProjectFile(input)).toEqual(bytes);
     const write = { projectId: owner, reference: input.reference, request: { action: 'write', data: text } };
     expect(native.invoke.mock.calls).toEqual([
@@ -57,6 +61,14 @@ describe('项目 Agent 工作目录', () => {
     expect(native.write).not.toHaveBeenCalled();
     expect(native.mkdir).not.toHaveBeenCalled();
     expect(native.notify).not.toHaveBeenCalled();
+  });
+
+  it('首次写入完成后顺序重试，依次返回新建和已存在', async () => {
+    const input = await file();
+    native.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(writeImmutableProjectFile(input)).resolves.toEqual({ ...input.reference, created: true });
+    await expect(writeImmutableProjectFile(input)).resolves.toEqual({ ...input.reference, created: false });
+    expect(native.invoke).toHaveBeenCalledTimes(2);
   });
 
   it('工具结果只提交相对引用，不在原生拒绝时用通用文件权限重试', async () => {
