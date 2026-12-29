@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ModelExecutionProtocol, ResolvedModelProtocolPoll } from '../../../src/types/aiTypes';
+import type { ModelExecutionProtocol, ProtocolJsonValue, ResolvedModelProtocolPoll } from '../../../src/types/aiTypes';
 import {
   buildModelProtocolRequest,
   executeModelProtocol,
@@ -16,9 +16,42 @@ import {
 import { useAppStore } from '../../../src/store/useAppStore';
 import { buildGeneralVideoProtocolVariables } from '../../../src/services/ai/generateVideo';
 import { getPendingTasksForProject, MediaTaskPausedError, VideoPollingPausedError } from '../../../src/services/pollManager';
+import { PREPARED_MULTIPART_FILES, renderTemplate } from '../../../src/services/ai/modelProtocolTemplate';
 import { jsonResponse, setupProtocolFixture } from './protocolFixture';
 
 setupProtocolFixture();
+
+it('模板回调只报告生效字段，区分二进制上传、普通值和未选中的条件', () => {
+  const paths: Array<[string, string]> = [];
+  const context = { imageUrls: ['first', 'second'], prompt: 'text',
+    [PREPARED_MULTIPART_FILES]: { 'imageUrls.0': 'binary', 'imageUrls.1': null } };
+  const body: ProtocolJsonValue = {
+    images: [
+      { $whenPresent: '{{prompt}}', $value: { $file: '{{imageUrls.0}}', filename: 'first.png' } },
+      { $whenPresent: '{{imageUrls.3}}', $value: { $file: '{{imageUrls.0}}' } },
+      { $file: '{{imageUrls.1}}', filename: 'omitted.png' },
+    ],
+    url: '{{imageUrls.0}}',
+    content: [
+      { $whenPresent: '{{imageUrls.0}}', $value: '{{imageUrls.1}}' },
+      { $whenPresent: '{{imageUrls.4}}', $value: '{{imageUrls.0}}' },
+    ],
+    absent: '{{imageUrls.5}}',
+  };
+  const rendered = renderTemplate(body, context, { conditionalDirectives: true, multipart: 'body',
+    onTransport(template, variables, kind) {
+      expect(variables).toBe(context);
+      paths.push([template, kind]);
+    },
+  });
+  expect(rendered).toEqual({ images: [{ $file: 'binary', filename: 'first.png' }], url: 'first', content: ['second'] });
+  expect(paths).toEqual([
+    ['{{imageUrls.0}}', 'file'], ['first.png', 'field'], ['{{imageUrls.0}}', 'field'], ['{{imageUrls.1}}', 'field'],
+  ]);
+  const ordinary = vi.fn();
+  expect(renderTemplate({ $file: '{{imageUrls.0}}' }, context, { onTransport: ordinary })).toEqual({ $file: 'first' });
+  expect(ordinary).toHaveBeenCalledExactlyOnceWith('{{imageUrls.0}}', context, 'field');
+});
 
 describe('天河 H3 已提交任务的结果取回', () => {
   const baseUrl = 'https://hcc-chat.shuzhisuanwang.com/v1';

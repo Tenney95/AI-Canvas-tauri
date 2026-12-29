@@ -25,7 +25,7 @@ interface RenderOptions {
   conditionalDirectives?: boolean;
   arrayItem?: boolean;
   multipart?: 'body' | 'field' | 'item';
-  onTransport?: (template: string, context: Record<string, unknown>) => void;
+  onTransport?: (template: string, context: Record<string, unknown>, kind: 'field' | 'file') => void;
 }
 
 function resolveContextPath(context: Record<string, unknown>, path: string): unknown {
@@ -107,7 +107,7 @@ export function renderTemplate(
 ): ProtocolJsonValue | typeof OMIT_TEMPLATE_VALUE {
   if (typeof value === 'string') {
     const rendered = renderTemplateString(value, context);
-    if (rendered !== OMIT_TEMPLATE_VALUE) options.onTransport?.(value, context);
+    if (rendered !== OMIT_TEMPLATE_VALUE) options.onTransport?.(value, context, 'field');
     return rendered;
   }
   if (Array.isArray(value)) {
@@ -150,7 +150,7 @@ export function renderTemplate(
           : renderTemplateString(value.$file, context);
         // 没选这个参考文件时，连同文件名一起略过，避免把剩下的元数据当作文本字段提交。
         if (isMissingTemplateValue(fileValue)) return OMIT_TEMPLATE_VALUE;
-        options.onTransport?.(value.$file, context);
+        options.onTransport?.(value.$file, context, 'file');
       }
     }
     const entries: Array<[string, ProtocolJsonValue]> = [];

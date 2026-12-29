@@ -5,6 +5,7 @@ import type { ProviderModelSelection } from '../../types';
 import type { MediaReference, ModelProtocolPresetId, NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../types/aiTypes';
 import { collectModelProtocolTemplatePaths, parseModelExecutionProtocol, type ModelProtocolVariables } from '../../services/ai/modelProtocol';
 import { readModelProtocolPathValues } from '../../services/ai/modelProtocolResponse';
+import { renderTemplate } from '../../services/ai/modelProtocolTemplate';
 import type { PluginModelProtocolReference } from '../../types/plugin';
 import { parsePluginProtocolReference } from '../../services/plugins/pluginProtocolPresetService';
 import { assertConfiguredImageReferences, resolveConfiguredImageParameters } from '../../services/ai/modelCapabilityValidation';
@@ -190,11 +191,13 @@ function trialImageUrls(overrides: ModelProtocolVariables): string[] {
   return urls;
 }
 
+const trialImageRoots = ['imageUrls', 'referenceUrls', 'inlineReferences', 'googleImageParts'];
+
 /** 别名可重复指向同一批素材。按原始下标选择图片，保留数组中用户明确重复的项。 */
-function trialImageReferenceCount(input: ModelProtocolVariables, paths: string[]): number {
+function trialImageReferenceCount(input: ModelProtocolVariables, paths: string[], declared: string[]): number {
   const conflict = '试跑参考图来源不一致，请核对各字段的图片和顺序';
   let references: string[] | undefined;
-  for (const name of ['imageUrls', 'referenceUrls', 'inlineReferences', 'googleImageParts']) {
+  for (const name of trialImageRoots) {
     const mapped = paths.filter((path) => path === name || path.startsWith(name + '.'));
     if (!mapped.length || input[name] === undefined) continue;
     const values = name === 'googleImageParts' ? readGoogleImagePartsReferenceUrls(input[name]) : input[name];
@@ -215,21 +218,35 @@ function trialImageReferenceCount(input: ModelProtocolVariables, paths: string[]
   }
   // Google 原生块可由 imageUrls 生成，手填的两个数组别名不会自动补全。
   const original = trialImageUrls(input);
-  if (original.length && !paths.some((path) => path.split('.')[0] === 'imageUrls')
+  if (original.length && !declared.some((path) => path.split('.')[0] === 'imageUrls')
     && paths.some((path) => ['inlineReferences', 'referenceUrls'].includes(path.split('.')[0]))
     && (!references || original.length !== references.length || original.some((url, index) => url !== references[index]))) {
     throw new Error(conflict);
   }
-  return references?.length ?? original.length;
+  return references?.length ?? (declared.length ? 0 : original.length);
 }
 
-function assertTrialImageEncoding(input: ModelProtocolVariables, submit: NormalizedModelExecutionProtocol['submit']) {
-  // $file 会转换为二进制文件。按字段和下标检查其余映射，防止同一图片也进入普通表单或 JSON。
-  const source = JSON.stringify(submit, (key, value) => {
-    if (key === '$whenPresent' || (key === '$file' && submit.bodyEncoding === 'multipart')) return undefined;
-    return value;
-  });
-  for (const path of collectModelProtocolTemplatePaths(source)) {
+/** 复用实际请求体的条件展开。文件上传参与张数校验，只有普通字段才可能把 Base64 作为文本发出。 */
+function trialImageTransport(submit: NormalizedModelExecutionProtocol['submit'], variables: ModelProtocolVariables) {
+  const fields = new Set(collectModelProtocolTemplatePaths(JSON.stringify([submit.path, submit.query, submit.headers])));
+  const paths = new Set(fields);
+  if (submit.method !== 'GET' && submit.body !== undefined) {
+    renderTemplate(submit.body, variables, {
+      conditionalDirectives: true,
+      multipart: submit.bodyEncoding === 'multipart' ? 'body' : undefined,
+      onTransport(template, _context, kind) {
+        for (const path of collectModelProtocolTemplatePaths(template)) {
+          paths.add(path);
+          if (kind === 'field') fields.add(path);
+        }
+      },
+    });
+  }
+  return { paths: [...paths], fields };
+}
+
+function assertTrialImageEncoding(input: ModelProtocolVariables, fields: Set<string>) {
+  for (const path of fields) {
     if (!['imageUrls', 'referenceUrls', 'inlineReferences'].includes(path.split('.')[0])) continue;
     const values = readModelProtocolPathValues(input, path).flat();
     if (values.some((value) => typeof value === 'string' && /^data:/i.test(value.trimStart()))) {
@@ -249,21 +266,23 @@ export async function buildImageTestVariables(
   const stringValue = (value: ProtocolJsonValue | undefined) => typeof value === 'string' ? value : undefined;
   const imageOutput = model.imageCapability ? resolveConfiguredImageOutput(model.imageCapability, pickImageOutputParameters(input)) : {};
   const capability = resolveImageOutputCapability(model.imageCapability, imageOutput.imageOutputFormat);
-  const paths = submit ? collectModelProtocolTemplatePaths(JSON.stringify(submit)) : [];
-  const usesGoogleParts = paths.some((path) => path.split('.')[0] === 'googleImageParts');
+  const source = submit ? JSON.stringify(submit) : '';
+  const declared = collectModelProtocolTemplatePaths(source)
+    .filter((path) => trialImageRoots.includes(path.split('.')[0]));
+  const usesGoogleParts = declared.some((path) => path.split('.')[0] === 'googleImageParts');
   // 自动生成的首块是提示词，先按试跑输入生成完整数组，再使用协议中的原始下标核对参考图。
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
   const overrides = usesGoogleParts && input.googleImageParts === undefined
     ? { ...input, googleImageParts: buildGoogleImageParts(prompt, trialImageUrls(input)) } : input;
-  if (capability) {
-    const count = trialImageReferenceCount(overrides, paths);
+  // 静态模板沿用原来的校验顺序。条件项可以依赖张数、尺寸等派生变量，须等参数补齐再展开。
+  const dynamic = submit?.method === 'GET' || source.includes('"$value":');
+  const assertReferences = (paths: string[]) => {
+    if (!capability) return;
+    const count = trialImageReferenceCount(overrides, paths, declared);
     assertImageOutputInput(model.imageCapability, imageOutput, { imageCount: count, aspectRatio: stringValue(input.aspectRatio) });
     assertConfiguredImageReferences(capability, count);
-    if (submit && !kling && capability.supportsDataUrlReference === false
-      && (!model.executionProfile || model.executionProfile.preset === 'custom' || catalogId === 'custom-openai')) {
-      assertTrialImageEncoding(input, submit);
-    }
-  }
+  };
+  if (!dynamic || !declared.length) assertReferences(declared);
   if (catalogId === 'beatapi' && isBeatapiTask(model.id, 'image')) {
     assertBeatapiImageReferences(model.id, trialImageUrls(overrides));
   }
@@ -292,6 +311,13 @@ export async function buildImageTestVariables(
     ...(capability.backgrounds?.length ? { imageBackground } : {}),
     ...(dimensions ? { ...dimensions, size: `${dimensions.width}x${dimensions.height}` } : {}),
   };
+  const checkEncoding = !kling && capability.supportsDataUrlReference === false
+    && (!model.executionProfile || model.executionProfile.preset === 'custom' || catalogId === 'custom-openai');
+  if (submit && declared.length && (dynamic || checkEncoding)) {
+    const sent = trialImageTransport(submit, variables);
+    if (dynamic) assertReferences(sent.paths);
+    if (checkEncoding) assertTrialImageEncoding(variables, sent.fields);
+  }
   if (!kling) return variables;
   const images = trialImageUrls(overrides).map((url) => /^data:image\//i.test(url) ? url : realMediaUrl(url));
   const inline = await resolveKlingInlineReferences(images, signal);

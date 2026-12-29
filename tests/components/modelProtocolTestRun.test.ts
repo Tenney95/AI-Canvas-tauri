@@ -177,6 +177,99 @@ describe('真实图片试跑参数', () => {
     await expect(trial('{{imageUrls}}')).rejects.toThrow('不支持 Base64 参考图');
   });
 
+  it.each(['imageUrls', 'referenceUrls', 'inlineReferences'])('只对选中分支映射的 %s 下标做参考图校验，判断条件本身不占额度', async (name) => {
+    const images = ['https://cdn.local/a.png', 'data:image/png;base64,YQ=='];
+    const path = (i: number) => `{{${name}.${i}}}`;
+    const gate = { $whenPresent: path(1), $value: { note: '有第二张' } };
+    const skipped = { $whenPresent: path(2), $value: path(1) };
+    const trial = (min: number, max: number, includeFirst: boolean) => buildImageTestVariables({
+      ...model, imageCapability: { minImageReferences: min, maxImageReferences: max },
+    }, { [name]: images }, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit,
+      body: { refs: [...(includeFirst ? [path(0)] : []), gate, skipped] },
+    });
+    await expect(trial(2, 2, true)).rejects.toThrow('至少需要 2 张');
+    await expect(trial(1, 1, true)).resolves.toMatchObject({ [name]: images });
+    await expect(trial(1, 2, false)).rejects.toThrow('至少需要 1 张');
+  });
+
+  it('自动构造 Google 参考块后按生效下标计数，只有条件使用图片时不借用原列表', async () => {
+    const imageUrls = ['data:image/png;base64,YQ==', 'data:image/png;base64,Yg=='];
+    const trial = (condition: string) => buildImageTestVariables({
+      ...model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 },
+    }, { imageUrls }, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit,
+      body: { parts: [{ $whenPresent: condition, $value: '{{googleImageParts.1}}' }] },
+    });
+    await expect(trial('{{googleImageParts.3}}')).rejects.toThrow('至少需要 1 张');
+    await expect(trial('{{googleImageParts.2}}')).resolves.toMatchObject({ imageUrls });
+  });
+
+  it.each(['n', 'batchCount', 'width', 'imageQuality'])('使用规范化后的 %s 决定是否提交额外参考图', async (key) => {
+    const imageUrls = ['https://cdn.local/a.png', 'https://cdn.local/b.png'];
+    await expect(buildImageTestVariables({
+      ...model, imageCapability: { ...model.imageCapability, maxImageReferences: 1 },
+    }, { imageUrls }, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit,
+      body: { refs: ['{{imageUrls.0}}', { $whenPresent: `{{${key}}}`, $value: '{{imageUrls.1}}' }] },
+    })).rejects.toThrow('最多支持 1 张');
+  });
+
+  it('检查普通字段前先补齐嵌在字符串里的尺寸和张数', async () => {
+    const input = { imageUrls: ['https://cdn.local/a.png'] };
+    await expect(buildImageTestVariables({
+      ...model, imageCapability: { ...model.imageCapability, supportsDataUrlReference: false },
+    }, input, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit,
+      body: { ref: '{{imageUrls.0}}', note: '{{width}}x{{height}} at {{n}}' },
+    })).resolves.toMatchObject({ ...input, n: 1 });
+  });
+
+  it('条件文件和普通字段共用下标只计一次，只有分支生效时才检查普通字段的 Base64', async () => {
+    const imageUrls = ['data:image/png;base64,YQ=='];
+    const trial = (condition: string) => buildImageTestVariables({
+      ...model, imageCapability: { supportsDataUrlReference: false, minImageReferences: 1, maxImageReferences: 1 },
+    }, { imageUrls }, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit, bodyEncoding: 'multipart',
+      body: { files: [{ $file: '{{imageUrls.0}}' }, { $whenPresent: condition, $value: '{{imageUrls.0}}' }] },
+    });
+    await expect(trial('{{imageUrls.1}}')).resolves.toMatchObject({ imageUrls });
+    await expect(trial('{{imageUrls.0}}')).rejects.toThrow('不支持 Base64');
+  });
+
+  it('跳过分支不引入别名冲突，生效后仍核对实际来源', async () => {
+    const input = { imageUrls: ['https://cdn.local/a.png'], referenceUrls: ['https://cdn.local/b.png'] };
+    const trial = (condition: string) => buildImageTestVariables(model, input, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit,
+      body: { images: ['{{imageUrls.0}}', { $whenPresent: condition, $value: '{{referenceUrls.0}}' }] },
+    });
+    await expect(trial('{{imageUrls.1}}')).resolves.toMatchObject(input);
+    await expect(trial('{{imageUrls.0}}')).rejects.toThrow('来源不一致');
+  });
+
+  it('原始列表只用于判断条件时，别名以实际生效的下标为准', async () => {
+    const input = { imageUrls: ['https://cdn.local/a.png', 'https://cdn.local/b.png'], referenceUrls: ['https://cdn.local/a.png'] };
+    const trial = (condition: string) => buildImageTestVariables({
+      ...model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 },
+    }, input, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit,
+      body: { refs: [{ $whenPresent: condition, $value: '{{referenceUrls.0}}' }] },
+    });
+    await expect(trial('{{imageUrls.1}}')).resolves.toMatchObject(input);
+    await expect(trial('{{imageUrls.2}}')).rejects.toThrow('至少需要 1 张');
+  });
+
+  it('GET 试跑只计算查询参数等可发送字段，忽略不会提交的请求体', async () => {
+    const input = { imageUrls: ['https://cdn.local/a.png', 'data:image/png;base64,YQ=='] };
+    const trial = (ref: string) => buildImageTestVariables({
+      ...model, imageCapability: { supportsDataUrlReference: false, minImageReferences: 1, maxImageReferences: 1 },
+    }, input, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit, method: 'GET', query: { ref }, body: { images: '{{imageUrls}}' },
+    });
+    await expect(trial('{{imageUrls.0}}')).resolves.toMatchObject(input);
+    await expect(trial('{{imageUrls.1}}')).rejects.toThrow('不支持 Base64');
+  });
+
   it('试跑张数兼容两种变量名，省略时沿用模型下限，拒绝冲突值', async () => {
     const grouped = { ...model, imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
     const trial = (params: Parameters<typeof buildImageTestVariables>[1]) => buildImageTestVariables(grouped, params, false);
