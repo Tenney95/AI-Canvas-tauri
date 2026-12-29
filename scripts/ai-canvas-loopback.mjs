@@ -1,5 +1,19 @@
 /** CLI 和 stdio 共用的本机控制桥。只连接回环，单次失败不重投。 */
+import { realpathSync } from 'node:fs';
 import net from 'node:net';
+import { pathToFileURL } from 'node:url';
+
+export function isDirectExecution(meta, entry) {
+  if (typeof meta.main === 'boolean') return meta.main;
+  if (!entry) return false;
+  try {
+    // 旧版 Node 的入口参数保留链接，模块 URL 通常已经解析到真实路径。
+    const resolved = realpathSync(entry);
+    return pathToFileURL(resolved).href === meta.url || pathToFileURL(entry).href === meta.url;
+  } catch {
+    return false;
+  }
+}
 
 const PROTOCOL_VERSION = 1;
 const DEFAULT_TIMEOUT_MS = 600_000;

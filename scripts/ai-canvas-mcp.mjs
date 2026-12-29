@@ -4,14 +4,13 @@
  */
 
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { LoopbackClient, LoopbackError } from './ai-canvas-loopback.mjs';
+import { isDirectExecution, LoopbackClient, LoopbackError } from './ai-canvas-loopback.mjs';
 export { LoopbackClient };
 
 /**
@@ -100,9 +99,7 @@ async function main() {
   await server.connect(transport);
 }
 
-const isDirectExecution = process.argv[1]
-  && pathToFileURL(process.argv[1]).href === import.meta.url;
-if (isDirectExecution) {
+if (isDirectExecution(import.meta, process.argv[1])) {
   main().catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

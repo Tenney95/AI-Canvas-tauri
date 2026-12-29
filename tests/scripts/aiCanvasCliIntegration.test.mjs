@@ -1,15 +1,16 @@
 /** 独立 Node 进程连接临时回环端口。主窗口使用测试 Store 和内存 IndexedDB。 */
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { isDirectExecution } from '../../scripts/ai-canvas-loopback.mjs';
 import { handleMcpBridgeRequest } from '../../src/services/mcp/mcpControlService';
 import { useAppStore } from '../../src/store/useAppStore';
 import { ensureAgentToolsRegistered, resetAgentToolsRegistrationForTests } from '../../src/services/chat/tools';
@@ -93,6 +94,38 @@ async function cli(args, { input, entry = 'ai-canvas-cli.mjs', environment = env
 }
 
 describe('CLI and stdio bundles over local TCP', () => {
+  it('resolves linked entries on Node without import.meta.main and fails closed on missing paths', async () => {
+    const link = join(folder, 'alias');
+    await symlink(dirname(source), link, 'junction');
+    const entry = join(link, 'ai-canvas-cli.mjs');
+    const url = pathToFileURL(source).href;
+    expect(isDirectExecution({ url }, entry)).toBe(true);
+    expect(isDirectExecution({ url: pathToFileURL(entry).href }, entry)).toBe(true);
+    expect(isDirectExecution({ url }, undefined)).toBe(false);
+    const missing = join(folder, 'missing.mjs');
+    expect(isDirectExecution({ url }, missing)).toBe(false);
+    expect(isDirectExecution({ url: pathToFileURL(missing).href }, missing)).toBe(false);
+    expect(isDirectExecution({ url: url + '?import' }, entry)).toBe(false);
+    expect(isDirectExecution({ url, main: false }, entry)).toBe(false);
+  });
+
+  it.each(['cli', 'mcp'])('runs %s through a directory link and stays silent on import', async (name) => {
+    const link = join(folder, '脚本 # 目录');
+    await symlink(dirname(source), link, 'junction');
+    const entry = join(link, 'ai-canvas-' + name + '.mjs');
+    if (name === 'cli') {
+      const result = await cli(['doctor', '--json'], { entry });
+      expect(result).toMatchObject({ code: 0, stderr: '', output: { scope: 'canvas' } });
+    } else {
+      const result = await cli(['--port', '0'], { entry });
+      expect(result).toMatchObject({ code: 1, stdout: '' });
+      expect(result.stderr).toContain('会话端口');
+    }
+    const imported = await cli(['-e', 'await import(process.argv[1])', pathToFileURL(entry).href],
+      { entry: '--input-type=module' });
+    expect(imported).toMatchObject({ code: 0, stdout: '', stderr: '' });
+  });
+
   it('reads the real registry from the source CLI and the isolated bundle', async () => {
     for (const entry of [source, 'ai-canvas-cli.mjs']) {
       const result = await cli(['doctor', '--json', '--pretty'], { entry });

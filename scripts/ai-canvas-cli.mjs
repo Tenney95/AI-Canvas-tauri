@@ -3,9 +3,8 @@
 import { createReadStream } from 'node:fs';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { LoopbackClient, LoopbackError, MAX_REQUEST_BYTES } from './ai-canvas-loopback.mjs';
+import { isDirectExecution, LoopbackClient, LoopbackError, MAX_REQUEST_BYTES } from './ai-canvas-loopback.mjs';
 import { HELP, CliInputError, callRequest, parseCli, parseEnvelope, parseJson } from './ai-canvas-cli-commands.mjs';
 import { CliOutputError, cliDiagnostic, cliOutcome, contextFromInput, readContext, readData, readOperation, readTask } from './ai-canvas-cli-output.mjs';
 
@@ -259,7 +258,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isDirectExecution(import.meta, process.argv[1])) {
   main().catch((error) => {
     process.stderr.write(JSON.stringify(cliDiagnostic(error)) + '\n');
     process.exitCode = error?.name === 'AbortError' ? 130 : 1;
