@@ -9,7 +9,10 @@ vi.mock('../../../src/services/chat/contextManager', () => ({ estimateTokens: ()
   resolveAssistantContextSpec: () => ({ inputBudget: 100000 }) }));
 vi.mock('../../../src/services/chat/teams/teamArtifactService', () => ({ hashTeamText: provider.hash }));
 vi.mock('../../../src/services/chat/externalAgents/externalAgentService', () => ({
-  executeExternalAgent: provider.external, getExternalAgentStatus: provider.status }));
+  executeExternalAgent: provider.external,
+  getExternalAgentStatus: provider.status,
+  getExternalAgentStatusByProvider: provider.status,
+}));
 import { executeTeamModel, fingerprintTeamModel, TeamModelReturnedError } from '../../../src/services/chat/teams/teamModelExecutor';
 
 const input = () => ({ projectId: 'episode-b', modelId: 'model', expectedFingerprint: 'a'.repeat(64),
