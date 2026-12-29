@@ -293,7 +293,10 @@ export default function ChatPanel({
   const externalCatalog = useSyncExternalStore(subscribeExternalAgentCatalog, getExternalAgentCatalogSnapshot, getExternalAgentCatalogSnapshot);
   const localCreationProfiles = useMemo(() => config.creationProfiles ? creationProfileOptions() : [], [config.creationProfiles]);
   const effectiveCreationProfiles = detached ? detachedSnapshot?.creationProfiles ?? [] : localCreationProfiles;
-  const effectiveExternalAgents = detached ? detachedSnapshot?.externalAgents ?? [] : externalCatalog;
+  const effectiveExternalAgents = useMemo(
+    () => (detached ? detachedSnapshot?.externalAgents ?? [] : externalCatalog),
+    [detached, detachedSnapshot?.externalAgents, externalCatalog],
+  );
   const runManaged = useCallback(<T,>(operation: ChatManagedOperation, draft?: string): Promise<T> => {
     const targetConversation = 'taskId' in operation
       ? effectiveAgentTasks.find((task) => task.id === operation.taskId)?.conversationId ?? effectiveActiveConversationId ?? undefined

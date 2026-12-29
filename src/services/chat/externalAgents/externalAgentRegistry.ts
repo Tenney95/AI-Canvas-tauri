@@ -405,7 +405,7 @@ export async function registerExternalAgentRuntime(
     return rememberProviderStatus(providerId, status);
   } catch (error) {
     if (isMissingNativeCommandError(error)) {
-      throw new Error('EXTERNAL_AGENT_RUNTIME_PENDING');
+      throw new Error('EXTERNAL_AGENT_RUNTIME_PENDING', { cause: error });
     }
     throw error;
   }
@@ -420,7 +420,7 @@ export async function configureExternalAgentRuntime(
     return rememberProviderStatus(providerId, status);
   } catch (error) {
     if (isMissingNativeCommandError(error)) {
-      throw new Error('EXTERNAL_AGENT_RUNTIME_PENDING');
+      throw new Error('EXTERNAL_AGENT_RUNTIME_PENDING', { cause: error });
     }
     throw error;
   }
@@ -434,7 +434,7 @@ export async function removeExternalAgentRuntime(
     return rememberProviderStatus(providerId, status);
   } catch (error) {
     if (isMissingNativeCommandError(error)) {
-      throw new Error('EXTERNAL_AGENT_RUNTIME_PENDING');
+      throw new Error('EXTERNAL_AGENT_RUNTIME_PENDING', { cause: error });
     }
     throw error;
   }

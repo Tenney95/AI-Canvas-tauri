@@ -5,13 +5,13 @@ import {
 } from '../../../types/externalAgent';
 import { getExternalAgentStatus } from './externalAgentRegistry';
 
-const SAFE_CODE = /^(?:CODEX|ANTIGRAVITY)_[A-Z_]+$/;
+const SAFE_CODE = /^(?:CODEX|ANTIGRAVITY|EXTERNAL_AGENT)_[A-Z0-9_]+$/;
 
 export class ExternalAgentExecutionError extends Error {
   readonly code: string;
   readonly knownNotStarted: boolean;
-  constructor(code: string, knownNotStarted = false) {
-    super(SAFE_CODE.test(code) ? code : 'CODEX_EXECUTION_FAILED');
+  constructor(code: string, knownNotStarted = false, options?: ErrorOptions) {
+    super(SAFE_CODE.test(code) ? code : 'CODEX_EXECUTION_FAILED', options);
     this.name = 'ExternalAgentExecutionError';
     this.code = SAFE_CODE.test(code) ? code : 'CODEX_EXECUTION_FAILED';
     this.knownNotStarted = knownNotStarted;

@@ -70,11 +70,40 @@ function cardSummary(
   return t('命令：{command} · 复用本机 CLI 登录', { command: meta.command });
 }
 
+async function fetchAllExternalStatuses(): Promise<{
+  next: Partial<Record<ExternalAgentProviderId, ExternalAgentStatus>>;
+  failedAll: boolean;
+}> {
+  const queries: Array<Promise<[ExternalAgentProviderId, ExternalAgentStatus | null]>> = [
+    getExternalAgentStatus()
+      .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [CODEX_EXTERNAL_PROVIDER_ID, value])
+      .catch((): [ExternalAgentProviderId, null] => [CODEX_EXTERNAL_PROVIDER_ID, null]),
+    getAntigravityAgentStatus()
+      .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [ANTIGRAVITY_EXTERNAL_PROVIDER_ID, value])
+      .catch((): [ExternalAgentProviderId, null] => [ANTIGRAVITY_EXTERNAL_PROVIDER_ID, null]),
+    ...GENERIC_EXTERNAL_AGENT_PROVIDER_IDS.map((providerId) =>
+      getGenericExternalAgentStatus(providerId)
+        .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [providerId, value])
+        .catch((): [ExternalAgentProviderId, null] => [providerId, null]),
+    ),
+  ];
+  const settled = await Promise.all(queries);
+  const next: Partial<Record<ExternalAgentProviderId, ExternalAgentStatus>> = {};
+  let failedAll = true;
+  for (const [providerId, value] of settled) {
+    if (value) {
+      next[providerId] = value;
+      failedAll = false;
+    }
+  }
+  return { next, failedAll };
+}
+
 export default function ExternalAgentSettings() {
   const t = useT();
   const [statuses, setStatuses] = useState<Partial<Record<ExternalAgentProviderId, ExternalAgentStatus>>>({});
   const [filter, setFilter] = useState<ExternalAgentFilter>('all');
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshing, setRefreshing] = useState(true);
   const [togglingId, setTogglingId] = useState<ExternalAgentProviderId | null>(null);
   const [activeConfigId, setActiveConfigId] = useState<ExternalAgentProviderId | null>(null);
   const [error, setError] = useState('');
@@ -88,29 +117,8 @@ export default function ExternalAgentSettings() {
     setRefreshing(true);
     setError('');
     try {
-      const queries: Array<Promise<[ExternalAgentProviderId, ExternalAgentStatus | null]>> = [
-        getExternalAgentStatus()
-          .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [CODEX_EXTERNAL_PROVIDER_ID, value])
-          .catch((): [ExternalAgentProviderId, null] => [CODEX_EXTERNAL_PROVIDER_ID, null]),
-        getAntigravityAgentStatus()
-          .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [ANTIGRAVITY_EXTERNAL_PROVIDER_ID, value])
-          .catch((): [ExternalAgentProviderId, null] => [ANTIGRAVITY_EXTERNAL_PROVIDER_ID, null]),
-        ...GENERIC_EXTERNAL_AGENT_PROVIDER_IDS.map((providerId) =>
-          getGenericExternalAgentStatus(providerId)
-            .then((value): [ExternalAgentProviderId, ExternalAgentStatus] => [providerId, value])
-            .catch((): [ExternalAgentProviderId, null] => [providerId, null]),
-        ),
-      ];
-      const settled = await Promise.all(queries);
+      const { next, failedAll } = await fetchAllExternalStatuses();
       if (!mountedRef.current) return;
-      const next: Partial<Record<ExternalAgentProviderId, ExternalAgentStatus>> = {};
-      let failedAll = true;
-      for (const [providerId, value] of settled) {
-        if (value) {
-          next[providerId] = value;
-          failedAll = false;
-        }
-      }
       if (failedAll) setError(t('读取外部执行器状态失败'));
       else setStatuses((prev) => ({ ...prev, ...next }));
     } finally {
@@ -119,8 +127,18 @@ export default function ExternalAgentSettings() {
   }, [t]);
 
   useEffect(() => {
-    void loadAllStatuses();
-  }, [loadAllStatuses]);
+    let cancelled = false;
+    void fetchAllExternalStatuses()
+      .then(({ next, failedAll }) => {
+        if (cancelled) return;
+        if (failedAll) setError(t('读取外部执行器状态失败'));
+        else setStatuses((prev) => ({ ...prev, ...next }));
+      })
+      .finally(() => {
+        if (!cancelled) setRefreshing(false);
+      });
+    return () => { cancelled = true; };
+  }, [t]);
 
   const handleStatusChange = useCallback((providerId: ExternalAgentProviderId, next: ExternalAgentStatus) => {
     setStatuses((prev) => ({ ...prev, [providerId]: next }));

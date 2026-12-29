@@ -856,7 +856,6 @@ export default function ChatInput({
   const activeGenericProvider = activeGenericProviderId
     ? externalAgentProviders?.find((entry) => entry.id === activeGenericProviderId) : undefined;
   const activeGenericRefreshing = !!(activeGenericProviderId && refreshingExternalProviders?.[activeGenericProviderId]);
-  const activeGenericRefreshFailed = !!(activeGenericProviderId && failedExternalProviders?.[activeGenericProviderId]);
   const activeGenericConnected = !!(activeGenericProvider?.available && activeGenericProvider.executionFingerprint);
   const activeGenericModel = activeGenericConnected
     && genericExternal?.executionFingerprint === activeGenericProvider?.executionFingerprint
@@ -870,7 +869,6 @@ export default function ChatInput({
   const activeGenericBlocked = !!genericExternal
     && (activeGenericRefreshing || !activeGenericModel || invalidGenericEffort);
   const activeGenericLocked = disabled || hasActiveTask || activeGenericRefreshing;
-  const activeGenericCatalogFailed = activeGenericRefreshFailed || !!activeGenericProvider?.modelCatalogError;
   const activeGenericCatalogEmpty = !activeGenericProvider?.models.length;
   const staleGenericModel = activeGenericConnected && !activeGenericCatalogEmpty
     && !!genericExternal?.modelId && !activeGenericModel;
@@ -965,8 +963,13 @@ export default function ChatInput({
         onSelect: (value: string) => selectGenericExternalModel(providerId, value),
       }];
     }) : [];
-  const allExtraGroups = [...codexGroups, ...antigravityGroups, ...genericExternalGroups];
-  const extraModelGroups = allExtraGroups.length > 0 ? allExtraGroups : undefined;
+  const hasGenericExternalGroups = !!(allowExternalGroups && onCodexChange
+    && GENERIC_EXTERNAL_AGENT_PROVIDER_IDS.some((providerId) => {
+      const provider = externalAgentProviders?.find((entry) => entry.id === providerId);
+      return activeGenericProviderId === providerId || !!provider?.available;
+    }));
+  const extraModelGroups = showCodexGroup || showAntigravityGroup || hasGenericExternalGroups
+    ? [...codexGroups, ...antigravityGroups, ...genericExternalGroups] : undefined;
   const externalBlocked = codexBlocked || antigravityBlocked || activeGenericBlocked;
   const codexLabel = (label: string, isDefault?: boolean) => isDefault
     ? <>{label}<span className="text-canvas-text-muted [.ui-select__trigger-text_&]:hidden"> · {t('默认')}</span></>
