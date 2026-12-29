@@ -57,7 +57,10 @@ function AssetLibraryContent({ providerId, compact = false, onCountChange, onOpe
   const [assets, setAssets] = useState<VolcengineAsset[]>([]);
   const [selectedGroup, setSelectedGroup] = useState('');
   const [query, setQuery] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const busy = loading || submitting;
+  const listAbort = useRef<AbortController | null>(null);
   const [notice, setNotice] = useState<{ text: string; vars?: Record<string, string | number> }>({ text: '' });
   const setMessage = useCallback((text: string, vars?: Record<string, string | number>) => setNotice({ text, vars }), []);
   const message = t(notice.text, notice.vars);
@@ -98,22 +101,48 @@ function AssetLibraryContent({ providerId, compact = false, onCountChange, onOpe
   const secretsLoaded = loadedSecretFingerprint === secretFingerprint;
   const projectName = provider?.assetLibrary?.projectName || 'default'; const region = provider?.assetLibrary?.region || 'cn-beijing';
   const options = useMemo(() => ({ accessKeyId, secretAccessKey, projectName, region, baseUrl: provider?.assetLibrary?.apiBaseUrl }), [accessKeyId, secretAccessKey, projectName, region, provider?.assetLibrary?.apiBaseUrl]);
+  const canLoad = enabled && secretsLoaded && configured;
   const load = useCallback(async (preserveNotice = false) => {
-    if (!accessKeyId || !secretAccessKey) { setMessage('请先在火山方舟连接中配置 AK/SK'); return; }
-    setBusy(true); if (!preserveNotice) setMessage('');
+    listAbort.current?.abort();
+    if (!canLoad) {
+      setGroups([]); setGroupTotal(0);
+      setAssets([]); setAssetTotal(0);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    listAbort.current = controller;
+    const request = { ...options, signal: controller.signal };
+    setLoading(true);
+    if (!preserveNotice) setMessage('');
     try {
       const [groupResult, assetResult] = await Promise.all([
-        listAssetGroups(options, { pageNumber: groupPage, pageSize: PAGE_SIZE }),
-        listAssets(options, selectedGroup || undefined, query.trim() || undefined, assetPage, PAGE_SIZE),
+        listAssetGroups(request, { pageNumber: groupPage, pageSize: PAGE_SIZE }),
+        listAssets(request, selectedGroup || undefined, query.trim() || undefined, assetPage, PAGE_SIZE),
       ]);
+      if (controller.signal.aborted) return;
       setGroups(groupResult.items); setGroupTotal(groupResult.totalCount ?? groupResult.items.length);
       setAssets(assetResult.items); setAssetTotal(assetResult.totalCount ?? assetResult.items.length);
       if (!preserveNotice) setMessage('已同步 {groups} 个素材组、{assets} 个素材', { groups: groupResult.totalCount ?? groupResult.items.length, assets: assetResult.totalCount ?? assetResult.items.length });
-    } catch (error) { setMessage(error instanceof Error ? error.message : '同步失败'); }
-    finally { setBusy(false); }
-  }, [accessKeyId, secretAccessKey, options, selectedGroup, query, groupPage, assetPage, setMessage]);
+    } catch (error) {
+      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : '同步失败');
+    } finally {
+      if (!controller.signal.aborted) {
+        listAbort.current = null;
+        setLoading(false);
+      }
+    }
+  }, [canLoad, options, selectedGroup, query, groupPage, assetPage, setMessage]);
+  const latestLoad = useRef(load);
   useEffect(() => { let cancelled = false; void Promise.all([readAppSecret(accessKeySecretRef), readAppSecret(secretAccessKeySecretRef)]).then(([ak, sk]) => { if (!cancelled) { setAccessKeyId(ak || ''); setSecretAccessKey(sk || ''); setLoadedSecretFingerprint(secretFingerprint); } }); return () => { cancelled = true; }; }, [accessKeySecretRef, secretAccessKeySecretRef, secretFingerprint]);
-  useEffect(() => { if (!enabled || !secretsLoaded || !configured) return; const timer = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(timer); }, [enabled, secretsLoaded, configured, load]);
+  useLayoutEffect(() => {
+    latestLoad.current = load;
+    const timer = setTimeout(() => { void load(); }, 0);
+    return () => {
+      clearTimeout(timer);
+      listAbort.current?.abort();
+    };
+  }, [load]);
   useLayoutEffect(() => {
     filePickVersion.current += 1;
     uploadAbort.current?.abort();
@@ -164,7 +193,7 @@ function AssetLibraryContent({ providerId, compact = false, onCountChange, onOpe
     if (submittingRef.current) return;
     const version = filePickVersion.current;
     submittingRef.current = true;
-    setBusy(true);
+    setSubmitting(true);
     setDialogError('');
     setMessage('正在提交，请稍候...');
     try {
@@ -174,7 +203,8 @@ function AssetLibraryContent({ providerId, compact = false, onCountChange, onOpe
       setDialog(null);
       setLocalSource(undefined); setFormUrl('');
       setMessage(success);
-      void load(true);
+      // 提交期间用户可能已改变筛选条件，刷新当前列表。
+      void latestLoad.current(true);
     } catch (error) {
       if (version !== filePickVersion.current) return;
       const detail = error instanceof Error ? error.message : '操作失败';
@@ -182,7 +212,7 @@ function AssetLibraryContent({ providerId, compact = false, onCountChange, onOpe
       setMessage('提交失败，请检查弹窗中的错误信息');
     } finally {
       submittingRef.current = false; uploadAbort.current = null;
-      setBusy(false);
+      setSubmitting(false);
     }
   };
   const submitDialog = async () => {
@@ -214,7 +244,7 @@ function AssetLibraryContent({ providerId, compact = false, onCountChange, onOpe
   const showConfigPrompt = !enabled || (secretsLoaded && !configured);
   const showSecretsLoading = !showConfigPrompt && !secretsLoaded;
   const showLibrary = !showConfigPrompt && secretsLoaded;
-  useEffect(() => { onCountChange?.(assetTotal); }, [assetTotal, onCountChange]);
+  useEffect(() => { onCountChange?.(showLibrary ? assetTotal : 0); }, [assetTotal, onCountChange, showLibrary]);
   const groupedAssets = useMemo(() => {
     const groupsById = new Map(groups.map((group) => [group.id, group]));
     const result = new Map<string, { name: string; items: VolcengineAsset[] }>();

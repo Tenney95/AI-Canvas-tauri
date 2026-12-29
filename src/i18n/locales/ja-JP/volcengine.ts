@@ -1,6 +1,5 @@
 /** 火山方舟虚拟人像库配置、管理与素材选择。 */
 const volcengine: Record<string, string> = {
-  "请先在火山方舟连接中配置 AK/SK": "先に Volcengine Ark 接続で AK/SK を設定してください",
   "已同步 {groups} 个素材组、{assets} 个素材": "素材グループ {groups} 件、素材 {assets} 件を同期しました",
   "同步失败": "同期に失敗しました",
   "未命名素材": "無題の素材",

@@ -3,7 +3,7 @@
  */
 import { useT } from '../../i18n';
 import { getVolcengineAssetStatusLabel } from './volcengineAssetLabels';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { useAppStore } from '../../store/useAppStore';
 import { listAssetGroups, listAssets } from '../../services/ai/providers/volcengineAssetLibrary';
@@ -77,28 +77,45 @@ export default function VolcengineAssetPickerDialog({
     return () => { cancelled = true; };
   }, [library?.accessKeyIdRef, library?.secretAccessKeyRef]);
 
+  const listAbort = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
-    if (!isOpen) return;
-    if (!library?.enabled || !accessKeyId || !secretAccessKey) {
-      setMessage('请先在火山方舟编辑连接中启用虚拟人像库并保存 AK/SK。');
-      setAssets([]); setTotal(0); return;
+    listAbort.current?.abort();
+    if (!isOpen || !library?.enabled || !accessKeyId || !secretAccessKey) {
+      setMessage(isOpen ? '请先在火山方舟编辑连接中启用虚拟人像库并保存 AK/SK。' : '');
+      setGroups([]); setAssets([]); setTotal(0); setBusy(false);
+      return;
     }
+    const controller = new AbortController();
+    listAbort.current = controller;
+    const request = { ...options, signal: controller.signal };
     setBusy(true); setMessage('');
     try {
       const [groupResult, assetResult] = await Promise.all([
-        listAssetGroups(options, { pageNumber: 1, pageSize: 100 }),
-        listAssets(options, selectedGroup || undefined, query.trim() || undefined, page, PAGE_SIZE),
+        listAssetGroups(request, { pageNumber: 1, pageSize: 100 }),
+        listAssets(request, selectedGroup || undefined, query.trim() || undefined, page, PAGE_SIZE),
       ]);
+      if (controller.signal.aborted) return;
       setGroups(groupResult.items);
       const supportedItems = assetResult.items.filter((asset) => allowedAssetTypeKey.split(',').includes(asset.assetType || ''));
       setAssets(supportedItems);
       setTotal(assetResult.totalCount ?? supportedItems.length);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '加载方舟素材失败');
-    } finally { setBusy(false); }
+      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : '加载方舟素材失败');
+    } finally {
+      if (!controller.signal.aborted) {
+        listAbort.current = null;
+        setBusy(false);
+      }
+    }
   }, [accessKeyId, allowedAssetTypeKey, isOpen, library?.enabled, options, page, query, secretAccessKey, selectedGroup]);
 
-  useEffect(() => { const timer = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(timer); }, [load]);
+  useLayoutEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      listAbort.current?.abort();
+    };
+  }, [load]);
 
   const groupsById = useMemo(() => new Map(groups.map((group) => [group.id, group])), [groups]);
   const existingIds = useMemo(() => new Set(selectedAssetIds), [selectedAssetIds]);
