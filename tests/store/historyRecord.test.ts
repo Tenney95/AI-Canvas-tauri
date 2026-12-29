@@ -290,6 +290,25 @@ describe('project output history', () => {
     expect(state.historyProjectId).toBe('project-a');
   });
 
+  it('目录画布中逆序交付的普通正文与失败记录都写入原画布，面板保留最新 16 条', async () => {
+    const currentProjectId = 'c2-11111111-1111-4111-8111-111111111111';
+    useAppStore.setState({ currentProjectId });
+    for (let i = 24; i > 0; i--) {
+      const entry = historyEntry(i);
+      if (i % 2 === 0) Object.assign(entry, { status: 'error', output: '', error: '失败' });
+      await useAppStore.getState().recordOutputHistory(entry.nodeId, entry, true);
+    }
+    const rows = historyMocks.putHistoryEntry.mock.calls.map(([row]) => row);
+    expect(rows).toHaveLength(24);
+    expect(rows.every((row) => row.projectId === currentProjectId)).toBe(true);
+    expect(rows.filter((row) => row.status === 'error')).toHaveLength(12);
+    const state = useAppStore.getState();
+    expect(state.outputHistoryRecords).toEqual(rows.slice(0, 16));
+    expect(state.historyHasMore).toBe(false);
+    expect(state.historyTotalCount).toBe(16);
+    expect(fileServiceMocks.recycleHistoryFile).not.toHaveBeenCalled();
+  });
+
   it('replaces the in-memory page when recording in another project', async () => {
     useAppStore.setState({ currentProjectId: 'project-a' });
     await useAppStore.getState().recordOutputHistory('node-a', historyEntry(1));

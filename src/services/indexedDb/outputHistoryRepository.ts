@@ -250,6 +250,70 @@ async function commitFolderHistory(owner: string, conditions: Awaited<ReturnType
   if (operations.length) await projectStoreCommit(owner, { ...conditions, expectedChangeRevision, operations });
 }
 
+/** 待下载项仍关联未完成的任务，不占用已完成历史的留存额度。 */
+function pruneFolderHistory(existing: HistoryRecord[], combined: Map<string, HistoryRecord>, changes: HistoryChanges): boolean {
+  const sorted = [...combined.values()].filter((entry) => entry.status !== 'download_pending')
+    .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  if (sorted.length <= 16) return false;
+  const stored = new Set(existing.map((row) => row.id));
+  let removed = false;
+  for (const { id } of sorted.slice(16)) {
+    // 新到的旧结果直接跳过。若同 ID 原先就在库里，还需要删除旧行。
+    if (stored.has(id)) {
+      changes.set(id, { op: 'deleteOutputHistory', id });
+      removed = true;
+    } else changes.set(id, null);
+  }
+  return removed;
+}
+
+async function retainFolderHistory(owner: string, records: HistoryRecord[]): Promise<void> {
+  const canvasId = records[0].projectId;
+  const initial = await folderHistoryConditions(owner, canvasId);
+  let { conditions } = initial;
+  let conflicts = 0;
+  let incoming = records;
+  for (;;) {
+    if (conditions.expectedProjectEpoch !== initial.conditions.expectedProjectEpoch
+      || conditions.expectedCanvas.expectedEpoch !== initial.conditions.expectedCanvas.expectedEpoch
+      || resolvePortableScopeOwner(canvasId) !== owner) throw new Error('输出历史目标画布已变化');
+    const existing = await folderQueryOutputHistory(owner, { canvasId, limit: 5000 });
+    if (existing.some((row) => row.projectId !== canvasId)) throw new Error('输出历史目标画布已变化');
+    const combined = new Map(existing.map((row) => [row.id, row]));
+    const changes: HistoryChanges = new Map();
+    for (const record of incoming) {
+      combined.set(record.id, record);
+      changes.set(record.id, folderOutputHistoryWrite(record));
+    }
+    const removed = pruneFolderHistory(existing, combined, changes);
+    try {
+      await commitFolderHistory(owner, conditions, changes);
+      // 旧工程可能超过单次查询上限。后续批次只清理超量项，不能再次写入已经提交的结果。
+      if (existing.length < 5000 || !removed) return;
+      incoming = [];
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'versionConflict' || ++conflicts > 2) throw error;
+    }
+    ({ conditions } = await folderHistoryConditions(owner, canvasId));
+  }
+}
+
+/** 同一工程的分集共用变更版本。读取、合并和裁剪一起排队，避免并行任务互相覆盖。 */
+const folderHistoryWrites = new Map<string, Promise<void>>();
+
+async function writeFolderHistory(owner: string, records: HistoryRecord[]): Promise<void> {
+  if (!records.some((row) => row.status === 'error' || row.nodeType === 'ai-text' && row.status === 'success')) {
+    return folderPutOutputHistory(owner, records);
+  }
+  const previous = folderHistoryWrites.get(owner);
+  const write = () => retainFolderHistory(owner, records);
+  const result = previous ? previous.then(write) : write();
+  const tail = result.then(() => undefined, () => undefined);
+  folderHistoryWrites.set(owner, tail);
+  try { await result; }
+  finally { if (folderHistoryWrites.get(owner) === tail) folderHistoryWrites.delete(owner); }
+}
+
 /** 每次投影只处理原画布。文件核验期间可能发生清空或另一窗口投影，写入前必须再读标记。 */
 async function folderNativeHistory(owner: string, records: HistoryRecord[], write: boolean): Promise<HistoryRecord[]> {
   const canvasId = records[0].projectId;
@@ -289,10 +353,7 @@ async function folderNativeHistory(owner: string, records: HistoryRecord[], writ
       successes.add(identity(record));
       changes.set(record.id, folderOutputHistoryWrite(record));
     }
-    const sorted = [...combined.values()].sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-    for (const entry of sorted.slice(16)) {
-      changes.set(entry.id, changes.get(entry.id)?.op === 'putOutputHistory' ? null : { op: 'deleteOutputHistory', id: entry.id });
-    }
+    pruneFolderHistory(existing, combined, changes);
   }
   await commitFolderHistory(owner, conditions, changes);
   return unseen;
@@ -396,7 +457,7 @@ async function trimProjectHistory(projectId: string): Promise<void> {
 export async function putHistoryEntry(record: HistoryRecord): Promise<void> {
   const folderOwner = resolvePortableScopeOwner(record.projectId);
   if (folderOwner) {
-    await folderPutOutputHistory(folderOwner, [record]);
+    await writeFolderHistory(folderOwner, [record]);
     return;
   }
   const db = await openDB();
@@ -418,20 +479,20 @@ export async function putHistoryEntry(record: HistoryRecord): Promise<void> {
 export async function putHistoryEntries(records: HistoryRecord[], originals?: readonly HistoryRecord[]): Promise<void> {
   if (records.length === 0) return;
   if (!originals) {
-    const byFolder = new Map<string, HistoryRecord[]>();
+    const byCanvas = new Map<string, { owner: string; batch: HistoryRecord[] }>();
     const remaining: HistoryRecord[] = [];
     for (const record of records) {
       const owner = resolvePortableScopeOwner(record.projectId);
       if (owner) {
-        const list = byFolder.get(owner) ?? [];
-        list.push(record);
-        byFolder.set(owner, list);
+        const group = byCanvas.get(record.projectId) ?? { owner, batch: [] };
+        group.batch.push(record);
+        byCanvas.set(record.projectId, group);
       } else {
         remaining.push(record);
       }
     }
-    for (const [owner, batch] of byFolder) {
-      await folderPutOutputHistory(owner, batch);
+    for (const { owner, batch } of byCanvas.values()) {
+      await writeFolderHistory(owner, batch);
     }
     if (remaining.length === 0) return;
     records = remaining;

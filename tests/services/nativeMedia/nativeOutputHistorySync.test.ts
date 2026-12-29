@@ -44,6 +44,123 @@ beforeEach(() => {
   }));
 });
 
+function textHistory(index: number): OutputHistoryEntry {
+  return { ...candidate(index).entry, id: `hist-${String(index).padStart(4, '0')}`, nodeType: 'ai-text', output: '正文' };
+}
+
+async function folderHistory(initial: OutputHistoryEntry[] = []) {
+  const domain = await import('../../../src/services/projectStore/folderDomainRepository');
+  const projects = await import('../../../src/services/projectStore/folderProjectRepository');
+  const client = await import('../../../src/services/projectStore/client');
+  const { ProjectStoreClientError } = await import('../../../src/services/projectStore/types');
+  const service = await import('../../../src/services/indexedDb/outputHistoryRepository');
+  const records = new Map(initial.map((row) => [row.id, row]));
+  vi.spyOn(domain, 'resolvePortableScopeOwner').mockReturnValue(ownerProjectId);
+  const version = { revision: 5, epoch: 3 };
+  vi.spyOn(projects, 'readFolderProjectOverview').mockImplementation(async () => ({
+    project: { id: ownerProjectId, epoch: 2 }, meta: { projectId: ownerProjectId, changeRevision: version.revision },
+    canvases: [{ id: canvasId, projectId: ownerProjectId, epoch: version.epoch, revision: 7 }],
+  } as Awaited<ReturnType<typeof projects.readFolderProjectOverview>>));
+  const query = vi.spyOn(domain, 'folderQueryOutputHistory').mockImplementation(async () => [...records.values()]);
+  const conflict = new ProjectStoreClientError({ code: 'versionConflict', message: '工程已保存', recoverable: true });
+  const commit = vi.spyOn(client, 'projectStoreCommit').mockImplementation(async (owner, batch) => {
+    if (batch.expectedChangeRevision !== undefined && batch.expectedChangeRevision !== version.revision) throw conflict;
+    for (const op of batch.operations) {
+      if (op.op === 'deleteOutputHistory') records.delete(op.id);
+      if (op.op === 'putOutputHistory') records.set(op.id, JSON.parse(op.payloadJson));
+    }
+    return { projectId: owner, projectEpoch: 2, changeRevision: ++version.revision };
+  });
+  return { service, records, commit, query, version, conflict };
+}
+
+it('目录工程新增文本或失败记录时，在同一提交中裁剪已有超量记录并消费旧原图，不碰待下载项', async () => {
+  const pending = { ...candidate(0).entry, status: 'download_pending' as const };
+  const original = candidate(1).entry;
+  const history = Array.from({ length: 31 }, (_, index) => textHistory(index + 2));
+  const { service, records, commit, query } = await folderHistory([original, pending, ...history]);
+  const failed = { ...textHistory(33), nodeType: 'ai-video' as const, status: 'error' as const };
+  await service.putHistoryEntry(failed);
+  expect(query).toHaveBeenCalledWith(ownerProjectId, expect.objectContaining({ canvasId }));
+  expect(commit).toHaveBeenCalledOnce();
+  expect(commit).toHaveBeenCalledWith(ownerProjectId, expect.objectContaining({
+    expectedChangeRevision: 5, expectedProjectEpoch: 2, bumpChangeRevision: true,
+    expectedCanvas: { canvasId, expectedEpoch: 3, expectedRevision: 7 },
+    operations: expect.arrayContaining([
+      { op: 'deleteOutputHistory', id: original.id },
+      expect.objectContaining({ op: 'putOutputHistory', id: failed.id }),
+      expect.objectContaining({ op: 'putProjectKv', key: `native-output-history-projected:${original.id}` }),
+    ]),
+  }));
+  expect([...records.values()]).toEqual([pending, ...history.slice(-15), failed]);
+  await service.putHistoryEntry(textHistory(2));
+  expect([...records.values()]).toEqual([pending, ...history.slice(-15), failed]);
+});
+
+it('批量写入先合并重复 ID，同时间按标识倒序保留，不能删除被更新的另一条记录', async () => {
+  const rows = Array.from({ length: 19 }, (_, i) => ({ ...textHistory(i), timestamp: 80 }));
+  const { service, records } = await folderHistory([rows[0], rows[18]]);
+  await service.putHistoryEntries([...rows].reverse().concat({ ...rows[17], output: '最终正文' }));
+  expect([...records.keys()].sort()).toEqual(rows.slice(3).map(({ id }) => id));
+  expect(records.get(rows[17].id)?.output).toBe('最终正文');
+});
+
+it('普通历史并发写入时均以最近一次提交为准，一次外部冲突后重新读取保留更新的记录', async () => {
+  const { service, records, commit, version, conflict } = await folderHistory();
+  commit.mockImplementationOnce(async () => {
+    records.set(textHistory(55).id, textHistory(55));
+    version.revision++;
+    throw conflict;
+  });
+  const rows = Array.from({ length: 25 }, (_, i) => textHistory(25 - i));
+  await Promise.all(rows.map((row) => service.putHistoryEntry(row)));
+  expect([...records.keys()].sort()).toEqual([textHistory(55), ...rows.slice(0, 15)].map(({ id }) => id).sort());
+});
+
+it('历史读取混入其它画布、版本冲突后切换画布代次或普通保存异常都不能继续裁剪', async () => {
+  const { service, records, commit, query, conflict, version } = await folderHistory([textHistory(0)]);
+  query.mockResolvedValueOnce([{ ...textHistory(1), projectId: 'other' }]);
+  await expect(service.putHistoryEntry(textHistory(2))).rejects.toThrow('画布');
+  expect(commit).not.toHaveBeenCalled();
+  commit.mockImplementationOnce(async () => { version.epoch++; throw conflict; });
+  await expect(service.putHistoryEntry(textHistory(3))).rejects.toThrow();
+  expect(commit).toHaveBeenCalledOnce();
+  commit.mockRejectedValueOnce(new Error('磁盘写入失败'));
+  await expect(service.putHistoryEntry(textHistory(4))).rejects.toThrow('磁盘写入失败');
+  expect([...records.values()]).toEqual([textHistory(0)]);
+  await service.putHistoryEntry(textHistory(5));
+  expect([...records.values()]).toEqual([textHistory(0), textHistory(5)]);
+});
+
+it('旧历史超过单次读取上限时继续清理，不再写入第一批已经保存的正文', async () => {
+  const rows = Array.from({ length: 5_003 }, (_, i) => textHistory(5_003 - i));
+  const { service, records, query, commit } = await folderHistory(rows);
+  query.mockResolvedValueOnce(rows.slice(0, 5_000));
+  const latest = textHistory(5_004);
+  await service.putHistoryEntry(latest);
+  expect(query).toHaveBeenCalledTimes(2);
+  expect([...records.values()]).toEqual([...rows.slice(0, 15), latest]);
+  const writes = commit.mock.calls.flatMap(([, batch]) => batch.operations.filter(({ op }) => op === 'putOutputHistory'));
+  expect(writes).toEqual([expect.objectContaining({ id: latest.id })]);
+});
+
+it('持续版本冲突时有限重读，不消耗历史也不阻塞后续写入', async () => {
+  const { service, records, commit, conflict } = await folderHistory([textHistory(0)]);
+  commit.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict);
+  await expect(service.putHistoryEntry(textHistory(1))).rejects.toBe(conflict);
+  expect(commit).toHaveBeenCalledTimes(3);
+  await service.putHistoryEntry(textHistory(2));
+  expect([...records.values()]).toEqual([textHistory(0), textHistory(2)]);
+});
+
+it('待下载历史单独记录时沿用原写入流程，不启动已完成记录的裁剪', async () => {
+  const { service, records, query } = await folderHistory();
+  const row = { ...candidate().entry, status: 'download_pending' as const };
+  await service.putHistoryEntry(row);
+  expect(query).not.toHaveBeenCalled();
+  expect([...records.values()]).toEqual([row]);
+});
+
 async function folderProjection() {
   const registry = await import('../../../src/services/projectStore/registryCache');
   const { ProjectStoreClientError } = await import('../../../src/services/projectStore/types');
