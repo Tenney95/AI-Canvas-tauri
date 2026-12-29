@@ -58,7 +58,7 @@ import { listNativeProjectUpgradeCandidates } from '../indexedDb/nativeProject/p
 import { getProjectConversations } from '../indexedDb/chatConversationRepository';
 import { getConversationMessages, getProjectMemories } from '../indexedDbService';
 import { getProjectAgentTasks } from '../indexedDb/agentTaskRepository';
-import { getHistoryEntriesForExport } from '../indexedDb/outputHistoryRepository';
+import { getHistoryEntriesForExport, readActiveIndexedHistory } from '../indexedDb/outputHistoryRepository';
 import { listNativeVideoEditorProjectsForProject } from '../indexedDb/nativeVideoEditorRepository';
 
 const CHUNK_LIMIT = 400;
@@ -483,9 +483,22 @@ async function performSingleProjectUpgrade(
       });
     }
 
+    // 复制和新导入已提交历史，但尚未发布目标目录。仅迁移仍有效且与原操作一致的记录。
+    const importedOutputs = operation && new Map(operation.history
+      .filter(item => item.kind === 'output').map(item => [item.value.id, item.value]));
     for (const canvas of canvases) {
-      const historyRows = await getHistoryEntriesForExport(canvas.id);
+      const historyRows = importedOutputs
+        ? await readActiveIndexedHistory(canvas.id)
+        : await getHistoryEntriesForExport(canvas.id);
       for (const row of historyRows) {
+        if (importedOutputs) {
+          const source = importedOutputs.get(row.id);
+          if (!source || source.projectId !== canvas.id || source.nodeId !== row.nodeId || source.nodeType !== row.nodeType
+            || source.relativePath !== row.relativePath || source.storageRootRef !== row.storageRootRef || row.filePath !== undefined
+            || (row.storageRootRef && !project.storageBindings.some(binding => binding.rootRef === row.storageRootRef))) {
+            throw new Error('导入输出历史身份不符，请保留原操作');
+          }
+        }
         domainOps.push(folderOutputHistoryWrite(row));
       }
     }

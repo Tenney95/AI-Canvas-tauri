@@ -566,8 +566,13 @@ export async function getHistoryEntriesForExport(
       .sort((a, b) => (b.timestamp - a.timestamp) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
     return nativeHistoryView(projectId, filtered);
   }
+  return nativeHistoryView(projectId, await readActiveIndexedHistory(projectId, query));
+}
+
+/** 读取仍有效的持久化记录。新导入在完成目录登记前不能解析本机展示地址。 */
+export async function readActiveIndexedHistory(projectId: string, query: HistoryQuery = {}): Promise<HistoryRecord[]> {
   const db = await openDB();
-  const records = await new Promise<HistoryRecord[]>((resolve, reject) => {
+  return new Promise<HistoryRecord[]>((resolve, reject) => {
     const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readonly');
     const request = tx.objectStore(STORE_HISTORY)
       .index('projectId_timestamp_id')
@@ -587,7 +592,6 @@ export async function getHistoryEntriesForExport(
     };
     request.onerror = () => { /* 事务统一报告。 */ };
   });
-  return nativeHistoryView(projectId, records);
 }
 
 /** 使用 nodeId 索引读取指定节点的全部历史记录，按生成时间倒序返回。 */

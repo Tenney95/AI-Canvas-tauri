@@ -427,8 +427,61 @@ async function importedProject() {
     next: { ...next, previews: [], bindings: [] }, targetParentSelected: true, exchange: capture!.exchange,
     idMap: [], history: [], media: [], sequence: 3, createdAt: 1, updatedAt: 2, cleanup: 'retain-until-unreferenced',
   };
-  return { next, run: () => upgradeImportedProjectToFolder(operation) };
+  return { next, operation, run: () => upgradeImportedProjectToFolder(operation) };
 }
+
+it.each(['匹配', '错根', '未绑定的根', '换路径', '跨画布', '绝对路径'] as const)('导入收尾只按已交付的相对身份复制生成历史（%s）', async (mode) => {
+  const { next, operation, run } = await importedProject();
+  const { openDB, STORE_HISTORY, STORE_METADATA } = await import('../../src/services/indexedDb/schema');
+  const { forgottenHistoryKey } = await import('../../src/services/indexedDb/outputHistoryRepository');
+  const db = await openDB();
+  const relativePath = 'archive-assets/operation-root-0/media/example.png';
+  const image = {
+    id: 'imported-image', projectId: canvasId, nodeId: 'image', nodeLabel: '生成图', nodeType: 'ai-image',
+    timestamp: 18, status: 'success', prompt: '测试', provider: 'example', model: 'image',
+    storageRootRef: next.project.storageRootRef, relativePath, output: relativePath, mediaUrl: relativePath,
+  };
+  const forgotten = { ...image, id: 'forgotten-image' };
+  const other = { ...image, id: 'other-image', projectId: 'c2-00000000-0000-4000-8000-000000000099' };
+  for (const value of [image, forgotten]) {
+    operation.history.push({ kind: 'output', sourceNamespace: 'test', archiveOriginId: value.id, value });
+  }
+  const stored: typeof image & { filePath?: string } = { ...image };
+  if (mode === '绝对路径') stored.filePath = '/fixture/example.png';
+  if (mode === '错根' || mode === '未绑定的根') stored.storageRootRef = 'r2-00000000-0000-4000-8000-000000000099';
+  if (mode === '未绑定的根') operation.history[0].value = { ...stored };
+  if (mode === '换路径') stored.relativePath = 'archive-assets/other.png';
+  if (mode === '跨画布') operation.history[0].value = { ...image, projectId: other.projectId };
+  const markerId = forgottenHistoryKey(forgotten.id);
+  const rows = [stored, forgotten, other];
+  const batches: ProjectCommitBatch[] = [];
+  ipc.commit.mockImplementation(async (_owner: string, batch: ProjectCommitBatch) => {
+    batches.push(batch);
+    if (batch.bumpChangeRevision) meta.changeRevision++;
+    return { projectId, changeRevision: meta.changeRevision };
+  });
+  try {
+    const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readwrite');
+    await Promise.all([
+      ...rows.map(row => request(tx.objectStore(STORE_HISTORY).put(row))),
+      request(tx.objectStore(STORE_METADATA).put({ id: markerId })),
+    ]);
+    if (mode === '匹配') await run();
+    else await expect(run()).rejects.toThrow('导入输出历史身份不符');
+    const writes = batches.flatMap(batch => batch.operations).filter(op => op.op === 'putOutputHistory');
+    expect(writes).toHaveLength(mode === '匹配' ? 1 : 0);
+    if (mode === '匹配') {
+      expect(writes[0]).toMatchObject({ id: image.id, canvasId });
+      expect(JSON.parse(writes[0].payloadJson)).toEqual(image);
+    }
+  } finally {
+    const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readwrite');
+    await Promise.all([
+      ...rows.map(row => request(tx.objectStore(STORE_HISTORY).delete(row.id))),
+      request(tx.objectStore(STORE_METADATA).delete(markerId)),
+    ]);
+  }
+});
 
 it('materializes the selected folder even when the initial shell was cached before resuming', async () => {
   const { run } = await importedProject();
