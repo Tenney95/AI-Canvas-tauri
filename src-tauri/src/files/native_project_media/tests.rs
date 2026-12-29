@@ -1082,6 +1082,78 @@ mod unix_media {
         (bytes, reference, name)
     }
 
+    fn folder_manifest(updated_at: u64) -> crate::project_store::manifest::ProjectManifest {
+        crate::project_store::manifest::ProjectManifest::new(
+            PROJECT.into(), "媒体交付".into(), "standalone", updated_at, false,
+        ).unwrap()
+    }
+
+    #[test]
+    fn manifest_replacement_waits_for_media_verification_only_in_the_same_project() {
+        use crate::project_store::manifest::{read_manifest, write_manifest_atomic};
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        let root = fixture();
+        let project = root.join("active");
+        let other = root.join("other");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&other).unwrap();
+        let before = folder_manifest(1_700_000_000_000);
+        let next = folder_manifest(before.updated_at + 1);
+        write_manifest_atomic(&project, &before).unwrap();
+        let (bytes, reference, name) = mask();
+        std::thread::scope(|scope| {
+            let (started, ready) = channel();
+            let (completed, written) = channel();
+            let active = &project;
+            let separate = &other;
+            let replacement = &next;
+            unix_io::with_verified_directory(active, true, || Ok(()), |dir| {
+                scope.spawn(move || {
+                    write_manifest_atomic(separate, replacement).unwrap();
+                    started.send(()).unwrap();
+                    write_manifest_atomic(&active.join("."), replacement).unwrap();
+                    completed.send(()).unwrap();
+                });
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(read_manifest(separate).unwrap().as_ref(), Some(replacement));
+                assert_eq!(written.recv_timeout(Duration::from_millis(150)), Err(RecvTimeoutError::Timeout));
+                assert_eq!(read_manifest(active).unwrap().as_ref(), Some(&before));
+                dir.write(&name, &reference, &bytes)?;
+                assert_eq!(dir.read(&name, &reference)?, bytes);
+                Ok(())
+            }).unwrap();
+            written.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        assert_eq!(read_manifest(&project).unwrap(), Some(next));
+        let saved = unix_io::with_verified_directory(&project, false, || Ok(()), |dir| {
+            dir.read(&name, &reference)
+        }).unwrap();
+        assert_eq!(saved, bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn media_rejects_external_manifest_replacement_even_with_identical_contents() {
+        use crate::project_store::manifest::{manifest_path, write_manifest_atomic};
+        let project = fixture();
+        let manifest = folder_manifest(1_700_000_000_000);
+        write_manifest_atomic(&project, &manifest).unwrap();
+        let result = unix_io::with_verified_directory(&project, true, || Ok(()), |_| {
+            let path = manifest_path(&project);
+            let external = project.join("new-manifest");
+            fs::copy(&path, &external).unwrap();
+            fs::rename(external, path).unwrap();
+            Ok(())
+        });
+        assert!(result.is_err());
+        // 失败后正常保存可继续进行，不沿用失效的归属证明。
+        write_manifest_atomic(&project, &manifest).unwrap();
+        unix_io::with_verified_directory(&project, false, || Ok(()), |_| Ok(())).unwrap();
+        fs::remove_dir_all(project).unwrap();
+    }
+
     #[test]
     fn mask_publication_is_exclusive_round_trips_and_reuses_valid_content_after_reopen() {
         let (root, project) = setup();

@@ -1928,17 +1928,34 @@ mod unix_io {
         }
     }
 
-    pub(super) fn with_directory<R: Runtime, T>(webview: &Webview<R>, project_id: &str, create: bool,
-        work: impl FnOnce(&Directory) -> Result<T, String>) -> Result<T, String> {
-        let root = PathBuf::from(media_root(webview, project_id, false, false, None)?);
-        let directory = Directory::open(&root, create)?;
-        if media_root(webview, project_id, false, false, None)? != root.to_str().ok_or(ERROR)? { return Err(ERROR.into()); }
+    pub(super) fn with_verified_directory<T>(
+        root: &Path,
+        create: bool,
+        verify_owner: impl Fn() -> Result<(), String>,
+        work: impl FnOnce(&Directory) -> Result<T, String>,
+    ) -> Result<T, String> {
+        // 保持清单身份稳定直到最后一次归属复核。外部替换仍由原有文件和目录校验拒绝。
+        let gate = crate::project_store::manifest::manifest_gate(root).map_err(|_| ERROR)?;
+        let _guard = gate.read().map_err(|_| ERROR)?;
+        let directory = Directory::open(root, create)?;
+        verify_owner()?;
         directory.verify()?;
         let result = work(&directory)?;
         directory.verify()?;
-        if media_root(webview, project_id, false, false, None)? != root.to_str().ok_or(ERROR)? { return Err(ERROR.into()); }
+        verify_owner()?;
         directory.verify()?;
         Ok(result)
+    }
+
+    pub(super) fn with_directory<R: Runtime, T>(webview: &Webview<R>, project_id: &str, create: bool,
+        work: impl FnOnce(&Directory) -> Result<T, String>) -> Result<T, String> {
+        let root = PathBuf::from(media_root(webview, project_id, false, false, None)?);
+        with_verified_directory(&root, create, || {
+            if media_root(webview, project_id, false, false, None)? != root.to_str().ok_or(ERROR)? {
+                return Err(ERROR.into());
+            }
+            Ok(())
+        }, work)
     }
 }
 

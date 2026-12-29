@@ -7,9 +7,11 @@ use super::error::{
 use crate::path_policy::{canonicalize_simplified, is_link_or_reparse};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, RwLock, Weak},
 };
 
 pub(crate) const MANIFEST_FILE_NAME: &str = "project.aicproj";
@@ -401,7 +403,34 @@ pub(crate) fn replace_file_with_retry(source: &Path, target: &Path) -> std::io::
     }
 }
 
+/// 同一工程的媒体操作必须一直看到打开时的清单。只在查找锁时共享表，
+/// 不缓存目录授权或归属判断，也不让一个工程的 I/O 阻塞其他工程。
+pub(crate) fn manifest_gate(project_root: &Path) -> StoreResult<Arc<RwLock<()>>> {
+    type Gates = HashMap<PathBuf, Weak<RwLock<()>>>;
+    static GATES: OnceLock<Mutex<Gates>> = OnceLock::new();
+    let key = canonical_root_or_err(project_root)?;
+    let mut gates = GATES.get_or_init(Mutex::default).lock()
+        .map_err(|_| ProjectStoreError::internal("项目清单锁不可用"))?;
+    if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+        return Ok(gate);
+    }
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let gate = Arc::new(RwLock::new(()));
+    gates.insert(key, Arc::downgrade(&gate));
+    Ok(gate)
+}
+
 pub(crate) fn write_manifest_atomic(
+    project_root: &Path,
+    manifest: &ProjectManifest,
+) -> StoreResult<()> {
+    let gate = manifest_gate(project_root)?;
+    let _guard = gate.write()
+        .map_err(|_| ProjectStoreError::internal("项目清单更新锁不可用"))?;
+    write_manifest_locked(project_root, manifest)
+}
+
+fn write_manifest_locked(
     project_root: &Path,
     manifest: &ProjectManifest,
 ) -> StoreResult<()> {
@@ -418,8 +447,8 @@ pub(super) fn update_manifest(
     project_id: &str,
     edit: impl FnOnce(&mut ProjectManifest) -> StoreResult<()>,
 ) -> StoreResult<ProjectManifest> {
-    static UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = UPDATE_LOCK.lock()
+    let gate = manifest_gate(project_root)?;
+    let _guard = gate.write()
         .map_err(|_| ProjectStoreError::internal("项目清单更新锁不可用"))?;
     let current = read_manifest(project_root)?
         .filter(|value| value.project_id == project_id)
@@ -427,7 +456,7 @@ pub(super) fn update_manifest(
     let mut next = current.clone();
     edit(&mut next)?;
     if next != current {
-        write_manifest_atomic(project_root, &next)?;
+        write_manifest_locked(project_root, &next)?;
     }
     Ok(next)
 }
