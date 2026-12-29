@@ -1234,6 +1234,8 @@ const nodes = {
   '时长 {duration}s': 'Duration {duration}s',
   '自动生成歌词': 'Auto-generate lyrics',
   '先生成歌词，再继续生成音乐': 'Generate the lyrics first, then generate the music',
+  '忽略手写歌词': 'Ignore custom lyrics',
+  '关闭后可填写歌词，此型号无法重新开启旧选项。': 'Turn this off to enter lyrics. This model cannot turn the legacy option back on.',
   '歌词': 'Lyrics',
 
   // ── Panorama ──

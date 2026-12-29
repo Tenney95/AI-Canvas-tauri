@@ -27,6 +27,34 @@ export function registerMediaGenerationTests() {
   }
 
   it.each([
+    ['flowmusic', 102, true],
+    ['flowmusic-lyria-3.5', 102, undefined],
+    ['suno-v6', undefined, undefined],
+    ['suno-v6-wild', undefined, undefined],
+    ['suno-v6-mini', undefined, undefined],
+  ] as const)('切换至 %s 后按能力保留音乐参数，原型号重选保留旧开关', async (id, musicBpm, autoGenerateLyrics) => {
+    const fields = { musicTitle: '原曲', musicLyrics: '原词', musicDuration: 48 };
+    const legacy = { musicBpm: 102, autoGenerateLyrics: true };
+    const store = createStore([{
+      id: 'music-node', type: 'ai-audio', position: { x: 0, y: 0 },
+      data: { type: 'ai-audio', label: '配乐', status: 'idle', model: 'general/old', provider: 'general', ...fields, ...legacy },
+    }], () => 1);
+    store.activeNodeId = 'music-node';
+    store.config = { ...store.config, providers: { apimart: { name: 'APIMart', apiKey: 'fixture' } } };
+    const panel = await audioSelectionPanel(store);
+    const model = { value: 'apimart/' + id, provider: 'apimart', audioPurpose: 'music' };
+    const choose = () => (panel().props.onModelSelect as (value: typeof model) => void)(model);
+    choose();
+    expect(store.nodes[0].data).toMatchObject({ model: model.value, provider: 'apimart', audioPurpose: 'music',
+      ...fields, musicBpm, autoGenerateLyrics });
+    Object.assign(store.nodes[0].data, legacy);
+    choose();
+    expect(panel().props).toMatchObject({ ...fields, ...legacy });
+    (panel().props.onChangeAutoGenerateLyrics as (value: boolean) => void)(false);
+    expect(store.nodes[0].data).toMatchObject({ ...fields, ...legacy, autoGenerateLyrics: false });
+  });
+
+  it.each([
     ['Cherry', 'mp3', 1.25, undefined, undefined, 1.25],
     ['shimmer', 'mp3', 0.1, 'shimmer', undefined, undefined],
     ['other-id', 'wav', 4.1, undefined, 'wav', undefined],

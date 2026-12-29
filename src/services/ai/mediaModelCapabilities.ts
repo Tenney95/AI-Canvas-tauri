@@ -797,8 +797,9 @@ export function resolveAudioParameterCapability(
   provider: string | undefined,
   config: Pick<AppConfig, 'providers' | 'generalModels'>,
 ): AudioModelCapability | undefined {
-  if (provider === 'apimart' && (model === 'apimart/gpt-4o-mini-tts' || model === 'gpt-4o-mini-tts')) {
-    return DEFAULT_SPEECH_CAPABILITY;
+  if (provider === 'apimart' && model) {
+    const id = model.replace(/^apimart\//, '');
+    return Object.hasOwn(AUDIO_CAPABILITIES, id) ? AUDIO_CAPABILITIES[id] : undefined;
   }
   if (!model || provider !== 'general') return undefined;
   const selected = config.generalModels?.find((item) => item.id === model.replace(/^general\//, ''));
@@ -819,17 +820,34 @@ export function resolveAudioParameterCapability(
   return undefined;
 }
 
+const SUNO_CAPABILITY: AudioModelCapability = {
+  kind: 'music',
+  supportsVoiceReference: false,
+  musicControls: {
+    title: true, lyrics: true, bpm: false, duration: true, autoGenerateLyrics: false,
+    allowDisableLegacyAutoLyrics: true, titleAndDurationRequireLyrics: true,
+    titleMaxLength: 80, durationRange: { min: 10, max: 240 },
+  },
+};
+
 const AUDIO_CAPABILITIES: Record<string, AudioModelCapability> = {
   'gpt-4o-mini-tts': DEFAULT_SPEECH_CAPABILITY,
   flowmusic: {
     kind: 'music',
     supportsVoiceReference: false,
+    musicControls: { title: true, lyrics: true, bpm: true, duration: true, autoGenerateLyrics: true },
   },
-  'flowmusic-lyria-3.5': { kind: 'music', supportsVoiceReference: false },
-  suno: { kind: 'music', supportsVoiceReference: false },
-  'suno-v6': { kind: 'music', supportsVoiceReference: false },
-  'suno-v6-wild': { kind: 'music', supportsVoiceReference: false },
-  'suno-v6-mini': { kind: 'music', supportsVoiceReference: false },
+  'flowmusic-lyria-3.5': {
+    kind: 'music',
+    supportsVoiceReference: false,
+    musicControls: {
+      title: true, lyrics: true, bpm: true, duration: true, autoGenerateLyrics: false, allowDisableLegacyAutoLyrics: true,
+    },
+  },
+  suno: SUNO_CAPABILITY,
+  'suno-v6': SUNO_CAPABILITY,
+  'suno-v6-wild': SUNO_CAPABILITY,
+  'suno-v6-mini': SUNO_CAPABILITY,
 };
 
 /** 结构化音频能力表（含音色列表 / 是否支持音色参考），供参数面板与生成入口消费。 */

@@ -37,6 +37,29 @@ describe('shared image request dimensions', () => {
 });
 
 describe('真实连接的音频参数能力', () => {
+  it.each(['suno', 'suno-v6', 'suno-v6-wild', 'suno-v6-mini'])('APIMart %s 的标题和时长依赖自定义歌词，不展示 BPM 或分步写词', (id) => {
+    const config = { providers: {}, generalModels: [] };
+    const required = { title: true, lyrics: true, bpm: false, duration: true, autoGenerateLyrics: false,
+      allowDisableLegacyAutoLyrics: true, titleAndDurationRequireLyrics: true, titleMaxLength: 80, durationRange: { min: 10, max: 240 } };
+    for (const model of [id, `apimart/${id}`]) {
+      expect(resolveAudioParameterCapability(model, 'apimart', config)).toEqual({
+        kind: 'music', supportsVoiceReference: false, musicControls: required,
+      });
+      expect(resolveAudioParameterCapability(model, 'general', config)).toBeUndefined();
+    }
+    expect(resolveAudioParameterCapability(`other/${id}`, 'apimart', config)).toBeUndefined();
+    expect(resolveAudioParameterCapability(`${id}-other`, 'apimart', config)).toBeUndefined();
+  });
+
+  it('Lyria 保留 Flow Music 的 BPM 和时长，只有原版 Flow Music 可以先生成歌词', () => {
+    const config = { providers: {}, generalModels: [] };
+    const controls = { title: true, lyrics: true, bpm: true, duration: true };
+    expect(resolveAudioParameterCapability('apimart/flowmusic-lyria-3.5', 'apimart', config)?.musicControls)
+      .toEqual({ ...controls, autoGenerateLyrics: false, allowDisableLegacyAutoLyrics: true });
+    expect(resolveAudioParameterCapability('apimart/flowmusic', 'apimart', config)?.musicControls)
+      .toEqual({ ...controls, autoGenerateLyrics: true });
+  });
+
   it.each(['gpt-4o-mini-tts', 'apimart/gpt-4o-mini-tts'])('仅 APIMart 语音 %s 沿用面板的六种音色和五种格式', (model) => {
     const config = { providers: { apimart: { name: 'APIMart', apiKey: 'key' } }, generalModels: [] };
     expect(resolveAudioParameterCapability(model, 'apimart', config)).toEqual({

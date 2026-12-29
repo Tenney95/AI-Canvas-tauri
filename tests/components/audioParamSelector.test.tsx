@@ -15,6 +15,7 @@ vi.mock('react', async () => ({
 vi.mock('../../src/i18n', () => ({ useT: () => (text: string) => text }));
 import AudioParamSelector from '../../src/components/nodes/shared/AudioParamSelector';
 import { getLibapiAudioCapability } from '../../src/services/ai/providers/libapiModelManifest';
+import { resolveAudioParameterCapability } from '../../src/services/ai/mediaModelCapabilities';
 
 interface ElementLike { type: unknown; props: Record<string, unknown> & { children?: unknown } }
 function elements(tree: unknown): ElementLike[] {
@@ -38,6 +39,66 @@ function select(tree: ElementLike[], label: string) {
 }
 
 beforeEach(() => { driver.open = true; });
+
+describe('APIMart 音乐参数控件', () => {
+  function music(model: string, props: ComponentProps<typeof AudioParamSelector> = {}) {
+    const capability = resolveAudioParameterCapability('apimart/' + model, 'apimart', { providers: {} });
+    const tree = render({ capability, musicTitle: '片尾', musicBpm: 104, musicDuration: 73, ...props });
+    const input = (type?: string) => tree.find((el) => el.type === 'input' && el.props.type === type)?.props;
+    return {
+      title: input(), duration: input('range'), bpm: input('number'), auto: input('checkbox'),
+      lyrics: tree.find((el) => el.type === 'textarea')?.props,
+      tooltip: tree.find((el) => el.props.className === 'rh-toggle-switch')?.props['data-tooltip'],
+      label: summary(tree),
+    };
+  }
+
+  it.each(['suno', 'suno-v6', 'suno-v6-wild', 'suno-v6-mini'])('%s 只在手写歌词生效时显示标题和时长，摘要忽略旧节拍', (model) => {
+    for (const musicLyrics of ['', ' \n ']) {
+      const panel = music(model, { musicLyrics });
+      expect(panel).toMatchObject({ title: undefined, duration: undefined, bpm: undefined, auto: undefined, label: '歌词' });
+      expect(panel.lyrics?.value).toBe(musicLyrics);
+    }
+    const changed = vi.fn();
+    const custom = music(model, { musicLyrics: '走向远方', onChangeMusicDuration: changed });
+    expect(custom).toMatchObject({
+      title: { value: '片尾', maxLength: 80 }, duration: { min: 10, max: 240, value: 73, step: 1 },
+      lyrics: { value: '走向远方' }, auto: undefined, bpm: undefined, label: '73s',
+    });
+    (custom.duration!.onChange as (event: { target: { value: string } }) => void)({ target: { value: '10' } });
+    expect(changed).toHaveBeenCalledExactlyOnceWith(10);
+  });
+
+  it.each(['flowmusic-lyria-3.5', 'suno-v6'])('%s 的旧自动歌词设置只能关闭，随后可继续使用原歌词', (model) => {
+    const onChangeAutoGenerateLyrics = vi.fn();
+    const props = { autoGenerateLyrics: true, musicLyrics: '原歌词', onChangeAutoGenerateLyrics };
+    const old = music(model, props);
+    expect(old.auto?.checked).toBe(true);
+    expect(old.lyrics).toBeUndefined();
+    expect(old.tooltip).toContain('关闭');
+    expect(old.tooltip).not.toContain('先生成歌词');
+    if (model === 'suno-v6') {
+      expect(old).toMatchObject({ title: undefined, duration: undefined, bpm: undefined, label: '音乐参数' });
+    } else {
+      expect(old).toMatchObject({ title: { maxLength: 120 }, bpm: { value: 104 }, duration: { min: 1, max: 240 }, label: '73s · 104 BPM' });
+    }
+    expect(onChangeAutoGenerateLyrics).not.toHaveBeenCalled();
+    (old.auto!.onChange as (event: { target: { checked: boolean } }) => void)({ target: { checked: false } });
+    expect(onChangeAutoGenerateLyrics).toHaveBeenCalledExactlyOnceWith(false);
+    const enabled = music(model, { ...props, autoGenerateLyrics: false });
+    expect(enabled).toMatchObject({ auto: undefined, title: { value: '片尾' }, lyrics: { value: '原歌词' }, duration: { value: 73 } });
+  });
+
+  it('Flow Music 仍可先写词，Lyria 不新增写词步骤', () => {
+    expect(music('flowmusic')).toMatchObject({ auto: { checked: false }, tooltip: '先生成歌词，再继续生成音乐' });
+    expect(music('flowmusic', { autoGenerateLyrics: true })).toMatchObject({
+      auto: { checked: true }, lyrics: undefined, title: { maxLength: 120 }, label: '73s · 104 BPM',
+    });
+    expect(music('flowmusic-lyria-3.5', { musicLyrics: '手写' })).toMatchObject({
+      auto: undefined, lyrics: { value: '手写' }, title: { maxLength: 120 }, label: '73s · 104 BPM',
+    });
+  });
+});
 
 describe('LibAPI 音频参数控件', () => {
   it('GT 按已公布六声线、容器格式和连续语速显示默认与选择', () => {

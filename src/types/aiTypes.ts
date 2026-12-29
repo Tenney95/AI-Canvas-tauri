@@ -427,7 +427,19 @@ export interface AudioModelCapability {
   defaultFormat?: AudioOutputFormat;
   speed?: { min: number; max: number; step?: number; options?: number[]; default?: number };
   /** 明确声明普通音乐生成能接收哪些现有控件。 */
-  musicControls?: { title?: boolean; lyrics?: boolean; bpm?: boolean; duration?: boolean; autoGenerateLyrics?: boolean };
+  musicControls?: {
+    title?: boolean;
+    lyrics?: boolean;
+    bpm?: boolean;
+    duration?: boolean;
+    autoGenerateLyrics?: boolean;
+    /** 旧节点若仍开启分步写词，允许用户关闭并重新使用自己的歌词。 */
+    allowDisableLegacyAutoLyrics?: boolean;
+    /** 部分音乐模型只有自定义歌词模式才接受标题和时长。 */
+    titleAndDurationRequireLyrics?: boolean;
+    titleMaxLength?: number;
+    durationRange?: { min: number; max: number };
+  };
   /** 是否支持音色参考（连入的音频作为音色克隆）。当前 APIMart 两类均不支持。 */
   supportsVoiceReference?: boolean;
 }
