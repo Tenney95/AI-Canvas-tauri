@@ -4,7 +4,8 @@
  * 常驻对话模型选择器；媒体模型通过轻量 @model mention 按轮覆盖。
  */
 import { lazy, Suspense, useRef, useEffect, useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
+import { useMotionLevel } from '../../utils/motion';
 import { Icon } from '@iconify/react';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import SendShortcutMenu from '../shared/SendShortcutMenu';
@@ -310,8 +311,9 @@ export default function ChatInput({
   const genericExternal = executionSelection?.kind === 'external-agent' ? executionSelection : undefined;
   const externalChat = codex ?? antigravity ?? genericExternal;
   const inputRef = useRef<ChatComposerEditorHandle>(null);
-  const reduceMotion = useReducedMotion();
+  const motionLevel = useMotionLevel();
   const performanceMode = useSyncExternalStore(subscribePerformanceMode, getPerformanceModeEnabled, getPerformanceModeEnabled);
+  const suggestionMotion = performanceMode || motionLevel === 'off' ? undefined : KEYBOARD_SUGGESTION_MOTION;
   const [shortcutMenuAnchor, setShortcutMenuAnchor] = useState<HTMLElement | null>(null);
   const closeShortcutMenu = useCallback(() => setShortcutMenuAnchor(null), []);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -1084,7 +1086,7 @@ export default function ChatInput({
           <AnimatePresence>
             {modelMenuVisible && (
             <motion.div
-              {...KEYBOARD_SUGGESTION_MOTION}
+              {...suggestionMotion}
               className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-20"
             >
               <MentionPicker
@@ -1125,7 +1127,7 @@ export default function ChatInput({
           <AnimatePresence>
           {skillMenuVisible && (
             <motion.div
-              {...KEYBOARD_SUGGESTION_MOTION}
+              {...suggestionMotion}
                id={SKILL_SUGGESTION_LIST_ID}
                role="listbox"
                aria-label={t('Skill 引用')}
@@ -1371,7 +1373,7 @@ export default function ChatInput({
               setSkillMenuOpen(false);
               setShortcutMenuAnchor(event.currentTarget);
             }}>
-              {performanceMode || reduceMotion ? sendButton : (
+              {performanceMode || motionLevel !== 'full' ? sendButton : (
                 <LazyLoadBoundary label={t('助手发送按钮特效')} errorFallback={sendButton}>
                   <Suspense fallback={sendButton}>
                     <MetalFx className="ui-ai-input__send-metal" variant="circle"

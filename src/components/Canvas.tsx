@@ -37,7 +37,7 @@ import { createCanvasNodeLodRuntime } from '../services/canvasNodeLodRuntime';
 import { getPerformanceModeEnabled, subscribePerformanceMode } from '../services/performanceModeRuntime';
 import { waitForCanvasFirstPaint } from '../services/canvasReadyService';
 import { isEditableTarget } from '../utils/textSelection';
-import { playNodeFocusPulse } from '../utils/nodeAnimations';
+import { readMotionLevel } from '../utils/motion';
 import ConnectionMenu from './canvas/ConnectionMenu';
 import CanvasContextMenu from './canvas/CanvasContextMenu';
 import NodeContextMenu from './canvas/NodeContextMenu';
@@ -284,13 +284,14 @@ function CanvasInner({ onReady }: CanvasProps) {
   const canvasRootRef = useRef<HTMLDivElement>(null);
   const viewportPreferences = useCanvasViewportPreferences(canvasRootRef, wheelZoomCancelRef);
   const {
-    fitView: fitCanvasView,
+    focusNodes,
+    cancelFocus,
     autoFit: autoFitCanvas,
     beginUserMove,
     endUserMove,
     restoreInitialView,
     markViewportReady,
-      } = viewportPreferences;
+  } = viewportPreferences;
   const readyProjectRef = useRef<string | null>(null);
   useEffect(() => {
     if (!viewportPreferences.hydrated || !currentProjectId || readyProjectRef.current === currentProjectId
@@ -541,6 +542,22 @@ function CanvasInner({ onReady }: CanvasProps) {
   }, [autoFitCanvas, restoreInitialView]);
 
   // ── Keep anchored overlays visible by panning the whole canvas ──
+  const finishCanvasPan = useCallback(() => {
+    const pan = activeCanvasPanRef.current;
+    if (!pan) return;
+    activeCanvasPanRef.current = null;
+    const viewport = reactFlowInstance.getViewport();
+    const progress = { deltaX: viewport.x - pan.startX, deltaY: viewport.y - pan.startY };
+    pan.detail.onProgress?.(progress);
+    pan.detail.onComplete?.(progress);
+  }, [activeCanvasPanRef, reactFlowInstance]);
+
+  const handleMoveEnd = useCallback<typeof handleCanvasViewportMoveEnd>((event, viewport) => {
+    // 窗口缩放、侧栏改宽等可能中断补间，旧 setViewport 的 Promise 未必能完成。
+    finishCanvasPan();
+    handleCanvasViewportMoveEnd(event, viewport);
+  }, [finishCanvasPan, handleCanvasViewportMoveEnd]);
+
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<CanvasPanByDetail>).detail;
@@ -549,9 +566,10 @@ function CanvasInner({ onReady }: CanvasProps) {
       if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return;
       if (Math.abs(deltaX) < 0.5 && Math.abs(deltaY) < 0.5) return;
 
+      cancelFocus();
       wheelZoomCancelRef.current?.();
       const viewport = reactFlowInstance.getViewport();
-      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const reduceMotion = readMotionLevel() !== 'full';
       const activePan = {
         startX: viewport.x,
         startY: viewport.y,
@@ -571,15 +589,7 @@ function CanvasInner({ onReady }: CanvasProps) {
           interpolate: 'linear',
         },
       ).finally(() => {
-        if (activeCanvasPanRef.current !== activePan) return;
-        const finalViewport = reactFlowInstance.getViewport();
-        const progress = {
-          deltaX: finalViewport.x - activePan.startX,
-          deltaY: finalViewport.y - activePan.startY,
-        };
-        detail.onProgress?.(progress);
-        detail.onComplete?.(progress);
-        activeCanvasPanRef.current = null;
+        if (activeCanvasPanRef.current === activePan) finishCanvasPan();
       });
     };
 
@@ -588,51 +598,14 @@ function CanvasInner({ onReady }: CanvasProps) {
       activeCanvasPanRef.current = null;
       window.removeEventListener(CANVAS_PAN_BY_EVENT, handler);
     };
-  }, [activeCanvasPanRef, reactFlowInstance]);
+  }, [activeCanvasPanRef, cancelFocus, finishCanvasPan, reactFlowInstance]);
 
   // ── Focus node events (history / Agent-created node batch) ──
   useEffect(() => {
-    const scheduledFrames = new Set<number>();
-    const scheduledTimers = new Set<number>();
-    const focusNodes = (
-      nodeIds: string[],
-      options?: { padding?: number; maxZoom?: number; duration?: number; pulse?: boolean },
-    ) => {
-      if (nodeIds.length === 0) return;
-      const firstFrame = requestAnimationFrame(() => {
-        scheduledFrames.delete(firstFrame);
-        const secondFrame = requestAnimationFrame(() => {
-          scheduledFrames.delete(secondFrame);
-          const targetIds = new Set(nodeIds);
-          const targetNodes = reactFlowInstance.getNodes().filter((node) => targetIds.has(node.id));
-          if (targetNodes.length === 0) return;
-          const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-          const duration = reduceMotion ? 0 : (options?.duration ?? 420);
-          void fitCanvasView({
-            nodes: targetNodes,
-            padding: options?.padding ?? (targetNodes.length === 1 ? 0.45 : 0.3),
-            minZoom: targetNodes.length > 6 ? 0.18 : 0.28,
-            maxZoom: options?.maxZoom ?? (targetNodes.length === 1 ? 1.1 : 0.95),
-            duration,
-          });
-          // 单个节点定位后补一记「放大 → 回弹」脉冲，等镜头停稳再播
-          if (options?.pulse && nodeIds.length === 1 && !reduceMotion) {
-            const [nodeId] = nodeIds;
-            const timer = window.setTimeout(() => {
-              scheduledTimers.delete(timer);
-              playNodeFocusPulse(nodeId);
-            }, duration + 90);
-            scheduledTimers.add(timer);
-          }
-        });
-        scheduledFrames.add(secondFrame);
-      });
-      scheduledFrames.add(firstFrame);
-    };
     const handleSingleNodeFocus = (e: Event) => {
       const detail = (e as CustomEvent<{ nodeId: string; pulse?: boolean }>).detail;
       if (detail?.nodeId) {
-        focusNodes([detail.nodeId], { maxZoom: 1, duration: 400, pulse: detail.pulse });
+        focusNodes([detail.nodeId], { maxZoom: 1, duration: 280, pulse: detail.pulse });
       }
     };
     const handleNodeBatchFocus = (e: Event) => {
@@ -649,10 +622,8 @@ function CanvasInner({ onReady }: CanvasProps) {
     return () => {
       window.removeEventListener('canvas-focus-node', handleSingleNodeFocus);
       window.removeEventListener('canvas-focus-nodes', handleNodeBatchFocus);
-      for (const frameId of scheduledFrames) cancelAnimationFrame(frameId);
-      for (const timerId of scheduledTimers) window.clearTimeout(timerId);
     };
-  }, [reactFlowInstance, fitCanvasView]);
+  }, [focusNodes]);
 
   // ── Node click → AI dialog ──
   const openNodeDialog = useAppStore((s) => s.openNodeDialog);
@@ -1150,7 +1121,7 @@ function CanvasInner({ onReady }: CanvasProps) {
         onContextMenu={(e) => e.preventDefault()}
         onMove={handleCanvasViewportMove}
         onMoveStart={handleCanvasViewportMoveStart}
-        onMoveEnd={handleCanvasViewportMoveEnd}
+        onMoveEnd={handleMoveEnd}
         onPaneClick={handleCanvasPaneClick}
         onMouseMove={handleCanvasPointer}
         onMouseUp={handleCanvasPointer}

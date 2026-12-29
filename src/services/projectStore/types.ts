@@ -304,6 +304,13 @@ export type ProjectReadQuery =
   | { op: 'chatConversations'; scopeId?: string; includeDeleted?: boolean }
   | { op: 'chatMediaSnapshot'; conversationId: string; messageIds: string[] }
   | { op: 'chatMessages'; conversationId: string; afterSequence?: number; limit?: number }
+  | {
+      op: 'chatMessagePage';
+      conversationId: string;
+      before?: Pick<ChatMessageRecord, 'sequence' | 'id'>;
+      offset: number;
+      limit: number;
+    }
   | { op: 'agentTasks'; scopeId?: string; conversationId?: string; status?: string }
   | { op: 'projectMemories'; conversationId?: string }
   | { op: 'videoEditorProjects'; canvasId?: string; nodeId?: string }
@@ -314,6 +321,8 @@ export type ProjectReadQuery =
       beforeTimestamp?: number;
       limit?: number;
     }
+  | { op: 'outputHistoryPage'; canvasId: string; nodeId?: string; before?: { timestamp: number; id: string }; limit: number }
+  | { op: 'outputHistoryCount'; canvasId: string }
   | { op: 'visualDescriptions'; fingerprint?: string }
   | { op: 'projectAssets'; rootRef?: string; relativePath?: string; fingerprint?: string }
   | { op: 'projectKv'; key?: string; category?: string; prefix?: string }

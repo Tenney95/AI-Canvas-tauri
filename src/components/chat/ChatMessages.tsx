@@ -5,7 +5,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type UIEvent } from 'react';
 import { Icon } from '@iconify/react';
-import { useReducedMotion } from 'framer-motion';
+import { useMotionLevel } from '../../utils/motion';
 import type { ChatMessage } from '../../types/chat';
 import type { AgentTask } from '../../types/agent';
 import MessageBubble from './MessageBubble';
@@ -112,7 +112,7 @@ export default function ChatMessages({
   onModelActivate,
 }: ChatMessagesProps) {
   const t = useT();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMotionLevel() !== 'full';
   const conversationId = requestedConversationId ?? messages[0]?.conversationId ?? '';
   const messagesRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<number | null>(null);
@@ -294,13 +294,12 @@ export default function ChatMessages({
     const wasNearBottom = isNearBottomRef.current;
     isNearBottomRef.current = nextIsNearBottom;
     if (!nextIsNearBottom) cancelPendingScroll();
-    setScrollState((current) => ({
-      conversationId,
-      isNearBottom: nextIsNearBottom,
-      unreadCount: nextIsNearBottom
-        ? 0
-        : current.conversationId === conversationId ? current.unreadCount : 0,
-    }));
+    setScrollState((current) => {
+      const unreadCount = nextIsNearBottom || current.conversationId !== conversationId ? 0 : current.unreadCount;
+      if (current.conversationId === conversationId && current.isNearBottom === nextIsNearBottom
+        && current.unreadCount === unreadCount) return current;
+      return { conversationId, isNearBottom: nextIsNearBottom, unreadCount };
+    });
     if (wasNearBottom !== nextIsNearBottom) {
       setRenderWindow({
         conversationId,
@@ -379,7 +378,7 @@ export default function ChatMessages({
     pendingOlderScrollRef.current = null;
     container.scrollTo({
       top: container.scrollHeight,
-      behavior: reduceMotion ? 'auto' : 'smooth',
+      behavior: reduceMotion ? 'instant' : 'smooth',
     });
     isNearBottomRef.current = true;
     setScrollState({ conversationId, isNearBottom: true, unreadCount: 0 });

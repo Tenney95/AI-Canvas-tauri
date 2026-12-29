@@ -18,6 +18,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { OutputHistoryEntry } from '../types';
 import { NODE_TYPE_CONFIG } from '../types';
 import { matchesHistoryQuery } from '../utils/historyQuery';
+import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 import AnimatedButton from './shared/AnimatedButton';
 import PopupCloseButton from './shared/PopupCloseButton';
 import { convertFileSrc } from '@tauri-apps/api/core';
@@ -504,26 +505,14 @@ export default function OutputHistoryPanel() {
 
   const handleLocateNode = useCallback(
     (entry: OutputHistoryEntry) => {
-      const node = useAppStore.getState().nodes.find((n) => n.id === entry.nodeId);
-      if (!node) {
+      const state = useAppStore.getState();
+      if (state.currentProjectId !== entry.projectId) return;
+      if (!getCanvasNodeById(state.nodes, entry.nodeId)) {
         showToast(t('节点已不存在'), 'error');
         return;
       }
-      // Dispatch event for canvas to fit view to node（带一次放大回弹脉冲）
-      const focusNode = () => {
-        window.dispatchEvent(
-          new CustomEvent('canvas-focus-node', {
-            detail: { nodeId: entry.nodeId, pulse: true },
-          }),
-        );
-      };
-      // 固定面板时不关闭，方便连续查看多条记录对应的节点
-      if (historyPinned) {
-        focusNode();
-        return;
-      }
-      setHistoryPanelOpen(false);
-      setTimeout(focusNode, 300);
+      if (!historyPinned) setHistoryPanelOpen(false);
+      window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId: entry.nodeId, pulse: true } }));
     },
     [historyPinned, setHistoryPanelOpen, showToast],
   );
@@ -575,11 +564,9 @@ export default function OutputHistoryPanel() {
     }
   }, [getHistoryForExport, historyQuery, showToast]);
 
-  // Check if node still exists
-  const nodeExists = useCallback(
-    (nodeId: string) => useAppStore.getState().nodes.some((n) => n.id === nodeId),
-    [],
-  );
+  // 与画布复用同一份节点索引。关闭时不读取节点，拖拽也不会让整栏订阅位置变化。
+  const canvasNodes = historyPanelOpen && filteredEntries.length ? useAppStore.getState().nodes : null;
+  const nodeExists = (nodeId: string) => !!canvasNodes && !!getCanvasNodeById(canvasNodes, nodeId);
 
   return (
     <AnimatePresence>

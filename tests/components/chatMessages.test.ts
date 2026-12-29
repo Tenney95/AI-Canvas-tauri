@@ -491,6 +491,30 @@ describe('ChatMessages', () => {
     expect(visible).toHaveLength(81);
   });
 
+  it.each([
+    [{}, 'smooth'],
+    [{ appearanceMotion: 'reduced' }, 'instant'],
+    [{ performanceMode: '' }, 'instant'],
+  ] as const)('reuses scroll state and respects the current motion preference %j', (dataset, behavior) => {
+    vi.stubGlobal('document', { documentElement: { dataset } });
+    hooks.effectsEnabled = true;
+    const container = scrollContainer();
+    hooks.container = container;
+    const messages = [createMessage('m1', 'user', 'prompt')];
+    const tree = renderChat(messages);
+    flushFrames();
+    const scroll = (findMessagesContainer(tree).props as { onScroll: (event: unknown) => void }).onScroll;
+    container.scrollTop = 120;
+    scroll({ currentTarget: container });
+    expect(hooks.dirty).toBe(true);
+    hooks.dirty = false;
+    container.scrollTop = 150;
+    scroll({ currentTarget: container });
+    expect(hooks.dirty).toBe(false);
+    renderChat(messages, { scrollRequest: { conversationId: 'conversation-1', sequence: 1 } });
+    expect(container.scrollTo).toHaveBeenCalledWith({ top: container.scrollHeight, behavior });
+  });
+
   it('keeps historical reading during streaming and follows only an explicit latest request', () => {
     hooks.effectsEnabled = true;
     const container = scrollContainer();

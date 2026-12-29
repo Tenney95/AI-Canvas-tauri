@@ -8,6 +8,7 @@
  */
 
 import { getPerformanceModeEnabled } from '../services/performanceModeRuntime';
+import { readMotionLevel } from './motion';
 
 /** 节点退场动画时长（ms），需与 CSS .node-exiting 过渡一致。偏短以保持删除手感跟手 */
 const NODE_EXIT_MS = 130;
@@ -23,11 +24,8 @@ export function trackNodeExitPreparation(work: Promise<unknown>): void {
   void work.then(finish, finish);
 }
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+function skipNodeMotion(): boolean {
+  return getPerformanceModeEnabled() || readMotionLevel() !== 'full';
 }
 
 /**
@@ -38,7 +36,7 @@ function prefersReducedMotion(): boolean {
 export function playNodeExit(ids: string[]): Promise<void> {
   if (typeof document === 'undefined' || ids.length === 0) return Promise.resolve();
   // 性能模式已移除 CSS 过渡，只省去视觉等待。导入准备仍由原队列处理。
-  if (getPerformanceModeEnabled() || prefersReducedMotion()) return Promise.resolve();
+  if (skipNodeMotion()) return Promise.resolve();
 
   const inners: HTMLElement[] = [];
   for (const id of ids) {
@@ -79,9 +77,9 @@ export function playNodeExit(ids: string[]): Promise<void> {
  * （s * (x, y)），节点会被甩出一大段；内层元素自身没有位移，缩放就是原地脉冲。
  * 用独立 scale 属性而不是 transform，避免覆盖 .node 上拖拽抬起的 scale(1.03)。
  */
-export function playNodeFocusPulse(id: string): void {
+export function playNodeFocusPulse(id: string): Animation | undefined {
   if (typeof document === 'undefined' || !id) return;
-  if (prefersReducedMotion()) return;
+  if (skipNodeMotion()) return;
 
   const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
   const element = document
@@ -106,7 +104,7 @@ export function playNodeFocusPulse(id: string): void {
       : { transform: `scale(${value})`, offset, easing },
   );
 
-  element.animate(keyframes, { duration: NODE_FOCUS_PULSE_MS });
+  return element.animate(keyframes, { duration: NODE_FOCUS_PULSE_MS });
 }
 
 /** 等待所有已开始的节点退场动画及其删除回调完成。 */

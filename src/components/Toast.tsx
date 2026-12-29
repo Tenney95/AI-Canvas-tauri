@@ -9,7 +9,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { copyText } from '../services/clipboardService';
 import PopupCloseButton from './shared/PopupCloseButton';
-import { springSmooth, fadeFast } from '../utils/motion';
+import { surfaceTiming, useMotionLevel } from '../utils/motion';
 import { useT } from '../i18n';
 
 export default function Toast() {
@@ -17,6 +17,9 @@ export default function Toast() {
   const { toast, dismissToast } = useAppStore(
     useShallow((s) => ({ toast: s.toast, dismissToast: s.dismissToast })),
   );
+  const level = useMotionLevel(toast.visible);
+  const timing = surfaceTiming(level);
+  const moving = level === 'full';
   // 记住被复制的是哪条消息，换消息后对勾自然失效，不用额外重置
   const [copiedMessage, setCopiedMessage] = useState('');
   const message = t(toast.message);
@@ -30,11 +33,11 @@ export default function Toast() {
     <AnimatePresence>
       {toast.visible && (
         <motion.div
-          className="fixed top-16 left-1/2 z-[var(--z-toast)]"
-          initial={{ opacity: 0, transform: 'translate3d(-50%, -10px, 0) scale(0.98)' }}
-          animate={{ opacity: 1, transform: 'translate3d(-50%, 0, 0) scale(1)' }}
-          exit={{ opacity: 0, transform: 'translate3d(-50%, -8px, 0) scale(0.98)', transition: fadeFast }}
-          transition={springSmooth}
+          className="fixed inset-x-0 top-16 z-[var(--z-toast)] mx-auto w-max origin-top"
+          initial={level === 'off' ? false : { opacity: 0, y: moving ? -6 : 0, scale: moving ? 0.96 : 1 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: moving ? -4 : 0, scale: moving ? 0.985 : 1, transition: timing.exit }}
+          transition={timing.enter}
         >
           <div
             role={toast.type === 'error' ? 'alert' : 'status'}
@@ -47,9 +50,9 @@ export default function Toast() {
             <motion.span
               key={`icon:${toast.type}:${message}`}
               className="app-toast-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
-              initial={{ scale: 0.7, opacity: 0 }}
+              initial={level === 'off' ? false : { scale: moving ? 0.72 : 1, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              transition={{ ...springSmooth, delay: 0.03 }}
+              transition={timing.enter}
               aria-hidden="true"
             >
               <Icon
@@ -64,9 +67,9 @@ export default function Toast() {
             </motion.span>
             <motion.span
               key={`text:${message}`}
-              initial={{ opacity: 0 }}
+              initial={level === 'off' ? false : { opacity: 0 }}
               animate={{ opacity: 1 }}
-              transition={fadeFast}
+              transition={timing.fade}
               className="min-w-0 break-words text-[13px] font-medium leading-5 text-canvas-text"
             >
               {message}
@@ -76,11 +79,7 @@ export default function Toast() {
               onClick={handleCopy}
               aria-label={copied ? t('已复制消息') : t('复制消息')}
               data-tooltip={copied ? t('已复制') : t('复制消息')}
-              className="chat-panel-close-btn ml-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg
-                         text-canvas-text-muted transition-[color,background-color,box-shadow,transform] duration-150
-                         hover:bg-canvas-hover hover:text-canvas-text active:scale-95
-                         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50
-                         motion-reduce:transform-none"
+              className="ui-icon-btn ui-icon-btn--ghost ml-0.5 shrink-0 rounded-lg"
             >
               <Icon icon={copied ? 'mdi:check' : 'mdi:content-copy'} width={15} height={15} aria-hidden="true" />
             </button>

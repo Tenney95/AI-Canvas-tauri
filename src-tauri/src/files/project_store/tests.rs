@@ -1140,6 +1140,107 @@ fn rekey_cloned_project_rekeys_p2_e2_c2_and_preserves_r2_roots() {
 }
 
 #[test]
+fn project_output_history_page_counts_without_loading_all_payloads_and_keeps_ties() {
+    let temp = TempDir::new("history-page");
+    let dir = temp.path().join("project");
+    create_sample_folder_project(&dir, "输出历史分页", "standalone");
+    let (conn, _) = open_connection(&dir, false).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE numbers(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM numbers WHERE i<5001)
+         INSERT INTO output_history(id, canvas_id, node_id, timestamp, payload_json)
+         SELECT printf('h%04d', i), 'a', CASE WHEN i=1 THEN 'target' ELSE 'n' END, 42,
+             json_object('id', printf('h%04d', i), 'timestamp', 42) FROM numbers;
+         INSERT INTO output_history VALUES ('foreign','b','target',43,'{}'),
+             ('older','a','n',41,'{\"id\":\"older\",\"timestamp\":41}');",
+    )
+    .unwrap();
+    let read = |query: serde_json::Value| -> serde_json::Value {
+        let query = serde_json::from_value(query).unwrap();
+        serde_json::from_slice(&execute_read_query(&conn, &query).unwrap()).unwrap()
+    };
+    let count = |id: &str| read(serde_json::json!({"op":"outputHistoryCount", "canvasId":id}));
+    assert_eq!(count("a"), 5003);
+    assert_eq!(count("b"), 1);
+    assert_eq!(count("empty"), 0);
+    let page = |node: Option<&str>, before: serde_json::Value| {
+        read(serde_json::json!({
+            "op":"outputHistoryPage", "canvasId":"a", "nodeId":node, "before":before, "limit":17
+        }))
+    };
+    let first = page(None, serde_json::Value::Null);
+    assert_eq!(first.as_array().unwrap().len(), 17);
+    assert_eq!(first[0]["id"], "h5001");
+    assert_eq!(page(None, first[15].clone())[0], first[16]);
+    let tail = page(None, serde_json::json!({"timestamp":42, "id":"h0001"}));
+    assert_eq!(tail.as_array().unwrap().len(), 2);
+    assert_eq!(tail[0]["id"], "h0000");
+    assert_eq!(tail[1]["id"], "older");
+    let target = page(Some("target"), serde_json::Value::Null);
+    assert_eq!(target.as_array().unwrap().len(), 1);
+    assert_eq!(target[0]["id"], "h0001");
+}
+
+#[test]
+fn project_chat_page_starts_at_latest_and_keeps_legacy_sequence_ties() {
+    let temp = TempDir::new("message-page");
+    let dir = temp.path().join("project");
+    create_sample_folder_project(&dir, "长会话分页", "standalone");
+    let (conn, _) = open_connection(&dir, false).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE numbers(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM numbers WHERE i<5001)
+         INSERT INTO chat_messages(id, conversation_id, sequence, payload_json)
+         SELECT 'm'||i, 'c', i, json_object('id', 'm'||i, 'sequence', i) FROM numbers;
+         INSERT INTO chat_messages(id, conversation_id, sequence, payload_json) VALUES
+            ('y','c',5001,'{\"id\":\"y\"}'), ('z','c',5001,'{\"id\":\"z\"}'),
+            ('other','other',6000,'{\"id\":\"other\"}');",
+    )
+    .unwrap();
+    let page = |before: serde_json::Value, offset: i64, limit: i64| -> serde_json::Value {
+        let query = serde_json::from_value(serde_json::json!({
+            "op": "chatMessagePage", "conversationId": "c", "before": before,
+            "offset": offset, "limit": limit,
+        }))
+        .unwrap();
+        serde_json::from_slice(&execute_read_query(&conn, &query).unwrap()).unwrap()
+    };
+    let first = page(serde_json::Value::Null, 0, 2);
+    assert_eq!(first["total"], 5004);
+    assert_eq!(
+        first["messages"],
+        serde_json::json!([{"id":"z"},{"id":"y"}])
+    );
+    let cursor = serde_json::json!({"sequence": 5001, "id": "y"});
+    // 非活动项目已有只读事务，翻页前新消息到达也不能重复上一页。
+    conn.execute(
+        "INSERT INTO chat_messages(id, conversation_id, sequence, payload_json)
+         VALUES ('new','c',5002,'{\"id\":\"new\"}')",
+        [],
+    )
+    .unwrap();
+    let _read = conn.unchecked_transaction().unwrap();
+    let older = page(cursor.clone(), 0, 2);
+    assert_eq!(older["total"], 5002);
+    assert_eq!(older["messages"][0]["id"], "m5001");
+    assert_eq!(older["messages"][1]["id"], "m5000");
+    assert_eq!(page(cursor.clone(), 5001, 2)["messages"][0]["id"], "m0");
+    assert_eq!(
+        page(cursor, 0, 0),
+        serde_json::json!({"total":5002, "messages":[]})
+    );
+    assert_eq!(
+        page(serde_json::Value::Null, 5005, 1)["messages"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        page(serde_json::Value::Null, 0, 9000)["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5000
+    );
+}
+
+#[test]
 fn project_chat_memories_assets_and_cover_cache_roundtrip() {
     let temp = TempDir::new("portable-data");
     let project_dir = temp.path().join("PortableProject");

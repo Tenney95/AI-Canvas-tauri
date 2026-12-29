@@ -14,17 +14,17 @@
   border: 1px solid transparent;
   border-radius: 10px;
   box-shadow: var(--glass-shadow-menu);
-  transform-origin: top left;
-}
-
-@keyframes ctxFadeIn {
-  from { opacity: 0; transform: scale(0.96) translateY(-4px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .canvas-ctx-menu {
-    animation: ctxFadeIn var(--dur-fast) var(--ease-out-expo);
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) {
+    /* 主菜单的实时矩形用于计算子菜单落点。保持它和整行热区静止。 */
+    & .canvas-ctx-menu { animation: fadeIn var(--transition-base); }
+    & .canvas-ctx-menu.submenu { animation: zoomIn95 var(--transition-pop); }
+    & .canvas-ctx-menu .menu-arrow { transition: transform var(--transition-pop); }
+    & .canvas-ctx-menu .menu-row:is(:hover, .highlight, :focus-visible):not(.disabled, :disabled) .menu-arrow {
+      transform: translateX(2px);
+    }
   }
 }
 
@@ -44,23 +44,18 @@
   background: transparent;
   width: 100%;
   text-align: left;
-  transition: background var(--transition-base), color var(--transition-base);
+  transition: var(--transition-colors);
 }
 
-.canvas-ctx-menu .menu-row:hover {
+.canvas-ctx-menu .menu-row:is(:hover, :focus-visible) {
   background: var(--theme-hover);
   color: var(--theme-text);
+  transition-duration: var(--dur-instant);
 }
 
-.canvas-ctx-menu .menu-row:active {
+.canvas-ctx-menu .menu-row:active:not(.disabled, :disabled) {
   background: var(--brand-alpha-15);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .canvas-ctx-menu .menu-row:active:not(.disabled) {
-    transform: scale(0.985);
-    transition: transform var(--dur-instant) var(--ease-out-quart);
-  }
+  transition-duration: 0s;
 }
 
 .canvas-ctx-menu .menu-row.disabled {
@@ -107,13 +102,6 @@
   height: 1px;
   margin: 4px 8px;
   background: var(--border-subtle);
-}
-
-/* Submenu positioning */
-@media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .canvas-ctx-menu .submenu {
-    animation: ctxFadeIn var(--dur-fast) var(--ease-out-expo);
-  }
 }
 
 /* Submenu hover highlight on parent */

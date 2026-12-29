@@ -4,7 +4,8 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '@iconify/react';
-import { useReducedMotion } from 'framer-motion';
+import { MAX_IMAGE_BATCH_COUNT } from '../../types/aiTypes';
+import { useMotionLevel } from '../../utils/motion';
 import ChatComposerEditor, { type ChatComposerEditorHandle, type ChatComposerReference } from '../chat/ChatComposerEditor';
 import MentionPicker from '../shared/MentionPicker';
 import { ModelMenu, ModelMenuPortal, type ModelPickerGroup } from '../shared/ModelPicker';
@@ -154,7 +155,14 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
   const requestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listId = useId();
   const modelMenuId = useId();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useMotionLevel() !== 'full';
+  const [batchOpen, setBatchOpen] = useState(false);
+  const batchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelHold = useCallback(() => {
+    if (batchTimer.current !== null) clearTimeout(batchTimer.current);
+    batchTimer.current = null;
+  }, []);
+  useEffect(() => cancelHold, [cancelHold]);
   const running = request.phase === 'loading';
   const currentGroup = modelGroups.find((group) => group.items.some((item) => item.value === model));
   const currentModel = currentGroup?.items.find((item) => item.value === model);
@@ -233,11 +241,13 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
     return false;
   };
 
-  const submit = () => {
+  const submit = (count = 1) => {
     if (!value.trim() || !currentModel || running || requestTimer.current !== null) return;
     closePicker();
     closeShortcutMenu();
-    setRequest({ phase: 'loading', message: `正在使用 ${currentModel.label} 模拟生成…` });
+    cancelHold();
+    setBatchOpen(false);
+    setRequest({ phase: 'loading', message: `正在使用 ${currentModel.label} 模拟生成 ${count} 张…` });
     requestTimer.current = setTimeout(() => {
       requestTimer.current = null;
       setRequest({ phase: 'success', message: `${currentModel.label} · 演示完成，已根据提示词与引用生成镜头描述。` });
@@ -249,8 +259,16 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
     : <span className="ui-spinner" role="img" aria-label="生成中" />;
   const sendButton = <button type="button"
     className={`ui-ai-input__icon-btn ui-ai-input__submit prompt-btn prompt-submit-btn${running ? ' is-generating' : ''}${sendDisabled ? ' disabled' : ''}`}
-    disabled={sendDisabled} aria-label={running ? '生成中' : '调用模型生成'} onClick={submit}
-    aria-haspopup="menu" aria-expanded={!!shortcutMenuAnchor} title={`${running ? '生成中' : '调用模型生成'} · 右键设置发送快捷键 · ${shortcutLabel}`}>
+    disabled={sendDisabled} aria-label={running ? '生成中' : '调用模型生成'} onClick={() => { if (!batchOpen) submit(); }}
+    onPointerDown={(event) => {
+      cancelHold();
+      if (event.button === 0 && !sendDisabled) batchTimer.current = setTimeout(() => setBatchOpen(true), 450);
+    }}
+    onPointerUp={cancelHold} onPointerLeave={cancelHold} onPointerCancel={cancelHold}
+    onKeyDown={(event) => {
+      if (event.key === 'ArrowDown') { event.preventDefault(); setBatchOpen(true); }
+    }}
+    aria-haspopup="menu" aria-expanded={!!shortcutMenuAnchor || batchOpen} title={`${running ? '生成中' : '调用模型生成'} · 右键设置发送快捷键 · ${shortcutLabel}`}>
     {running ? (reduceMotion ? generatingFallback : <LazyLoadBoundary label="生成按钮动画" errorFallback={generatingFallback}>
       <Suspense fallback={generatingFallback}><ThinkingOrb state="composing" size={20} aria-label="生成中" /></Suspense>
     </LazyLoadBoundary>) : <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -268,7 +286,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
         </LazyLoadBoundary>
       </div>}
       <div ref={editorWrapRef} className="ui-ai-input__body">
-        <ChatComposerEditor ref={editorRef} value={value} onChange={setValue} onSubmit={submit} referencePresentation={NODE_REFERENCE_PRESENTATION}
+        <ChatComposerEditor ref={editorRef} value={value} onChange={setValue} onSubmit={() => submit()} referencePresentation={NODE_REFERENCE_PRESENTATION}
           submitShortcut={submitShortcut} nodeDisplayIds={NODE_DISPLAY_IDS} onMentionQueryChange={onMentionQueryChange}
           onSlashQueryChange={onSlashQueryChange} onSuggestionKeyDown={handleSuggestionKeyDown}
           suggestionsOpen={!!picker && picker.kind !== 'models'} suggestionListId={listId}
@@ -292,9 +310,13 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
           <button type="button" className="ui-ai-input__icon-btn" aria-label="选择示例 Skill" aria-expanded={picker?.kind === 'skills'} aria-haspopup="listbox" disabled={running}
             onMouseDown={(event) => event.preventDefault()} onClick={() => { openReferences('skills', ''); editorRef.current?.focus(); }}>/</button>
           {value.trim() && !running && <span className="ui-ai-input__shortcut-hint text-[11px] text-canvas-text-muted">{shortcutLabel}</span>}
-          <div className="prompt-submit-wrap" onContextMenu={(event) => {
-            event.preventDefault(); event.stopPropagation(); closePicker(); setShortcutMenuAnchor(event.currentTarget);
-          }}>
+          <div className={`prompt-submit-wrap${batchOpen ? ' batch-open' : ''}`}
+            onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setBatchOpen(false); }}
+            onKeyDown={(event) => { if (event.key === 'Escape') setBatchOpen(false); }}
+            onContextMenu={(event) => {
+              event.preventDefault(); event.stopPropagation(); cancelHold(); setBatchOpen(false);
+              closePicker(); setShortcutMenuAnchor(event.currentTarget);
+            }}>
             {reduceMotion ? sendButton : <LazyLoadBoundary label="AI 输入框金属样例" errorFallback={sendButton}>
               <Suspense fallback={sendButton}>
                 <InputMetalFx className="ui-ai-input__send-metal prompt-send-metal" variant="circle" theme={theme}
@@ -302,6 +324,12 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
                   paused={sendDisabled} normalizeHostStyles={false} innerShadow>{sendButton}</InputMetalFx>
               </Suspense>
             </LazyLoadBoundary>}
+            <div className="image-batch-clip" inert={!batchOpen}>
+              <div className="image-batch-menu" role="menu" aria-label="选择批量生成数量">
+                {Array.from({ length: MAX_IMAGE_BATCH_COUNT - 1 }, (_, i) => <button key={i} type="button" role="menuitem"
+                  className="image-batch-menu-item" onClick={() => submit(i + 2)}>{i + 2}</button>)}
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -325,7 +353,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
     {shortcutMenuAnchor && <SendShortcutMenu anchor={shortcutMenuAnchor} value={submitShortcut} disabled={running}
       onChange={setSubmitShortcut} onClose={closeShortcutMenu} />}
     {request.phase !== 'idle' && <p className="ui-hint break-words" role="status" aria-live="polite">{request.message}</p>}
-    <p className="ui-hint">节点输入演示 · 按 <kbd className="ui-kbd">{shortcutLabel}</kbd> 发送，右键点击发送按钮可更换快捷键。</p>
+    <p className="ui-hint">节点输入演示 · 按 <kbd className="ui-kbd">{shortcutLabel}</kbd> 发送，长按发送按钮可选择模拟数量，右键可更换快捷键。</p>
     <p className="ui-hint">点击模型名称切换模型，输入 @ 或 / 选择素材或 Skill。发送后演示 2.4 秒的思考动效，保留提示词。</p>
   </div>;
 }

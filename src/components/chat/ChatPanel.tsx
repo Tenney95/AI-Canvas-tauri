@@ -25,7 +25,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
+import { drawerTiming, useMotionLevel } from '../../utils/motion';
 import { useShallow } from 'zustand/react/shallow';
 import { openDetachedChatWindow } from '../../services/chat/chatWindowLifecycle';
 import { useAppStore } from '../../store/useAppStore';
@@ -151,7 +152,8 @@ export default function ChatPanel({
   const latestWindowFrame = useRef(windowFrame);
   useLayoutEffect(() => { latestWindowFrame.current = windowFrame; }, [windowFrame]);
   const t = useT();
-  const reduceMotion = useReducedMotion();
+  const motionLevel = useMotionLevel();
+  const reduceMotion = motionLevel !== 'full';
   const {
     chatOpen,
     chatPanelDetached,
@@ -1248,7 +1250,7 @@ export default function ChatPanel({
             className={`chat-panel-root ${detached
               ? 'chat-panel-detached h-screen w-screen flex flex-col overflow-hidden rounded-[16px] border border-canvas-border bg-[var(--glass-panel-bg)] text-canvas-text backdrop-blur-2xl'
               : 'chat-panel fixed z-50 flex flex-col'}`}
-            initial={detached
+            initial={detached || motionLevel === 'off'
               ? false
               : reduceMotion
                 ? { opacity: 0 }
@@ -1259,9 +1261,7 @@ export default function ChatPanel({
               : reduceMotion
                 ? { opacity: 0 }
                 : { x: '100%', opacity: 0 }}
-            transition={reduceMotion
-              ? { duration: 0.12 }
-              : { type: 'spring', visualDuration: 0.35, bounce: 0 }}
+            transition={drawerTiming(motionLevel)}
           >
             {!detached && (
               <PanelResizeHandle
@@ -1354,9 +1354,7 @@ export default function ChatPanel({
                 <motion.div
                   initial={reduceMotion ? { opacity: 0 } : { x: -12, opacity: 0 }}
                   animate={{ x: 0, opacity: 1 }}
-                  transition={reduceMotion
-                    ? { duration: 0.12 }
-                    : { type: 'spring', visualDuration: 0.24, bounce: 0 }}
+                  transition={drawerTiming(motionLevel, true)}
                   className="chat-panel-conversation-list flex-shrink-0 w-full overflow-hidden"
                 >
                   <ConversationList
@@ -1389,9 +1387,7 @@ export default function ChatPanel({
                 <motion.div
                   initial={reduceMotion ? { opacity: 0 } : { x: 12, opacity: 0 }}
                   animate={{ x: 0, opacity: 1 }}
-                  transition={reduceMotion
-                    ? { duration: 0.12 }
-                    : { type: 'spring', visualDuration: 0.24, bounce: 0 }}
+                  transition={drawerTiming(motionLevel, true)}
                   className="chat-panel-chat-area flex-1 flex flex-col min-h-0 min-w-0"
                 >
                   {/* Messages */}

@@ -22,12 +22,13 @@ const driver = vi.hoisted(() => ({
 }));
 vi.mock('react', async () => ({
   ...await vi.importActual<typeof import('react')>('react'),
+  useSyncExternalStore: <T,>(_subscribe: unknown, snapshot: () => T) => snapshot(),
   useRef: <T,>(initial: T) => {
     const index = driver.refIndex++;
     driver.refs[index] ??= { current: initial };
     return driver.refs[index];
   },
-  useEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
+  useLayoutEffect: (effect: () => void | (() => void), deps: readonly unknown[]) => {
     const index = driver.effectIndex++;
     const previous = driver.effects[index];
     if (previous && deps.length === previous.deps.length && deps.every((dep, i) => Object.is(dep, previous.deps[i]))) return;
@@ -38,9 +39,7 @@ vi.mock('react', async () => ({
   },
 }));
 vi.mock('../../src/services/appearance/liquidGlassMode', () => ({ useLiquidGlassEnabled: () => driver.glass }));
-vi.mock('framer-motion', () => ({
-  animate: driver.animate, motion: { button: 'button' }, useReducedMotion: () => driver.reduceMotion,
-}));
+vi.mock('framer-motion', () => ({ animate: driver.animate }));
 import Tabs from '../../src/components/shared/Tabs';
 
 const items = [
@@ -56,7 +55,12 @@ function all(root: unknown): Element[] {
   const element = root as Element;
   return [element, ...all(element.props.children)];
 }
-let list: EventTarget & { clientWidth: number; scrollLeft: number; scrollTo: ReturnType<typeof vi.fn> };
+let list: EventTarget & {
+  clientWidth: number;
+  scrollLeft: number;
+  scrollTo: ReturnType<typeof vi.fn>;
+  toggleAttribute: ReturnType<typeof vi.fn>;
+};
 let content: {
   offsetWidth: number;
   style: { transform: string; removeProperty: ReturnType<typeof vi.fn> };
@@ -65,6 +69,7 @@ let content: {
   querySelectorAll: () => typeof buttons;
 };
 let buttons: Array<{ offsetLeft: number; offsetWidth: number; dataset: { tabValue: string }; focus: ReturnType<typeof vi.fn> }>;
+let indicator: { style: { transform: string }; hidden: boolean; toggleAttribute: ReturnType<typeof vi.fn> };
 let selected: string;
 let observers: Array<{ callback: () => void; observe: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>;
 let tree: unknown;
@@ -76,10 +81,12 @@ function render(props: Partial<TabsProps> = {}) {
   for (const element of all(tree)) {
     if (element.props.role === 'tablist') (element.props.ref as { current: unknown }).current = list;
     if (element.props.className === 'ui-tabs__content') (element.props.ref as { current: unknown }).current = content;
+    if (element.props.className === 'ui-tabs__indicator') (element.props.ref as { current: unknown }).current = indicator;
   }
   driver.pending.splice(0).forEach((effect) => effect());
 }
 function tabs() { return all(tree).filter((element) => element.props.role === 'tab'); }
+function lines() { return all(tree).filter((element) => element.props.className === 'ui-tabs__indicator'); }
 function key(index: number, value: string, extra: Record<string, unknown> = {}) {
   const event = { key: value, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...extra };
   (tabs()[index].props.onKeyDown as (event: unknown) => void)(event);
@@ -91,6 +98,9 @@ beforeEach(() => {
   driver.refs = []; driver.effects = []; driver.pending = []; driver.animations = [];
   driver.glass = false;
   driver.reduceMotion = false;
+  vi.stubGlobal('window', { matchMedia: () => ({ matches: driver.reduceMotion }) });
+  vi.stubGlobal('document', { documentElement: { dataset: {} } });
+  indicator = { style: { transform: '' }, hidden: false, toggleAttribute: vi.fn() };
   onChange.mockReset();
   driver.animate.mockReset().mockImplementation((from: number, to: number, options: Animation['options']) => {
     const animation = { from, to, options, stop: vi.fn() };
@@ -101,7 +111,7 @@ beforeEach(() => {
     offsetLeft: index * 100, offsetWidth: 100, dataset: { tabValue: item.value }, focus: vi.fn(),
   }));
   list = Object.assign(new EventTarget(), {
-    clientWidth: 200, scrollLeft: 0,
+    clientWidth: 200, scrollLeft: 0, toggleAttribute: vi.fn(),
     scrollTo: vi.fn(({ left }: { left: number }) => { list.scrollLeft = left; }),
   });
   content = {
@@ -121,6 +131,94 @@ beforeEach(() => {
 afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 
 describe('公用 Tabs', () => {
+  it('始终只移动同一条指示线，重选和跨项改向不重新创建监听器', () => {
+    list.clientWidth = 500;
+    render({ value: 'project' });
+    expect(lines()).toHaveLength(1);
+    expect(list.toggleAttribute).toHaveBeenCalledWith('data-scrollable', false);
+    expect(lines()[0].props['aria-hidden']).toBe('true');
+    expect(indicator.toggleAttribute).toHaveBeenLastCalledWith('data-travel', false);
+    expect(indicator.style.transform).toBe('translateX(10px) scaleX(0.16)');
+    render({ value: 'nodes' });
+    expect(indicator.style.transform).toBe('translateX(410px) scaleX(0.16)');
+    render({ value: 'creative' });
+    expect(indicator.toggleAttribute).toHaveBeenLastCalledWith('data-travel', true);
+    expect(indicator.style.transform).toBe('translateX(210px) scaleX(0.16)');
+    (tabs()[2].props.onClick as () => void)();
+    expect(indicator.toggleAttribute).toHaveBeenCalledTimes(3);
+    expect(observers).toHaveLength(1);
+    expect(driver.animate).not.toHaveBeenCalled();
+  });
+
+  it('轨道总宽不变时跟随计数和标签宽度，隐藏后恢复不从零宽飞入', () => {
+    render();
+    expect(observers[0].observe).toHaveBeenCalledWith(buttons[2]);
+    buttons[2].offsetLeft += 16;
+    buttons[2].offsetWidth += 20;
+    observers[0].callback();
+    expect(indicator.style.transform).toBe('translateX(226px) scaleX(0.2)');
+    expect(indicator.toggleAttribute).toHaveBeenLastCalledWith('data-travel', false);
+    content.offsetWidth = 0;
+    observers[0].callback();
+    expect(indicator.hidden).toBe(true);
+    content.offsetWidth = 500;
+    observers[0].callback();
+    expect(indicator.hidden).toBe(false);
+    expect(indicator.toggleAttribute).toHaveBeenLastCalledWith('data-travel', false);
+    render({ value: 'unknown' });
+    expect(indicator.hidden).toBe(true);
+  });
+
+  it('非滚动页签改选不触发布局读取，尺寸变化时刷新未选中项的坐标', () => {
+    list.clientWidth = 500;
+    render({ value: 'project' });
+    const offset = vi.fn(() => 216);
+    const width = vi.fn(() => 500);
+    const scroll = vi.fn(() => 0);
+    Object.defineProperty(buttons[2], 'offsetLeft', { get: offset });
+    Object.defineProperty(list, 'clientWidth', { get: width });
+    Object.defineProperty(list, 'scrollLeft', { get: scroll });
+    render({ value: 'nodes' });
+    render({ value: 'project' });
+    expect(width).not.toHaveBeenCalled();
+    expect(scroll).not.toHaveBeenCalled();
+    observers[0].callback();
+    expect(offset).toHaveBeenCalledTimes(1);
+    render({ value: 'creative' });
+    expect(offset).toHaveBeenCalledTimes(1);
+    expect(indicator.style.transform).toBe('translateX(226px) scaleX(0.16)');
+    render({ value: 'project' });
+    key(0, 'Home');
+    expect(indicator.toggleAttribute).toHaveBeenLastCalledWith('data-travel', false);
+  });
+
+  it('键盘选中直接定位，随后点击恢复过渡，玻璃透镜不叠加指示线', () => {
+    render({ value: 'project' });
+    key(0, 'End');
+    render({ value: 'nodes' });
+    expect(indicator.toggleAttribute).toHaveBeenLastCalledWith('data-travel', false);
+    expect(list.scrollLeft).toBe(300);
+    expect(driver.animate).not.toHaveBeenCalled();
+    render({ value: 'ark' });
+    expect(indicator.toggleAttribute).toHaveBeenLastCalledWith('data-travel', true);
+    driver.glass = true;
+    render({ value: 'ark' });
+    expect(lines()).toHaveLength(0);
+  });
+
+  it.each(['appearanceMotion', 'performanceMode'])('%s 变化后中止正在进行的滚动并恢复静态选中态', (key) => {
+    render({ value: 'nodes' });
+    const first = driver.animations[0];
+    first.options.onUpdate(308);
+    document.documentElement.dataset[key] = key === 'performanceMode' ? '' : 'reduced';
+    render();
+    expect(first.stop).toHaveBeenCalled();
+    expect(driver.animations).toHaveLength(1);
+    expect(content.style.transform).toBe('');
+    expect(list.scrollLeft).toBe(150);
+    expect(lines()).toHaveLength(0);
+  });
+
   it('保留零计数、无计数和禁用项，仅当前可用页签进入 Tab 顺序', () => {
     render();
     expect(tabs().map((tab) => tab.props.tabIndex)).toEqual([-1, -1, 0, -1, -1]);
@@ -227,6 +325,7 @@ describe('公用 Tabs', () => {
 
   it('容器缩窄与计数导致的内容宽度变化重新定位，不因相同测量重启动画', () => {
     render();
+    expect(list.toggleAttribute).toHaveBeenCalledWith('data-scrollable', true);
     observers[0].callback();
     expect(driver.animations).toHaveLength(1);
     list.clientWidth = 160;
@@ -237,6 +336,9 @@ describe('公用 Tabs', () => {
     content.offsetWidth = 520;
     observers[0].callback();
     expect(driver.animations[2].to).toBe(190);
+    list.clientWidth = content.offsetWidth;
+    observers[0].callback();
+    expect(list.toggleAttribute).toHaveBeenLastCalledWith('data-scrollable', false);
   });
 
   it('减少动态效果直接定位，禁用 hover/tap 动画；无需滚动时不创建动画', () => {

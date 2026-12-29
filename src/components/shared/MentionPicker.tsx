@@ -6,7 +6,7 @@
  * 卡片走 onMouseDown + preventDefault，避免抢走 contenteditable 的光标。
  */
 import { Icon } from '@iconify/react';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { CharacterCropRect } from '../../types/dramaAssets';
 import { AVATAR_ASPECT, cropImageStyle } from '../character/characterReferencePresentation';
 import ViewportImage from './ViewportImage';
@@ -70,8 +70,6 @@ interface MentionPickerProps {
   mediaAspectRatio?: number;
   /** 可选受控搜索；共享组件不读取宿主 Store 或筛选业务来源。 */
   search?: ExpandableSearchProps;
-  /** 通知锚定容器目标高度；首次测量与过渡结束不动画。 */
-  onHeightChange?: (height: number, animated: boolean) => void;
 }
 
 export default function MentionPicker({
@@ -92,7 +90,6 @@ export default function MentionPicker({
   className = '',
   mediaAspectRatio,
   search,
-  onHeightChange,
 }: MentionPickerProps) {
   const t = useT();
   const hasChipRow = !!leading || (chips?.length ?? 0) > 0;
@@ -101,11 +98,6 @@ export default function MentionPicker({
   const previousGridRef = useRef<{
     tab: string; chip?: string; query: string; expanded: boolean; signature: string; activeKey?: string;
   } | null>(null);
-  const pickerRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const measuredHeightRef = useRef<number | null>(null);
-  const heightCallbackRef = useRef(onHeightChange);
-  const [height, setHeight] = useState<number | undefined>(undefined);
   const previewSources = JSON.stringify(items.map((item) => [item.key, item.audioPreviewUrl]));
   const { playingId: playingKey, error: previewError, toggle: togglePreview } = useCharacterVoicePreview(
     `${activeTab}\n${previewSources}`,
@@ -113,39 +105,6 @@ export default function MentionPicker({
   );
   const searchQuery = search?.value ?? '';
   const searchExpanded = search?.expanded ?? false;
-
-  useLayoutEffect(() => {
-    heightCallbackRef.current = onHeightChange;
-  }, [onHeightChange]);
-
-  useLayoutEffect(() => {
-    const picker = pickerRef.current;
-    const content = contentRef.current;
-    if (!picker || !content || typeof ResizeObserver === 'undefined') return;
-    const reducedMotion = typeof window === 'undefined' ? undefined : window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const measure = () => {
-      // 内层不随动画外层压缩，避免测量自身过渡产生 ResizeObserver 反馈循环。
-      const nextHeight = content.offsetHeight + picker.offsetHeight - picker.clientHeight;
-      const previousHeight = measuredHeightRef.current;
-      if (nextHeight <= 0 || nextHeight === previousHeight) return;
-      measuredHeightRef.current = nextHeight;
-      setHeight(nextHeight);
-      heightCallbackRef.current?.(nextHeight, previousHeight !== null && !reducedMotion?.matches);
-    };
-    const handleMotionChange = () => {
-      if (reducedMotion?.matches && measuredHeightRef.current !== null) {
-        heightCallbackRef.current?.(measuredHeightRef.current, false);
-      }
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(content);
-    reducedMotion?.addEventListener('change', handleMotionChange);
-    return () => {
-      observer.disconnect();
-      reducedMotion?.removeEventListener('change', handleMotionChange);
-    };
-  }, []);
 
   useLayoutEffect(() => {
     const previous = previousGridRef.current;
@@ -174,15 +133,9 @@ export default function MentionPicker({
   }, [activeKey, activeTab, activeChip, previewSources, searchQuery, searchExpanded]);
 
   return (
-    <div ref={pickerRef} className={`mention-picker nowheel nodrag nopan ${className}`}
-      style={height === undefined ? undefined : { height }}
-      data-reference-preview-open={search?.expanded ? '' : undefined}
-      onTransitionEnd={(event) => {
-        if (event.target === event.currentTarget && event.propertyName === 'height' && measuredHeightRef.current !== null) {
-          heightCallbackRef.current?.(measuredHeightRef.current, false);
-        }
-      }}>
-      <div ref={contentRef} className="mention-picker-content">
+    <div className={`mention-picker nowheel nodrag nopan ${className}`}
+      data-reference-preview-open={search?.expanded ? '' : undefined}>
+      <div className="mention-picker-content">
       {(tabs.length > 1 || search) && (
         <div className={`mention-picker-header${search ? ' has-search' : ''}${search?.expanded ? ' is-searching' : ''}`}>
           {tabs.length > 1 && (

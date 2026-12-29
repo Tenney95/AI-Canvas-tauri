@@ -132,118 +132,86 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 批量发送展开时额外占宽，保留换行空间，避免挤出面板。 */
-.ai-dialog-float .prompt-footer:has(.batch-open),
-.ai-dialog-float .prompt-footer-tools:has(.batch-open) {
-  flex-wrap: wrap;
-}
+/* 数量菜单覆盖输入区，发送按钮与相邻工具始终保留原有位置。 */
 .prompt-submit-wrap {
   position: relative;
   display: flex;
-  justify-content: flex-start;
+  justify-content: center;
   align-items: center;
+  flex: 0 0 32px;
   width: 32px;
   height: 32px;
-  box-sizing: border-box;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  transition:
-    width var(--dur-slow) var(--ease-out-expo),
-    border-color var(--transition-base),
-    background var(--transition-base),
-    box-shadow var(--transition-smooth);
 }
-.prompt-submit-wrap.batch-open {
-  width: 215px;
-  border-color: var(--theme-border);
+.image-batch-clip {
+  position: absolute;
+  z-index: 10;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: max-content;
+  max-width: min(180px, calc(100cqi - 24px));
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: right bottom;
+}
+.batch-open .image-batch-clip {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+.image-batch-menu {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px;
+  max-height: min(112px, 40vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--theme-border);
+  border-radius: var(--ui-radius-md);
   background: var(--theme-surface);
   box-shadow: 0 8px 24px var(--black-alpha-30);
 }
-.image-batch-clip {
-  overflow: hidden;
-  width: 0;
-  height: 100%;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  transition: width var(--dur-slow) var(--ease-out-expo);
-}
-.batch-open .image-batch-clip {
-  width: 181px;
-}
-.image-batch-menu {
-  display: flex;
-  flex: 0 0 181px;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  height: 100%;
-  padding: 0 4px;
-  box-sizing: border-box;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(10px);
-  transition: opacity var(--dur-fast) var(--ease-out-expo), transform var(--dur-normal) var(--ease-out-expo);
-}
-.batch-open .image-batch-menu {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(0);
-  transition-delay: 40ms;
-}
 .image-batch-menu-item {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
+  height: 30px;
+  flex: 0 0 30px;
   padding: 0;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--ui-radius-sm);
   background: transparent;
   color: var(--theme-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   cursor: var(--cursor-pointer, pointer);
-  opacity: 0;
-  transform: translateX(6px) scale(0.82);
-  transition:
-    opacity var(--dur-fast) var(--ease-out-expo),
-    color var(--transition-base),
-    background var(--transition-base),
-    transform var(--dur-normal) var(--ease-spring);
-}
-.batch-open .image-batch-menu-item {
-  opacity: 1;
-  transform: translateX(0) scale(1);
-}
-/* 错峰只做点缀：每档 20ms，整套展开控制在约 260ms 内。 */
-.batch-open .image-batch-menu-item:nth-child(1) { transition-delay: 50ms; }
-.batch-open .image-batch-menu-item:nth-child(2) { transition-delay: 70ms; }
-.batch-open .image-batch-menu-item:nth-child(3) { transition-delay: 90ms; }
-.batch-open .image-batch-menu-item:nth-child(4) { transition-delay: 110ms; }
-.batch-open .image-batch-menu-item:nth-child(5) { transition-delay: 130ms; }
-.batch-open .image-batch-menu-item:nth-child(6) { transition-delay: 150ms; }
-.batch-open .image-batch-menu-item:nth-child(7) { transition-delay: 170ms; }
-.prompt-submit-wrap.batch-open .prompt-submit-btn {
-  flex: 0 0 30px;
 }
 .image-batch-menu-item:hover,
 .image-batch-menu-item:focus-visible,
 .image-batch-menu-item.active {
   background: var(--brand-alpha-15);
   color: var(--brand-light);
-  outline: none;
 }
-.image-batch-menu-item:active {
-  transform: scale(0.9);
+.image-batch-menu-item:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .prompt-submit-wrap,
-  .image-batch-clip,
-  .image-batch-menu,
-  .image-batch-menu-item {
-    transition-duration: 0.01ms;
-    transition-delay: 0ms;
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) {
+    .image-batch-clip {
+      transform: translateY(5px) scale(0.94);
+      transition: opacity var(--transition-base), transform var(--transition-base), visibility 0s linear var(--dur-fast);
+    }
+    .batch-open .image-batch-clip {
+      transform: none;
+      transition: opacity var(--transition-base), transform var(--transition-pop);
+    }
+    .image-batch-menu-item {
+      transition: var(--transition-colors), transform var(--transition-release);
+    }
+    .image-batch-menu-item:active {
+      transform: scale(0.93);
+      transition: var(--transition-colors), transform var(--transition-press);
+    }
   }
 }
 .prompt-submit-btn.is-generating,

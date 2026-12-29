@@ -6,7 +6,7 @@ import { useAppVersion } from '../hooks/useAppVersion';
 import { createPortal } from 'react-dom';
 import type { JSX } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { fadeFast } from '../utils/motion';
+import { fadeFast, surfaceTiming, useMotionLevel } from '../utils/motion';
 import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, generateId } from '../store/useAppStore';
@@ -45,6 +45,17 @@ const SIDEBAR_MENU_MOTION = {
   exit: SIDEBAR_MENU_HIDDEN,
   transition: fadeFast,
 };
+
+function useSidebarMenuMotion(open: boolean) {
+  const level = useMotionLevel(open);
+  if (level === 'full') return SIDEBAR_MENU_MOTION;
+  return {
+    initial: level === 'off' ? false as const : { opacity: 0 },
+    animate: { opacity: 1, transform: 'none' },
+    exit: { opacity: 0 },
+    transition: surfaceTiming(level).fade,
+  };
+}
 
 /**
  * Sidebar 侧边栏面板 — 左侧节点类型列表、上传入口、项目切换、拖拽添加节点
@@ -150,6 +161,7 @@ function NodePicker({
       installedPlugins: s.installedPlugins,
     })),
   );
+  const menuMotion = useSidebarMenuMotion(nodePickerOpen);
   const pickerRef = useRef<HTMLDivElement>(null);
   const pluginNodes = getAvailablePluginNodes(installedPlugins);
 
@@ -199,7 +211,7 @@ function NodePicker({
           className="node-picker"
           onMouseEnter={onEnter}
           onMouseLeave={onLeave}
-          {...SIDEBAR_MENU_MOTION}
+          {...menuMotion}
         >
       <div className="menu-section">
         <span className="menu-title">{t('画布自由生成')}</span>
@@ -283,6 +295,7 @@ function AvatarMenu() {
       setHelpOpen: s.setHelpOpen,
     })),
   );
+  const menuMotion = useSidebarMenuMotion(avatarMenuOpen);
   const menuRef = useRef<HTMLDivElement>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   /** 「关于」里连点 logo 的计数与重置计时器；纯交互状态，不参与渲染所以用 ref */
@@ -369,7 +382,7 @@ function AvatarMenu() {
         <motion.div
           ref={menuRef}
           className="avatar-menu"
-          {...SIDEBAR_MENU_MOTION}
+          {...menuMotion}
         >
           <AnimatedButton
             type="button"

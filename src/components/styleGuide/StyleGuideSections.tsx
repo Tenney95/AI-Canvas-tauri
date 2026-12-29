@@ -1103,7 +1103,7 @@ function ScrollbarsSection() {
         </div>
       </Demo>
       <Demo label="嵌套滚动、双轴与可变尺寸" code={'<div className="ui-scroll h-80">内容</div>\n<div className="ui-scroll ui-scroll--both h-40">内容</div>'}>
-        <p className="ui-hint mb-2">分别向下和向右滚动子容器，再滚动父容器，观察滑块是否跟随并在边缘裁剪。开启液体玻璃后，按住横向或纵向滑块，观察它向内鼓起、松手回弹。拖动文本框右下角可调整高度。</p>
+        <p className="ui-hint mb-2">向下或向右滚动子容器。悬停时滑块从 3px 向内加粗到 5px，拖动区域保持 8px。开启液体玻璃后，按住滑块观察它向内鼓起、松手回弹。滚动父容器检查边缘裁剪，拖动文本框右下角调整高度。</p>
         <div
           role="region"
           aria-label="滚动条父容器"

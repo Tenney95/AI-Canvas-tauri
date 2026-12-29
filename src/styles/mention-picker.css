@@ -13,7 +13,6 @@
   border: 1px solid var(--theme-border);
   border-radius: 16px;
   box-shadow: 0 20px 48px var(--black-alpha-50);
-  transition: height var(--transition-smooth);
 }
 .mention-picker-content {
   display: flex;
@@ -25,9 +24,10 @@
   gap: 8px;
   padding: 8px;
 }
-/* 定位采用内容目标高度，与外框高度同速过渡，避免逐帧重新翻转弹出方向。 */
-.mention-dropdown.is-resizing {
-  transition: top var(--transition-smooth);
+/* 只在打开时过渡内层，外层保留光标定位与自然尺寸。 */
+@keyframes mention-picker-enter {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: none; }
 }
 
 /* 分段 Tab */
@@ -42,7 +42,6 @@
 .mention-picker-header .mention-picker-tabs {
   min-width: 0;
   flex: 1;
-  transition: opacity var(--transition-smooth), transform var(--transition-smooth), visibility var(--transition-smooth);
 }
 .mention-picker-header.has-search {
   overflow: hidden;
@@ -64,7 +63,6 @@
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translateX(-100%);
 }
 .mention-picker-header .mention-picker-search {
   position: absolute;
@@ -117,12 +115,24 @@
   font-weight: 500;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) {
+    .mention-dropdown > .mention-picker {
+      animation: mention-picker-enter var(--transition-base);
+    }
+    .mention-picker-header .mention-picker-tabs {
+      transition: opacity var(--transition-base), transform var(--transition-smooth), visibility var(--transition-base);
+    }
+    .mention-picker-header.is-searching .mention-picker-tabs { transform: translateX(-8px); }
+    .mention-picker-card { transition: transform var(--transition-release); }
+    .mention-picker-card:active:not(:disabled) {
+      transform: scale(0.97);
+      transition: transform var(--transition-press);
+    }
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .mention-picker,
-  .mention-dropdown.is-resizing,
-  .mention-picker-header.has-search,
-  .mention-picker-header .mention-picker-tabs { transition: none; }
-  .mention-picker-header.is-searching .mention-picker-tabs { transform: none; }
+  .mention-picker-header.has-search { transition: none; }
 }
 
 /* 筛选芯片 */
@@ -190,9 +200,7 @@
   border: none;
   cursor: var(--cursor-pointer, pointer);
   text-align: center;
-  transition: transform var(--dur-fast) var(--ease-out-quart);
 }
-.mention-picker-card:active:not(:disabled) { transform: scale(0.97); }
 .mention-picker-card:disabled { opacity: 0.45; cursor: var(--cursor-not-allowed, not-allowed); }
 
 .mention-picker-card-media {

@@ -42,7 +42,7 @@
   border-radius: 9999px;
   background: color-mix(in srgb, var(--scrollbar-thumb) 76%, transparent);
   content: '';
-  transition: width var(--transition-base), height var(--transition-base), background var(--transition-base);
+  transition: transform var(--transition-base), background-color var(--transition-base);
 }
 
 .ui-scrollbar__thumb.is-visible {
@@ -73,17 +73,19 @@
   height: var(--overlay-scrollbar-size, 36px);
 }
 
-/* 视觉宽度随命中区缩放，屏幕上常态 3px，悬停和拖动时 5px，命中区保持 8px。 */
+/* 伪元素按 5px 排版，贴住外沿向内缩至 3px。实际命中区始终保持 8px。 */
 .ui-scrollbar__thumb--vertical::before {
   top: 0;
   right: 0;
-  width: 37.5%;
+  width: 62.5%;
   height: 100%;
+  transform-origin: right center;
+  transform: scaleX(0.6);
 }
 
 .ui-scrollbar__thumb--vertical:hover::before,
 .ui-scrollbar__thumb--vertical.is-dragging::before {
-  width: 62.5%;
+  transform: scaleX(1);
 }
 
 .ui-scrollbar__thumb--horizontal {
@@ -95,10 +97,12 @@
   right: 0;
   bottom: 0;
   width: 100%;
-  height: 37.5%;
+  height: 62.5%;
+  transform-origin: center bottom;
+  transform: scaleY(0.6);
 }
 
 .ui-scrollbar__thumb--horizontal:hover::before,
 .ui-scrollbar__thumb--horizontal.is-dragging::before {
-  height: 62.5%;
+  transform: scaleY(1);
 }

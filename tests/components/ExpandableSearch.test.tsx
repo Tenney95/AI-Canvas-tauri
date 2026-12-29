@@ -206,47 +206,19 @@ function flushLayout() {
   return hooks.layoutEffects.splice(0).map((effect) => effect());
 }
 
-describe('引用资源弹窗尺寸过渡', () => {
-  it('首次定位不动画，内容增高只通知一次，根高度过渡结束和卸载正确收尾', () => {
-    let notifyResize = () => {};
+describe('引用资源弹窗尺寸', () => {
+  it('切换内容时保留自然尺寸，定位由宿主监听一次，不创建内层尺寸订阅', () => {
     const observe = vi.fn();
-    const disconnect = vi.fn();
-    class FakeResizeObserver {
-      constructor(callback: () => void) { notifyResize = callback; }
-      observe = observe;
-      disconnect = disconnect;
-    }
-    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    vi.stubGlobal('ResizeObserver', class { observe = observe; });
     try {
-      const onHeightChange = vi.fn();
-      const tree = MentionPicker({
-        tabs: [], activeTab: 'nodes', onTabChange: () => {}, items: [], onHeightChange,
-      });
-      const picker = { offsetHeight: 286, clientHeight: 284 };
-      const content = { offsetHeight: 284 };
-      const inner = elements(tree).find((node) => node.props.className === 'mention-picker-content')!;
-      (tree.props.ref as { current: unknown }).current = picker;
-      (inner.props.ref as { current: unknown }).current = content;
-      const cleanups = flushLayout();
-      expect(observe).toHaveBeenCalledExactlyOnceWith(content);
-      expect(onHeightChange).toHaveBeenCalledExactlyOnceWith(286, false);
-
-      content.offsetHeight = 500;
-      notifyResize();
-      expect(onHeightChange).toHaveBeenLastCalledWith(502, true);
-      expect(onHeightChange).toHaveBeenCalledTimes(2);
-      notifyResize();
-      expect(onHeightChange).toHaveBeenCalledTimes(2);
-
-      invoke(tree, 'onTransitionEnd', { target: content, currentTarget: picker, propertyName: 'height' });
-      invoke(tree, 'onTransitionEnd', { target: picker, currentTarget: picker, propertyName: 'opacity' });
-      expect(onHeightChange).toHaveBeenCalledTimes(2);
-      invoke(tree, 'onTransitionEnd', { target: picker, currentTarget: picker, propertyName: 'height' });
-      expect(onHeightChange).toHaveBeenLastCalledWith(502, false);
-      expect(onHeightChange).toHaveBeenCalledTimes(3);
-
-      cleanups.forEach((cleanup) => { if (typeof cleanup === 'function') cleanup(); });
-      expect(disconnect).toHaveBeenCalledOnce();
+      for (const keys of [[], ['first'], ['first', 'second'], []]) {
+        const tree = renderPicker(keys);
+        flushLayout();
+        expect(tree.props.style?.height).toBeUndefined();
+        expect(tree.props.onTransitionEnd).toBeUndefined();
+        expect(elements(tree).filter((item) => item.props.role === 'option')).toHaveLength(keys.length);
+      }
+      expect(observe).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }

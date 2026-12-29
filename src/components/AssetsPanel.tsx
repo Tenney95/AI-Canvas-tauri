@@ -25,7 +25,7 @@ import {
 import { createPortal } from 'react-dom';
 import { Icon } from '@iconify/react';
 import { Cloud, Link2, RefreshCw } from 'lucide-react';
-import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { listTopLevelProjects, listEpisodes, projectMemoryOwnerId, seriesOwnerId } from '../store/store.utils';
@@ -44,6 +44,7 @@ import { copyFile, copyText } from '../services/clipboardService';
 import { loadAssetImageDetails } from '../services/assetImageDetails';
 import { loadAssetVideoHistory } from '../services/assetVideoDetails';
 import { getAssetLastUsedTimes } from '../services/indexedDbService';
+import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 import { prepareDragIcon } from '../utils/assetDrag';
 import { ALL_CATEGORIES, CATEGORY_ICONS, shortFolderName } from '../utils/assetFormat';
 import { sortAssetFiles } from '../utils/assetSort';
@@ -54,7 +55,7 @@ import PanelResizeHandle from './shared/PanelResizeHandle';
 import PopupCloseButton from './shared/PopupCloseButton';
 import Select from './shared/Select';
 import Tabs, { type TabItem } from './shared/Tabs';
-import { springSmooth, fadeFast } from '../utils/motion';
+import { drawerTiming, surfaceTiming, useMotionLevel } from '../utils/motion';
 import { countUnreadDramaAssets } from '../store/store.dramaAssets';
 import { distributeToColumns } from './assets/waterfallColumns';
 import { getNodeTypeConfig, type AssetSortBy, type AssetSortOrder } from '../types';
@@ -104,15 +105,11 @@ function normalizeWaterfallColumns(value: number | undefined): number {
 }
 
 const backdropVariants = { hidden: { opacity: 0 }, visible: { opacity: 1 } };
-const panelVariants = {
-  hidden: { opacity: 0, scale: 0.95, y: 20 },
-  visible: { opacity: 1, scale: 1, y: 0, transition: springSmooth },
-  exit: { opacity: 0, scale: 0.95, y: 20, transition: fadeFast },
-};
 
 export default function AssetsPanel() {
   useT();
-  const reduceMotion = useReducedMotion();
+  const motionLevel = useMotionLevel();
+  const reduceMotion = motionLevel !== 'full';
   const macWindowControls = isTauriEnv() && typeof navigator !== 'undefined'
     && /Macintosh|Mac OS X/.test(navigator.userAgent);
   const {
@@ -383,22 +380,15 @@ export default function AssetsPanel() {
   }, [setAssetsPanelOpen, setRepairTarget]);
 
   const handleLocateNode = useCallback((nodeId: string) => {
-    const focusNode = () => {
-      const state = useAppStore.getState();
-      if (state.currentProjectId !== currentProjectId) return;
-      if (!state.nodes.some((node) => node.id === nodeId)) {
-        toast('节点已不存在');
-        return;
-      }
-      // 与历史记录共用画布定位与放大回弹；左侧面板保留，方便连续查看。
-      window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId, pulse: true } }));
-    };
-    if (isDrawer) {
-      focusNode();
-    } else {
-      handleClose();
-      setTimeout(focusNode, 300);
+    const state = useAppStore.getState();
+    if (state.currentProjectId !== currentProjectId) return;
+    if (!getCanvasNodeById(state.nodes, nodeId)) {
+      toast('节点已不存在');
+      return;
     }
+    // 关闭与镜头移动同时开始，抽屉保留供连续定位。
+    if (!isDrawer) handleClose();
+    window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId, pulse: true } }));
   }, [currentProjectId, handleClose, isDrawer, toast]);
 
   const handleSelectFolder = useCallback((selection: AssetFolderSelection) => {
@@ -701,9 +691,9 @@ export default function AssetsPanel() {
   }, [setDramaAssetsPanelOpen]);
 
   // 与右侧助手面板保持相同的弹簧节奏，左侧抽屉镜像进退方向。
-  const drawerTransition = reduceMotion
-    ? { duration: 0.12 }
-    : { type: 'spring' as const, visualDuration: 0.35, bounce: 0 };
+  const drawerTransition = drawerTiming(motionLevel);
+  const timing = surfaceTiming(motionLevel);
+  const hiddenPanel = { opacity: 0, scale: reduceMotion ? 1 : 0.975, y: reduceMotion ? 0 : 10 };
   // 关闭时保留 AnimatePresence，让面板完成退场后再卸载。
   const panel = (
     <AnimatePresence>
@@ -713,8 +703,8 @@ export default function AssetsPanel() {
             data-tauri-drag-region
             className="assets-panel-backdrop"
             variants={backdropVariants}
-            initial="hidden" animate="visible" exit="hidden"
-            transition={{ duration: 0.2 }}
+            initial={motionLevel === 'off' ? false : 'hidden'} animate="visible" exit="hidden"
+            transition={timing.fade}
             onClick={handleClose}
           />}
           <div
@@ -729,14 +719,18 @@ export default function AssetsPanel() {
               aria-modal={isDrawer || isPage ? undefined : true}
               variants={isPage ? {
                 hidden: { opacity: 0 },
-                visible: { opacity: 1, transition: { duration: 0.12 } },
+                visible: { opacity: 1, transition: timing.fade },
                 exit: { opacity: 0, transition: { duration: 0 } },
               } : isDrawer ? {
                 hidden: { opacity: 0, x: reduceMotion ? 0 : '-100%' },
                 visible: { opacity: 1, x: 0, transition: drawerTransition },
                 exit: { opacity: 0, x: reduceMotion ? 0 : '-100%', transition: drawerTransition },
-              } : panelVariants}
-              initial="hidden" animate="visible" exit="exit"
+              } : {
+                hidden: hiddenPanel,
+                visible: { opacity: 1, scale: 1, y: 0, transition: timing.enter },
+                exit: { ...hiddenPanel, transition: timing.exit },
+              }}
+              initial={motionLevel === 'off' ? false : 'hidden'} animate="visible" exit="exit"
               onClick={(e) => e.stopPropagation()}
             >
               {isDrawer && (
@@ -1143,10 +1137,10 @@ export default function AssetsPanel() {
                 {toastMsg && (
                   <motion.div
                     className="assets-toast"
-                    initial={{ opacity: 0, y: 12, scale: 0.92 }}
+                    initial={motionLevel === 'off' ? false : hiddenPanel}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -8, scale: 0.92, transition: fadeFast }}
-                    transition={springSmooth}
+                    exit={{ opacity: 0, y: reduceMotion ? 0 : -6, transition: timing.exit }}
+                    transition={timing.enter}
                   >
                     {translate(toastMsg)}
                   </motion.div>
@@ -1162,7 +1156,7 @@ export default function AssetsPanel() {
   // 关闭 Action 会重置展示模式；保留上次打开的动效宿主，避免退场被中断。
   // 局部覆盖性能模式，仍尊重系统减少动态效果设置。
   const presentationPanel = motionMode === 'page' ? panel : motionMode === 'drawer'
-    ? <MotionConfig reducedMotion="user" transition={drawerTransition}>{panel}</MotionConfig>
+    ? <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'} transition={drawerTransition}>{panel}</MotionConfig>
     : createPortal(panel, document.body);
   const handleAssetRenamed = (previous: AssetFileEntry, next: AssetFileEntry) => {
     if (fileScopeRef.current !== previewScope || !useAppStore.getState().assetsPanelOpen

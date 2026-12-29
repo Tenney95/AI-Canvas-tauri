@@ -9,7 +9,7 @@ import type { ChatConversationRecord, ChatMessageRecord } from '../indexedDb/cha
 import type { AgentTaskRecord } from '../indexedDb/agentTaskRepository';
 import type { ProjectMemoryRecord } from '../indexedDbService';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
-import type { HistoryRecord } from '../indexedDb/outputHistoryRepository';
+import type { HistoryPageCursor, HistoryRecord } from '../indexedDb/outputHistoryRepository';
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import type { CanvasContext } from '../../types/project';
 import type { AgentTeamProfile, AgentTeamRun, AssistantExecutionSelection } from '../../types/agentTeam';
@@ -19,6 +19,7 @@ import { normalizeConversationWorkbenchTarget } from '../chat/workbenchConversat
 import { validateNativeVideoEditorRecord } from '../videoEditorRecordValidation';
 import { configValuesEqual } from '../configPatch';
 import { projectStoreCommit, projectStoreRead } from './client';
+import type { ChatMediaSnapshot } from './types';
 import {
   isFolderStoreEnabled,
   rememberFolderConversationOwner,
@@ -373,24 +374,27 @@ export async function folderGetConversationMessages(
   before?: Pick<ChatMessageRecord, 'sequence' | 'id'>,
 ): Promise<{ messages: ChatMessageRecord[]; total: number }> {
   rememberFolderConversationOwner(conversationId, ownerProjectId);
-  const all = await projectStoreRead<ChatMessageRecord[]>(
-    ownerProjectId,
-    { op: 'chatMessages', conversationId, limit: 5000 },
-    { binary: false },
-  );
-  // 对齐 IDB index.openCursor(range, 'prev')：按 sequence 降序，同 sequence 按 id 降序。
-  const desc = [...all]
-    .filter((item) => !before || item.sequence < before.sequence || (item.sequence === before.sequence && item.id < before.id))
-    .sort((a, b) => (b.sequence - a.sequence) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-  const total = desc.length;
-  const start = offset > 0 ? Math.ceil(offset) : 0;
-  if (!(limit > 0) || start >= total) {
-    return { messages: [], total };
+  const start = offset > 0 ? Math.min(Math.ceil(offset), Number.MAX_SAFE_INTEGER) : 0;
+  const requested = limit > 0 ? Math.ceil(limit) : 0;
+  // 调用方可能直接传整条消息。只传游标，避免重复序列化正文和附件。
+  const read = (cursor: typeof before, skip: number, size: number) =>
+    projectStoreRead<{ messages: ChatMessageRecord[]; total: number }>(ownerProjectId, {
+      op: 'chatMessagePage',
+      conversationId,
+      ...(cursor ? { before: { sequence: cursor.sequence, id: cursor.id } } : {}),
+      offset: skip,
+      limit: Math.min(size, 5000),
+    }, { binary: false });
+  const page = await read(before, start, requested);
+  const target = Math.min(requested, page.total - start);
+  while (page.messages.length < target) {
+    const last = page.messages.at(-1);
+    if (!last) break;
+    const next = await read(last, 0, target - page.messages.length);
+    if (!next.messages.length) break;
+    page.messages.push(...next.messages);
   }
-  return {
-    messages: desc.slice(start, start + limit),
-    total,
-  };
+  return page;
 }
 
 export async function folderPutChatMessageDirect(
@@ -417,15 +421,16 @@ export async function folderPutChatMessage(
   record: ChatMessageRecord,
 ): Promise<number> {
   rememberFolderConversationOwner(record.conversationId, ownerProjectId);
-  const existing = await projectStoreRead<ChatMessageRecord[]>(
+  const { messages, maxSequence } = await projectStoreRead<ChatMediaSnapshot>(
     ownerProjectId,
-    { op: 'chatMessages', conversationId: record.conversationId, limit: 5000 },
+    { op: 'chatMediaSnapshot', conversationId: record.conversationId, messageIds: [record.id] },
     { binary: false },
   );
-  const prev = existing.find((item) => item.id === record.id);
-  const sequence = prev
-    ? prev.sequence
-    : existing.reduce((max, item) => Math.max(max, item.sequence), -1) + 1;
+  const prev = messages[0];
+  if (prev && (prev.id !== record.id || prev.conversationId !== record.conversationId)) {
+    throw new Error('原生消息持久归属冲突');
+  }
+  const sequence = prev?.sequence ?? maxSequence + 1;
   const saved: ChatMessageRecord = {
     ...record,
     sequence,
@@ -748,6 +753,24 @@ export async function folderQueryOutputHistory(
     },
     { binary: false },
   );
+}
+
+export function folderReadOutputHistoryPage(
+  ownerProjectId: string,
+  canvasId: string,
+  limit: number,
+  before: HistoryPageCursor | null,
+  nodeId?: string,
+): Promise<HistoryRecord[]> {
+  return projectStoreRead<HistoryRecord[]>(ownerProjectId, {
+    op: 'outputHistoryPage', canvasId, limit,
+    ...(before ? { before: { timestamp: before.timestamp, id: before.id } } : {}),
+    ...(nodeId !== undefined ? { nodeId } : {}),
+  }, { binary: false });
+}
+
+export function folderCountOutputHistory(ownerProjectId: string, canvasId: string): Promise<number> {
+  return projectStoreRead<number>(ownerProjectId, { op: 'outputHistoryCount', canvasId }, { binary: false });
 }
 
 export async function folderDeleteOutputHistoryIds(

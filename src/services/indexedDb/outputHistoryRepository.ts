@@ -13,7 +13,7 @@ import type { ProjectWriteOp } from '../projectStore/types';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import {
   folderPutOutputHistory, folderOutputHistoryWrite,
-  folderQueryOutputHistory,
+  folderCountOutputHistory, folderQueryOutputHistory, folderReadOutputHistoryPage,
   resolvePortableScopeOwner,
 } from '../projectStore/folderDomainRepository';
 
@@ -548,6 +548,32 @@ export async function deleteHistoryEntryFromDb(projectId: string, id: string): P
   });
 }
 
+/** 保留与 IndexedDB 一致的 Unicode 关键词匹配，收到足够的命中项就停止读取。 */
+async function readFolderHistory(
+  owner: string,
+  canvasId: string,
+  options: { query?: HistoryQuery; cursor?: HistoryPageCursor | null; take?: number; nodeId?: string },
+): Promise<HistoryRecord[]> {
+  const { query = {}, take = Infinity, nodeId } = options;
+  const filtering = Boolean(query.nodeType || query.search?.trim());
+  const records: HistoryRecord[] = [];
+  let before = options.cursor ?? null;
+  while (records.length < take) {
+    const size = Math.min(256, Math.max(filtering ? 64 : 1, take - records.length));
+    const batch = await folderReadOutputHistoryPage(owner, canvasId, size, before, nodeId);
+    for (const record of batch) {
+      if (filtering && !matchesHistoryQuery(record, query)) continue;
+      records.push(record);
+      if (records.length === take) return records;
+    }
+    if (batch.length < size) break;
+    const last = batch[batch.length - 1];
+    if (before && last.id === before.id) throw new Error('输出历史分页游标未前进');
+    before = { timestamp: last.timestamp, id: last.id };
+  }
+  return records;
+}
+
 /** 按时间倒序读取一页历史；筛选在游标扫描期间完成，不保留未命中记录。 */
 export async function getHistoryEntriesPage(
   projectId: string,
@@ -558,17 +584,10 @@ export async function getHistoryEntriesPage(
   await syncNativeHistory(projectId);
   const folderOwner = resolvePortableScopeOwner(projectId);
   if (folderOwner) {
-    const raw = await folderQueryOutputHistory(folderOwner, {
-      canvasId: projectId,
-      ...(cursor ? { beforeTimestamp: cursor.timestamp + 1 } : {}),
-      limit: 5000,
-    });
-    const sorted = [...raw]
-      .filter((record) => !cursor || record.timestamp < cursor.timestamp || (record.timestamp === cursor.timestamp && record.id < cursor.id))
-      .sort((a, b) => (b.timestamp - a.timestamp) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
-      .filter((record) => matchesHistoryQuery(record, query));
-    const hasMore = sorted.length > limit;
-    const pageRecords = sorted.slice(0, limit);
+    const size = limit > 0 ? Math.ceil(limit) : 0;
+    const pageRecords = await readFolderHistory(folderOwner, projectId, { cursor, query, take: size + 1 });
+    const hasMore = pageRecords.length > size;
+    if (hasMore) pageRecords.pop();
     const last = pageRecords.at(-1);
     return {
       records: await nativeHistoryView(projectId, pageRecords),
@@ -621,10 +640,7 @@ export async function getHistoryEntriesForExport(
   await syncNativeHistory(projectId);
   const folderOwner = resolvePortableScopeOwner(projectId);
   if (folderOwner) {
-    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, limit: 5000 });
-    const filtered = raw
-      .filter((record) => matchesHistoryQuery(record, query))
-      .sort((a, b) => (b.timestamp - a.timestamp) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    const filtered = await readFolderHistory(folderOwner, projectId, { query });
     return nativeHistoryView(projectId, filtered);
   }
   return nativeHistoryView(projectId, await readActiveIndexedHistory(projectId, query));
@@ -660,9 +676,9 @@ export async function getNodeHistoryEntries(projectId: string, nodeId: string): 
   await syncNativeHistory(projectId);
   const folderOwner = resolvePortableScopeOwner(projectId);
   if (folderOwner) {
-    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, nodeId, limit: 5000 });
-    const sorted = [...raw].sort((left, right) => right.timestamp - left.timestamp || right.id.localeCompare(left.id));
-    return nativeHistoryView(projectId, sorted);
+    const records = await readFolderHistory(folderOwner, projectId, { nodeId });
+    records.sort((left, right) => right.timestamp - left.timestamp || right.id.localeCompare(left.id));
+    return nativeHistoryView(projectId, records);
   }
   const db = await openDB();
   const entries = await new Promise<HistoryRecord[]>((resolve, reject) => {
@@ -686,8 +702,7 @@ export async function getHistoryEntryCount(projectId: string): Promise<number> {
   await syncNativeHistory(projectId);
   const folderOwner = resolvePortableScopeOwner(projectId);
   if (folderOwner) {
-    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, limit: 5000 });
-    return raw.length;
+    return folderCountOutputHistory(folderOwner, projectId);
   }
   const db = await openDB();
   return new Promise((resolve, reject) => {
