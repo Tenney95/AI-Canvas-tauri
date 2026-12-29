@@ -6,7 +6,7 @@ import { getVolcengineAssetStatusLabel } from './volcengineAssetLabels';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { useAppStore } from '../../store/useAppStore';
-import { listAssetGroups, listAssets } from '../../services/ai/providers/volcengineAssetLibrary';
+import { listAssetGroups, listAssets, type AssetLibraryRequestOptions } from '../../services/ai/providers/volcengineAssetLibrary';
 import { readAppSecret } from '../../services/providerSecretService';
 import type { VolcengineAsset, VolcengineAssetGroup } from '../../types/volcengineAssetLibrary';
 import ModalOverlay from '../shared/ModalOverlay';
@@ -23,27 +23,64 @@ export interface VolcengineAssetSelection {
   groupName?: string;
 }
 
-export default function VolcengineAssetPickerDialog({
-  isOpen,
-  selectedAssetIds,
-  onClose,
-  onConfirm,
-  allowedAssetTypes = ALL_ASSET_TYPES,
-  maxSelections,
-}: {
+interface PickerProps {
   isOpen: boolean;
   selectedAssetIds: string[];
   onClose: () => void;
   onConfirm: (items: VolcengineAssetSelection[]) => void;
   allowedAssetTypes?: Array<'Image' | 'Video' | 'Audio'>;
   maxSelections?: number;
-}) {
+}
+
+function secretRef(value: string | undefined, fallback: string) {
+  return value?.startsWith('secret:') ? value.slice(7) : value || fallback;
+}
+
+export default function VolcengineAssetPickerDialog(props: PickerProps) {
+  const providerId = useAppStore((state) => state.config.providers.volcengine
+    && (!state.config.providers.volcengine.catalogId || state.config.providers.volcengine.catalogId === 'volcengine')
+    ? 'volcengine' : Object.entries(state.config.providers).find(([, item]) => item.catalogId === 'volcengine')?.[0]);
+  const library = useAppStore((state) => providerId ? state.config.providers[providerId]?.assetLibrary : undefined);
+  const accessRef = secretRef(library?.accessKeyIdRef, 'provider/volcengine/asset-library/access-key');
+  const secretKeyRef = secretRef(library?.secretAccessKeyRef, 'provider/volcengine/asset-library/secret-key');
+  const credentialSource = JSON.stringify([providerId, accessRef, secretKeyRef]);
+  const [credentials, setCredentials] = useState<{ source: string; accessKeyId: string; secretAccessKey: string }>();
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([readAppSecret(accessRef), readAppSecret(secretKeyRef)]).then(([ak, sk]) => {
+      if (!cancelled) setCredentials({ source: credentialSource, accessKeyId: ak || '', secretAccessKey: sk || '' });
+    });
+    return () => { cancelled = true; };
+  }, [accessRef, secretKeyRef, credentialSource]);
+
+  const enabled = Boolean(library?.enabled);
+  const projectName = library?.projectName?.trim() || 'default';
+  const region = library?.region || 'cn-beijing';
+  const baseUrl = library?.apiBaseUrl;
+  const current = credentials?.source === credentialSource ? credentials : undefined;
+  const options = useMemo(() => ({
+    accessKeyId: current?.accessKeyId ?? '',
+    secretAccessKey: current?.secretAccessKey ?? '',
+    projectName, region, baseUrl,
+  }), [current, projectName, region, baseUrl]);
+  // 库身份变化即卸载旧列表和选择。搜索、分组、分页不改变身份，凭据值不参与标识。
+  const source = JSON.stringify([credentialSource, enabled, projectName, region, baseUrl]);
+  return <AssetPicker key={source} {...props} options={options} enabled={enabled} />;
+}
+
+function AssetPicker({
+  isOpen,
+  selectedAssetIds,
+  onClose,
+  onConfirm,
+  allowedAssetTypes = ALL_ASSET_TYPES,
+  maxSelections,
+  enabled,
+  options,
+}: PickerProps & { enabled: boolean; options: AssetLibraryRequestOptions & { projectName: string } }) {
   const t = useT();
-  const provider = useAppStore((state) => state.config.providers.volcengine
-    || Object.values(state.config.providers).find((item) => item.catalogId === 'volcengine'));
-  const library = provider?.assetLibrary;
-  const [accessKeyId, setAccessKeyId] = useState('');
-  const [secretAccessKey, setSecretAccessKey] = useState('');
+  const { projectName } = options;
+  const allowedAssetTypeKey = allowedAssetTypes.join(',');
   const [groups, setGroups] = useState<VolcengineAssetGroup[]>([]);
   const [assets, setAssets] = useState<VolcengineAsset[]>([]);
   const [selectedGroup, setSelectedGroup] = useState('');
@@ -53,34 +90,11 @@ export default function VolcengineAssetPickerDialog({
   const [selected, setSelected] = useState<Map<string, VolcengineAsset>>(new Map());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const projectName = library?.projectName?.trim() || 'default';
-  const allowedAssetTypeKey = allowedAssetTypes.join(',');
-  const options = useMemo(() => ({
-    accessKeyId,
-    secretAccessKey,
-    projectName,
-    region: library?.region || 'cn-beijing',
-    baseUrl: library?.apiBaseUrl,
-  }), [accessKeyId, secretAccessKey, library?.apiBaseUrl, library?.region, projectName]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const ref = (value: string | undefined, fallback: string) => (
-      value?.startsWith('secret:') ? value.slice(7) : value || fallback
-    );
-    void Promise.all([
-      readAppSecret(ref(library?.accessKeyIdRef, 'provider/volcengine/asset-library/access-key')),
-      readAppSecret(ref(library?.secretAccessKeyRef, 'provider/volcengine/asset-library/secret-key')),
-    ]).then(([ak, sk]) => {
-      if (!cancelled) { setAccessKeyId(ak || ''); setSecretAccessKey(sk || ''); }
-    });
-    return () => { cancelled = true; };
-  }, [library?.accessKeyIdRef, library?.secretAccessKeyRef]);
 
   const listAbort = useRef<AbortController | null>(null);
   const load = useCallback(async () => {
     listAbort.current?.abort();
-    if (!isOpen || !library?.enabled || !accessKeyId || !secretAccessKey) {
+    if (!isOpen || !enabled || !options.accessKeyId || !options.secretAccessKey) {
       setMessage(isOpen ? '请先在火山方舟编辑连接中启用虚拟人像库并保存 AK/SK。' : '');
       setGroups([]); setAssets([]); setTotal(0); setBusy(false);
       return;
@@ -107,7 +121,7 @@ export default function VolcengineAssetPickerDialog({
         setBusy(false);
       }
     }
-  }, [accessKeyId, allowedAssetTypeKey, isOpen, library?.enabled, options, page, query, secretAccessKey, selectedGroup]);
+  }, [allowedAssetTypeKey, enabled, isOpen, options, page, query, selectedGroup]);
 
   useLayoutEffect(() => {
     const timer = window.setTimeout(() => { void load(); }, 0);
@@ -149,6 +163,7 @@ export default function VolcengineAssetPickerDialog({
     });
   };
   const confirm = () => {
+    if (!isOpen || !enabled || !selected.size) return;
     onConfirm([...selected.values()].map((asset) => ({
       asset,
       groupName: asset.groupId ? groupsById.get(asset.groupId)?.name : undefined,

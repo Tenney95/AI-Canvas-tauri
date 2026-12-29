@@ -151,3 +151,73 @@ describe.each(['侧栏', '弹窗'] as const)('方舟素材%s', (surface) => {
     await pending.failure();
   });
 });
+
+function button(label: string) {
+  return nodes(container).find((n) => n.type === 'button' && text(n).includes(label))!;
+}
+async function click(label: string) {
+  const target = button(label);
+  expect(target.props.disabled).not.toBe(true);
+  await act(async () => { (target.props.onClick as () => void)(); });
+  await flush();
+}
+function group() {
+  return nodes(container).find((n) => n.type === 'asset-select')!;
+}
+async function selectGroupAndAsset() {
+  await render('弹窗');
+  await act(async () => { (group().props.onChange as (id: string) => void)('group'); });
+  await flush();
+  await click('初始素材');
+  expect(button('添加所选素材').props.disabled).toBe(false);
+}
+
+describe('方舟选择弹窗按库隔离', () => {
+  it.each([
+    ['项目', { projectName: '乙' }],
+    ['区域', { region: 'qa-east' }],
+    ['地址', { apiBaseUrl: 'https://assets.example' }],
+    ['访问凭据', { accessKeyIdRef: 'secret:other-access' }],
+    ['私密凭据', { secretAccessKeyRef: 'secret:other-secret' }],
+    ['停用', { enabled: false }],
+    ['连接', {}],
+  ] as const)('切换%s后清空旧选择与分组，即使新库有同名素材也要重选', async (reason, library) => {
+    await selectGroupAndAsset();
+    const prior = driver.assets.mock.calls.length;
+    await render('弹窗', library, true, reason === '连接' ? 'other' : 'volcengine');
+    expect(button('添加所选素材').props.disabled).toBe(true);
+    expect(group().props.value).toBe('');
+    expect(driver.confirm).not.toHaveBeenCalled();
+    if (reason !== '停用') {
+      const calls = driver.assets.mock.calls.slice(prior);
+      expect(calls).toHaveLength(1);
+      expect(calls[0][1]).toBeUndefined();
+    }
+  });
+
+  it('等新凭据读取后才查询，不使用上一库的凭据', async () => {
+    await selectGroupAndAsset();
+    const prior = driver.assets.mock.calls.length;
+    let resolve!: (key: string) => void;
+    driver.secret.mockImplementationOnce(() => new Promise<string>((done) => { resolve = done; }));
+    await render('弹窗', { projectName: '乙', accessKeyIdRef: 'secret:new' });
+    expect(driver.assets).toHaveBeenCalledTimes(prior);
+    expect(button('添加所选素材').props.disabled).toBe(true);
+    expect(text(container)).not.toContain('初始素材');
+    await act(async () => { resolve('updated'); });
+    await flush();
+    expect(driver.assets.mock.lastCall![0]).toMatchObject({ accessKeyId: 'updated', projectName: '乙' });
+  });
+
+  it('同库翻页和搜索后仍可确定原来的选择，空白项目名等价于默认项目', async () => {
+    await render('弹窗', { projectName: '  ' });
+    await click('初始素材');
+    driver.assets.mockResolvedValue(page('另一素材', 44));
+    await click('下一页');
+    expect(driver.assets.mock.lastCall![3]).toBe(2);
+    await search('另一');
+    await render('弹窗', { projectName: 'default', region: 'cn-beijing' });
+    await click('添加所选素材');
+    expect(driver.confirm).toHaveBeenCalledWith([expect.objectContaining({ asset: expect.objectContaining({ id: '初始素材' }) })]);
+  });
+});
