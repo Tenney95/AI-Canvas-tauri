@@ -10,7 +10,21 @@ vi.mock('../../src/services/aiService', () => ({
 }));
 import { useAppStore } from '../../src/store/useAppStore';
 import { executeGeneration } from '../../src/services/generationService';
+import { mediaSelectionIssue } from '../../src/services/generationInput';
+import { RELAY_LAYER_MODES } from '../../src/services/ai/imageLayerModels';
 import { METASO_BASE_URL } from '../../src/services/ai/providers/metasoModelManifest';
+
+it.each(RELAY_LAYER_MODES)('分层作业 $id 按连接的基础图片型号复核，不能单独勾选内部作业标识', (relay) => {
+  const choice = { id: relay.base, name: relay.base, provider: 'conn', category: 'image' as const };
+  const config = useAppStore.getState().config;
+  const connection = { name: '分层', apiKey: 'test', catalogId: relay.channel, selectedModels: [choice] };
+  const check = (selectedModels: typeof connection.selectedModels) => mediaSelectionIssue('image', `conn/${relay.id}`, 'conn', {
+    ...config, providers: { conn: { ...connection, selectedModels } },
+  });
+  expect(check([choice])).toBeUndefined();
+  expect(check([])).toBe('模型配置已变化，请重新选择');
+  expect(check([{ ...choice, id: relay.id }])).toBe('模型配置已变化，请重新选择');
+});
 
 beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);

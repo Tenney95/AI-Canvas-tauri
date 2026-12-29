@@ -4,7 +4,8 @@ import type { AppState } from '../store/useAppStore';
 import { getProjectModelKind, parseProjectModelRef } from './projectSettingsService';
 import { isCloudWorkflow } from './workflowExecutionService';
 import { findMediaModelOption } from './ai/modelCatalog';
-import { getProviderPolicy } from './ai/providerPolicies';
+import { getProviderPolicy, resolveProviderCatalogId } from './ai/providerPolicies';
+import { enabledRelayLayer, relayLayerMode } from './ai/imageLayerModels';
 
 /** 连续编辑可能还未提交历史，回填前需额外核对文本和本轮输入。 */
 export function matchesTextGenerationTarget(source: BaseNodeData | undefined, current: BaseNodeData) {
@@ -40,6 +41,9 @@ export function mediaSelectionIssue(
   const connection = config.providers[connectionId];
   if (!connection?.selectedModels) return undefined;
   const raw = model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model;
+  // 分层作业使用内部标识，用户勾选的是同一连接下的基础图片型号。
+  const relay = kind === 'image' ? relayLayerMode(raw) : undefined;
+  if (relay) return enabledRelayLayer(relay, resolveProviderCatalogId(connectionId, connection), connection) ? undefined : invalid;
   const exact = connection.selectedModels.find((item) => item.id === raw || item.id === `${provider}/${raw}`);
   if (exact) return exact.categoryManual && exact.category !== kind ? invalid : undefined;
 
