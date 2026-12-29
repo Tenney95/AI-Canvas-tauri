@@ -425,6 +425,26 @@ function buildResultAuthenticationHeaders(
   return headers;
 }
 
+/** 协议返回的 /path 相对于厂商站点根目录，与连接配置中的 API 前缀无关。 */
+export function resolveModelProtocolResultUrls(urls: readonly string[], baseUrl?: string): string[] {
+  return urls.map((value) => {
+    const path = value.trim();
+    if (!path.startsWith('/')) return value;
+    if (!baseUrl || /^\/[\\/]/.test(path) || /[\r\n\t]/.test(path)) {
+      throw new Error('模型结果相对地址缺少受信来源或不是站内路径');
+    }
+    const source = new URL(baseUrl);
+    if (!['http:', 'https:'].includes(source.protocol) || source.username || source.password) {
+      throw new Error('模型结果相对地址缺少受信来源或不是站内路径');
+    }
+    const resolved = new URL(path, source.origin);
+    if (resolved.origin !== source.origin || resolved.username || resolved.password) {
+      throw new Error('模型结果相对地址与厂商连接地址不同源');
+    }
+    return resolved.toString();
+  });
+}
+
 export async function fetchSameOriginResultUrls(
   urls: readonly string[],
   baseUrl: string,
@@ -459,8 +479,7 @@ export async function fetchSameOriginResultUrls(
       try {
         downloadSignal.throwIfAborted();
         const init = { method: 'GET', headers, signal: downloadSignal };
-        const request = sensitive ? corsSafeFetch(resultUrls[index], init, { sensitive: true })
-          : corsSafeFetch(resultUrls[index], init);
+        const request = corsSafeFetch(resultUrls[index], init, { sensitive, noRedirect: true });
         void request.then((response) => {
           if (downloadSignal.aborted) void response.body?.cancel().catch(() => undefined);
         }, () => undefined);

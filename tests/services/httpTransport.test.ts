@@ -58,6 +58,29 @@ describe('CORS-safe AI HTTP transport', () => {
     id: 'upload-fixture-id', source: 'custom', endpoint: 'https://host.example/upload', startedAt: 1, secrets: [],
   };
 
+  it('仅在指定的浏览器请求上拒绝跳转并排除环境凭据', async () => {
+    vi.stubGlobal('window', {});
+    const fetchMock = vi.fn().mockResolvedValue(new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const init: RequestInit = { headers: { Authorization: 'test-only' }, redirect: 'follow', credentials: 'include' };
+    const url = 'https://host.example/result';
+    await corsSafeFetch(url, init, { sensitive: true, noRedirect: true });
+    expect(fetchMock).toHaveBeenCalledWith(url, { ...init, redirect: 'error', credentials: 'omit' });
+    await corsSafeFetch(url, init, { sensitive: true });
+    expect(fetchMock).toHaveBeenLastCalledWith(url, { headers: init.headers, redirect: 'follow', credentials: 'include' });
+  });
+
+  it('原生请求仅按需携带禁止跳转标记，后续请求沿用原策略', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    mockNativeStream([new TextEncoder().encode('ok')]);
+    const url = 'https://host.example/result';
+    const response = await corsSafeFetch(url, {}, { sensitive: true, noRedirect: true });
+    expect(await response.text()).toBe('ok');
+    expect(invokeMock.mock.calls[0][1].req).toMatchObject({ url, method: 'GET', noRedirect: true });
+    await corsSafeFetch(url, {}, { sensitive: true });
+    expect(invokeMock.mock.calls[1][1].req).not.toHaveProperty('noRedirect');
+  });
+
   it('敏感图床请求不记录自定义鉴权字段或上游回显的原文', async () => {
     vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});

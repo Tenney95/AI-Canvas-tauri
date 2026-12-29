@@ -765,6 +765,53 @@ describe('厂商提交幂等身份与明确结果路径', () => {
 });
 
 describe('binary model result boundaries', () => {
+  it.each(['sync', 'async'] as const)('%s 按连接来源解析站内路径，下载时限定原站并拒绝跳转', async (mode) => {
+    const baseUrl = 'https://gateway.example:9443/v1/api';
+    const expected = 'https://gateway.example:9443/media/%E5%9B%BE.png?part=1';
+    for (const fetchUrl of [false, true]) {
+      const result = { urlPath: 'urls', fetchUrl, mimeType: 'image/png' };
+      const submit = { method: 'POST' as const, path: '/render' };
+      const protocol: ModelExecutionProtocol = mode === 'sync'
+        ? { version: 2, mode, submit, response: { type: 'json', result } }
+        : { version: 2, mode, submit, response: { type: 'json', taskIdPath: 'id' },
+          poll: { method: 'GET', path: '/tasks/{{submit.id}}', response: {
+            statusPath: 'status', successValues: ['completed'], failureValues: ['failed'], result,
+          } } };
+      const fetchMock = vi.fn();
+      if (mode === 'async') fetchMock.mockResolvedValueOnce(jsonResponse({ id: 'task' }));
+      fetchMock.mockResolvedValueOnce(jsonResponse({ status: 'completed', urls: ['/media/图.png?part=1'] }))
+        .mockResolvedValueOnce(new Response(pngResult, { headers: { 'Content-Type': 'image/png' } }));
+      vi.stubGlobal('fetch', fetchMock);
+      const reply = await executeModelProtocol({ protocol, baseUrl, apiKey: 'secret', variables: {} });
+      expect(reply.urls).toEqual([fetchUrl ? encodedResult(pngResult, 'image/png') : expected]);
+      expect(fetchMock).toHaveBeenCalledTimes((mode === 'async' ? 2 : 1) + Number(fetchUrl));
+      const [first, ...remaining] = fetchMock.mock.calls;
+      expect(first[1].redirect).toBeUndefined();
+      if (mode === 'async') expect(remaining[0][1].redirect).toBeUndefined();
+      if (fetchUrl) {
+        const [url, init] = remaining.at(-1)!;
+        expect(url).toBe(expected);
+        expect(init).toMatchObject({ method: 'GET', redirect: 'error', credentials: 'omit' });
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer secret');
+      }
+    }
+  });
+
+  it.each(['//gateway.example/other', '/\\other.example/file', '/\t/other.example/file', 'https://user:pass@gateway.example/file',
+    'https://gateway.example:444/file', 'http://gateway.example/file', 'https://other.example/file'])(
+    '同步协议在下载整批结果前拒绝不可信的地址 %s',
+    async (url) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ urls: ['/media/first.png', url] }));
+      vi.stubGlobal('fetch', fetchMock);
+      const protocol: ModelExecutionProtocol = { version: 2, mode: 'sync', submit: { method: 'POST', path: '/render' },
+        response: { type: 'json', result: { urlPath: 'urls', fetchUrl: true, mimeType: 'image/png' } } };
+      await expect(executeModelProtocol({
+        protocol, baseUrl: 'https://gateway.example/v1', apiKey: 'secret', variables: {},
+      })).rejects.toThrow(/站内路径|不同源/);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(['sync', 'download', 'fetchUrl'] as const)('recognizes actual media with generic or missing MIME through %s', async (mode) => {
     const video = await mp4Result();
     for (const [bytes, mime] of [[pngResult, 'image/png'], [wavResult, 'audio/wav'], [video, 'video/mp4']] as const) {

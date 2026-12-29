@@ -30,6 +30,8 @@ pub(super) struct ProxyFetchRequest {
     upload_diagnostic_id: Option<String>,
     #[serde(default)]
     magi_gateway: bool,
+    #[serde(default)]
+    no_redirect: bool,
     url: String,
     method: String,
     headers: Vec<(String, String)>,
@@ -234,7 +236,7 @@ fn build_proxy_http_client(same_origin_only: bool) -> Result<reqwest::Client, St
 pub(super) struct ProxyHttpState {
     pub(super) client: reqwest::Client,
     download_client: reqwest::Client,
-    video_task_client: reqwest::Client,
+    no_redirect_client: reqwest::Client,
     cancellations: ProxyFetchCancellations,
     body_slots: tokio::sync::Semaphore,
     upload_proxy_snapshot: UploadProxySnapshot,
@@ -247,7 +249,7 @@ impl ProxyHttpState {
         Ok(Self {
             client: build_proxy_http_client(true)?,
             download_client: build_proxy_http_client(false)?,
-            video_task_client: reqwest::Client::builder()
+            no_redirect_client: reqwest::Client::builder()
                 .user_agent("AI-Canvas/0.1")
                 .connect_timeout(PROXY_HTTP_CONNECT_TIMEOUT)
                 .pool_idle_timeout(PROXY_HTTP_POOL_IDLE_TIMEOUT)
@@ -624,8 +626,13 @@ async fn send_proxy_request(
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("无效的 HTTP 方法: {e}"))?;
     // Key 可以放进任意合法请求头，只有明确无调用方请求头的下载才允许跨来源。
-    let client = if is_model3d_task_request(&req) || is_sand_task_request(&req) || is_magi_gateway_task_request(&req) || is_ccc_metaso_video_task_request(&req) {
-        &state.video_task_client
+    let client = if req.no_redirect
+        || is_model3d_task_request(&req)
+        || is_sand_task_request(&req)
+        || is_magi_gateway_task_request(&req)
+        || is_ccc_metaso_video_task_request(&req)
+    {
+        &state.no_redirect_client
     } else if is_public_proxy_download(&req) {
         &state.download_client
     } else {
@@ -649,7 +656,11 @@ async fn send_proxy_request(
         }
     }
 
-    request.send().await.map_err(proxy_transport_error)
+    let response = request.send().await.map_err(proxy_transport_error)?;
+    if req.no_redirect && response.status().is_redirection() {
+        return Err("结果下载不允许重定向".into());
+    }
+    Ok(response)
 }
 
 fn response_size_error(max_bytes: usize, resource_name: &str) -> String {
@@ -843,6 +854,7 @@ pub(super) async fn fetch_image_data_url(
         request_id: None,
         upload_diagnostic_id: None,
         magi_gateway: false,
+        no_redirect: false,
         url: url.clone(),
         method: "GET".into(),
         headers: Vec::new(),

@@ -366,6 +366,8 @@ function normalizeTransportError(error: unknown): Error {
 export async function corsSafeFetch(url: string, init: RequestInit = {}, options: {
   sensitive?: boolean;
   magiGateway?: boolean;
+  /** 仅用于禁止结果下载的自动跳转。浏览器端也不带环境凭据。 */
+  noRedirect?: boolean;
   debug?: AiRequestLogPreview;
   uploadDiagnostics?: UploadDiagnosticContext;
 } = {}): Promise<Response> {
@@ -373,7 +375,7 @@ export async function corsSafeFetch(url: string, init: RequestInit = {}, options
   const signal = init.signal ?? undefined;
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
     if (options.uploadDiagnostics) logUploadTransport(options.uploadDiagnostics, { transport: 'browser-fetch', headers: init.headers });
-    return fetch(url, init);
+    return fetch(url, options.noRedirect ? { ...init, redirect: 'error', credentials: 'omit' } : init);
   }
   if (signal?.aborted) throw createAbortError();
 
@@ -553,6 +555,7 @@ export async function corsSafeFetch(url: string, init: RequestInit = {}, options
         body: encodedBody.body,
         textBody: encodedBody.textBody,
         ...(options.magiGateway ? { magiGateway: true } : {}),
+        ...(options.noRedirect ? { noRedirect: true } : {}),
         ...(options.uploadDiagnostics ? { uploadDiagnosticId: options.uploadDiagnostics.id } : {}),
       },
       onEvent: channel,

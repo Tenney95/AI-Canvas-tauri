@@ -5,7 +5,7 @@ use std::net::{TcpListener, TcpStream};
 fn test_request(url: String, method: &str) -> ProxyFetchRequest {
     ProxyFetchRequest {
         request_id: None, upload_diagnostic_id: None, url, method: method.into(), headers: Vec::new(),
-        body: None, text_body: None, magi_gateway: false,
+        body: None, text_body: None, magi_gateway: false, no_redirect: false,
     }
 }
 
@@ -185,7 +185,7 @@ async fn ccc_metaso_video_task_client_never_follows_307_308_or_resends_after_rep
             rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
         });
-        let reply = state.video_task_client.post(format!("http://{address}/initial"))
+        let reply = state.no_redirect_client.post(format!("http://{address}/initial"))
             .body("synthetic JSON").send().await;
         match status {
             Some(value) => assert_eq!(reply.unwrap().status().as_u16().to_string(), &value[..3]),
@@ -362,6 +362,40 @@ async fn public_downloads_follow_cross_origin_redirects_without_automatic_refere
         assert!(requests[0].starts_with(&format!("{method} /final ")));
         assert!(!requests[0].to_ascii_lowercase().contains("\r\nreferer:"));
     }
+}
+
+#[tokio::test]
+async fn protocol_result_download_rejects_redirects_with_or_without_headers() {
+    let state = ProxyHttpState::new().unwrap();
+    for status in ["302 Found", "307 Temporary Redirect", "308 Permanent Redirect"] {
+        for authenticated in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/result", listener.local_addr().unwrap());
+            let mut request = test_request(url, "GET");
+            if authenticated {
+                request.headers.push(("Authorization".into(), "test-credential".into()));
+            }
+            let mut wire = serde_json::to_value(&request).unwrap();
+            wire["noRedirect"] = true.into();
+            let request = serde_json::from_value(wire).unwrap();
+            let server = serve_test_responses(listener, vec![format!(
+                "HTTP/1.1 {status}\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )]);
+            let error = send_proxy_request(&state, request).await.unwrap_err();
+            assert_eq!(error, "结果下载不允许重定向");
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].starts_with("GET /result "));
+        }
+    }
+}
+
+#[test]
+fn existing_proxy_requests_allow_the_original_redirect_policy() {
+    let mut wire = serde_json::to_value(test_request("https://example.test/file".into(), "GET")).unwrap();
+    wire.as_object_mut().unwrap().remove("noRedirect");
+    let request: ProxyFetchRequest = serde_json::from_value(wire).unwrap();
+    assert!(!request.no_redirect);
 }
 
 #[tokio::test]

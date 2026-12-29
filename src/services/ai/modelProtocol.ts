@@ -20,6 +20,7 @@ import {
   ensureSuccessfulRawResponse,
   ModelProtocolHttpError,
   fetchSameOriginResultUrls,
+  resolveModelProtocolResultUrls,
   normalizeBase64Result,
   readJsonResponse,
   readSandTaskResponse,
@@ -279,7 +280,9 @@ async function submitBuiltModelProtocol(options: CccOperationalSubmit, built: Bu
       throw redactModelProtocolError(error, options.apiKey);
     }
     const resultConfig = responseConfig.result!;
-    let urls = resultConfig.urlPath ? readModelProtocolUrls(payload, resultConfig.urlPath) : [];
+    let urls = resultConfig.urlPath
+      ? resolveModelProtocolResultUrls(readModelProtocolUrls(payload, resultConfig.urlPath), options.baseUrl)
+      : [];
     if (resultConfig.fetchUrl) {
       urls = await fetchSameOriginResultUrls(
         urls,
