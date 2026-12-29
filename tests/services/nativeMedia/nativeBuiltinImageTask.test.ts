@@ -685,6 +685,43 @@ it('付费返回后切集只保留原本机集合，重开原集不需要API Key
   expect(posts).toBe(1); expect((await listNativeMediaTasks(original.projectId))[0].status).toBe('delivered');
 });
 
+it('原库已关闭时核对本次图片发布证明，重开后从原回执交付，不再请求或写入', async () => {
+  const original = io.context;
+  const hash = 'e'.repeat(64);
+  const file = { relativePath: `media/${hash}.png`, bytes: 10, sha256: hash };
+  io.updateTransient('source', { label: '原图' });
+  io.persist.mockImplementationOnce(async (_url, canvasId, _prefix, _label, transfer: FileTransferOptions) => {
+    expect(transfer.detachedImage?.ownerProjectId).toBe(original.projectId);
+    expect(transfer.nativePublicationKey).toMatch(/^[a-f0-9]{64}$/);
+    transfer.detachedImage!.onPublished({ ownerProjectId: original.projectId, canvasId,
+      publicationKey: transfer.nativePublicationKey!, file });
+    return { filePath: file.relativePath };
+  });
+  const execute = vi.fn(async (beforePost: () => Promise<void>) => {
+    await beforePost();
+    io.context = { ...original, canvasId: `c2-${crypto.randomUUID()}`, projectId: `p2-${crypto.randomUUID()}` };
+    io.listeners.forEach((listener) => listener());
+    return { urls: ['https://fixture.example/late'] };
+  });
+  await expect(standard(execute)).rejects.toMatchObject({ name: 'NativeMediaTaskPending' });
+  const [retained] = await listNativeMediaTasks(original.projectId);
+  expect(retained.localResults).toEqual([{ ...file, category: 'image' }]);
+  expect(retained.status).toBe('submitted');
+  expect(JSON.stringify(retained)).not.toContain('nativePublicationKey');
+  io.context = { ...original, runtimeEpoch: 'reopen' };
+  io.state.projectExecutionContext = io.context;
+  io.state.config.providers = {};
+  await resumeNativeBuiltinImageTask(retained.operationId);
+  expect((await listNativeMediaTasks(original.projectId))[0]).toMatchObject({ status: 'delivered', resultRelativePath: file.relativePath });
+  const saved = await readNativeProjectCapture(original.projectId);
+  const node = saved?.aggregate.canvases[0].nodes[0];
+  expect(node).toMatchObject({ data: { relativePath: file.relativePath, imageUrl: file.relativePath } });
+  expect(node).not.toHaveProperty('data.nativeRootImage');
+  expect(execute).toHaveBeenCalledOnce();
+  expect(io.persist).toHaveBeenCalledOnce();
+  expect(io.query).not.toHaveBeenCalled();
+});
+
 it('同步付费返回后调用方取消时仍保存原根，续取缓存不发查询', async () => {
   const controller = new AbortController();
   const url = 'https://fixture.example/synchronous-image';
@@ -697,7 +734,8 @@ it('同步付费返回后调用方取消时仍保存原根，续取缓存不发�
     execute: async (beforePost) => { await beforePost(); controller.abort(); return { urls: [url] }; },
   })).rejects.toMatchObject({ name: 'NativeMediaTaskPending', localResultAvailable: true });
   expect(io.persist).toHaveBeenCalledExactlyOnceWith(url, io.context.canvasId, 'ai-image', '傻狍子',
-    { mediaDownloadAccess: undefined, namedRootImage: true, nativePublicationKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    { mediaDownloadAccess: undefined, namedRootImage: true, nativePublicationKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+      detachedImage: { ownerProjectId: io.context.projectId, onPublished: expect.any(Function) } });
   expect(io.captureLocal).toHaveBeenCalledExactlyOnceWith(io.context.canvasId, file.relativePath, file.storage,
     io.persist.mock.calls[0][4].nativePublicationKey);
   const [retained] = await listNativeMediaTasks(io.context.projectId);

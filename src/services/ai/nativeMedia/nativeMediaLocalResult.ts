@@ -13,8 +13,10 @@ import { mediaFileAllocationKey, retiredMediaPaths } from '../../indexedDb/media
 import { isNativeMediaContentPath, isNativeMediaLocalResultPath, isNativeNamedMediaResult } from './nativeMediaContentPath';
 import type { FolderProjectOverview } from '../../projectStore/folderProjectRepository';
 import { projectStoreCommit, projectStoreRead } from '../../projectStore/client';
+import { ProjectStoreClientError } from '../../projectStore/types';
 import { mediaUpgradeForScope } from '../../projectStore/mediaMigration';
-import { ensureFolderRegistryLoaded, isFolderStoreEnabled, resolveFolderProjectOwner, withFolderMediaPublication } from '../../projectStore/registryCache';
+import { ensureFolderRegistryLoaded, getConnectedFolderProjectId, isFolderStoreEnabled, resolveFolderProjectOwner,
+  withFolderMediaPublication } from '../../projectStore/registryCache';
 import { readVideoResultDirectory } from '../videoDownloadRecovery';
 
 type InspectRow = { path: string; bytes: number; sha256: string };
@@ -142,7 +144,8 @@ const publications = new Map<string, Promise<NativeMediaLocalResult>>();
 
 // A crash between exclusive publication and the task receipt must not
 // allocate a second name. Reserve only relative paths and content proofs.
-async function namedCheckpoint(canvasId: string, key: string, proposed?: NativeMediaLocalResult): Promise<NativeMediaLocalResult | undefined> {
+async function namedCheckpoint(canvasId: string, key: string, proposed?: NativeMediaLocalResult,
+  detached?: { ownerProjectId: string; publish: () => Promise<NativeMediaLocalResult> }): Promise<NativeMediaLocalResult | undefined> {
   const category = 'native-named-result-v1';
   const id = category + ':' + key;
   if (!isFolderStoreEnabled()) return legacyNamedCheckpoint(id, proposed);
@@ -187,6 +190,12 @@ async function namedCheckpoint(canvasId: string, key: string, proposed?: NativeM
         || receipt.changeRevision !== meta.changeRevision + 1) throw new Error('原任务候选记录不可用');
       return file;
     } catch (error) {
+      // 只有新图片的预留写入被明确判定为原库未打开，才可改用摘要路径。旧凭据和其它异常仍按原规则处理。
+      if (detached?.ownerProjectId === owner && !legacy && proposed?.storage === 'project-root-image-v1'
+        && error instanceof ProjectStoreClientError && error.code === 'notFound' && error.message === '目标项目尚未打开，无法保存'
+        && getConnectedFolderProjectId() !== owner && resolveFolderProjectOwner(canvasId) === owner) {
+        return detached.publish();
+      }
       if (!(attempt < 2 && error instanceof Error && 'code' in error && error.code === 'versionConflict')) throw error;
     }
   }
@@ -265,7 +274,27 @@ async function publishNamedResult(
         const path = await resolveUniqueDestPath(root, relativePath, true);
         const proposed = { relativePath: stagedFileName(path, root), bytes, sha256, storage } as const;
         if (!isNativeNamedMediaResult(proposed)) throw new Error('原任务候选文件名无效');
-        file = await namedCheckpoint(canvasId, key, proposed);
+        const detached = options.namedRootImage && options.detachedImage;
+        if (!detached) file = await namedCheckpoint(canvasId, key, proposed);
+        else {
+          const { ownerProjectId, onPublished } = detached;
+          const checkOwner = async () => {
+            await check();
+            if (resolveFolderProjectOwner(canvasId) !== ownerProjectId) throw new Error('原任务候选画布归属已变化');
+          };
+          file = await namedCheckpoint(canvasId, key, proposed, {
+            ownerProjectId,
+            publish: () => publishStagedResult(stage, { relativePath, bytes, sha256 }, { signal: options.signal, assertCurrent: checkOwner }),
+          });
+          if (file && file.storage === undefined) {
+            await checkOwner();
+            if (file.bytes !== bytes || file.sha256 !== sha256 || !isNativeMediaContentPath(file.relativePath, sha256)) {
+              throw new Error('重试的候选内容与原任务不一致');
+            }
+            onPublished({ ownerProjectId, canvasId, publicationKey: key, file });
+            return joinPath(root, file.relativePath);
+          }
+        }
       }
       if (!file || file.bytes !== bytes || file.sha256 !== sha256) throw new Error('重试的候选内容与原任务不一致');
       const prior = await verified(file);

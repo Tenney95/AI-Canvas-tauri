@@ -21,7 +21,143 @@ vi.mock('../../../src/services/fileService', () => ({ getProjectDataDir: io.dire
   getRelativeAssetPath: (path: string, root: string) => path.startsWith(root + '/') ? path.slice(root.length + 1) : null }));
 import { captureNativeMediaLocalResult, NativeMediaResultMissingError, readNativeMediaLocalResult } from '../../../src/services/ai/nativeMedia/nativeMediaLocalResult';
 import { persistNativeMediaResult } from '../../../src/services/ai/nativeMedia/nativeMediaResultPersistence';
+const folder = vi.hoisted(() => ({
+  read: vi.fn(), commit: vi.fn(), connected: vi.fn(), owner: vi.fn(),
+}));
+vi.mock('../../../src/services/projectStore/client', async (original) => ({
+  ...await original<typeof import('../../../src/services/projectStore/client')>(),
+  projectStoreRead: folder.read, projectStoreCommit: folder.commit,
+}));
+vi.mock('../../../src/services/projectStore/registryCache', async (original) => ({
+  ...await original<typeof import('../../../src/services/projectStore/registryCache')>(),
+  isFolderStoreEnabled: () => true, ensureFolderRegistryLoaded: async () => {},
+  getConnectedFolderProjectId: folder.connected, resolveFolderProjectOwner: folder.owner,
+}));
+vi.mock('../../../src/services/indexedDb/mediaRelocations', async (original) => ({
+  ...await original<typeof import('../../../src/services/indexedDb/mediaRelocations')>(),
+  retiredMediaPaths: async () => new Set<string>(),
+}));
+import { ProjectStoreClientError } from '../../../src/services/projectStore/types';
+import { publishNamedNativeMediaOnce } from '../../../src/services/ai/nativeMedia/nativeMediaLocalResult';
+import { verifyGeneratedImage } from '../../../src/services/fs/generatedImageValidation';
+import type { FileTransferOptions } from '../../../src/services/fileService';
+
 const hash = 'a'.repeat(64);
+
+const candidateKey = 'e'.repeat(64);
+const unavailable = () => new ProjectStoreClientError({ code: 'notFound', message: '目标项目尚未打开，无法保存', recoverable: true });
+
+function lateImage() {
+  folder.connected.mockReset().mockReturnValue('other');
+  folder.owner.mockReset().mockReturnValue('owner');
+  folder.commit.mockReset().mockRejectedValue(unavailable());
+  folder.read.mockReset().mockImplementation(async (owner: string, query: { op: string }) => {
+    expect(owner).toBe('owner');
+    return query.op === 'projectOverview' ? {
+      meta: { projectId: owner, changeRevision: 2 }, project: { id: owner, epoch: 1 },
+      canvases: [{ id: 'original-canvas', projectId: owner, epoch: 1, revision: 3 }],
+    } : [];
+  });
+  const onPublished = vi.fn();
+  const detachedImage = { ownerProjectId: 'owner', onPublished };
+  const download = vi.fn(async (stage: { directory: string }, video: boolean) => stage.directory + (video ? '/scene.mp4' : '/scene.png'));
+  const save = (extra: FileTransferOptions = {}) => publishNamedNativeMediaOnce('original-canvas', candidateKey,
+    { namedRootImage: true, detachedImage, ...extra }, (stage) => download(stage, !!extra.namedRootVideo));
+  return { onPublished, download, save };
+}
+
+it.each(['other', null])('只在登记确认原工程未打开时向原目录发布已验件图片并回传本轮证明，连接 %s', async (connected) => {
+  const { onPublished, download, save } = lateImage();
+  folder.connected.mockReturnValue(connected);
+  const relativePath = `media/${hash}.png`;
+  await expect(save()).resolves.toBe(`${io.root}/${relativePath}`);
+  expect(folder.commit).toHaveBeenCalledExactlyOnceWith('owner', expect.objectContaining({
+    expectedChangeRevision: 2, expectedCanvas: { canvasId: 'original-canvas', expectedEpoch: 1, expectedRevision: 3 },
+  }));
+  expect(onPublished).toHaveBeenCalledExactlyOnceWith({ canvasId: 'original-canvas', ownerProjectId: 'owner',
+    publicationKey: candidateKey, file: { relativePath, bytes: 12, sha256: hash } });
+  expect(download).toHaveBeenCalledOnce();
+  expect(io.copy).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/scene\.png$/), `${io.root}/${relativePath}`,
+    expect.objectContaining({ expectedContent: { bytes: 12, sha256: hash } }));
+  expect(io.remove).toHaveBeenCalledWith(expect.stringMatching(/\/scene\.png$/));
+  await save();
+  expect(io.copy).toHaveBeenCalledOnce();
+  expect(io.published).toHaveLength(1);
+});
+
+it('已连接、无接收者、归属不符、非图片、读失败及其他登记错误均不允许按摘要另存', async () => {
+  const { save, onPublished } = lateImage();
+  folder.connected.mockReturnValueOnce('owner');
+  await expect(save()).rejects.toThrow('尚未打开');
+  await expect(save({ detachedImage: undefined })).rejects.toThrow('尚未打开');
+  await expect(save({ detachedImage: { ownerProjectId: 'other', onPublished } })).rejects.toThrow('尚未打开');
+  await expect(save({ namedRootImage: false, namedRootVideo: true })).rejects.toThrow('尚未打开');
+  folder.read.mockRejectedValueOnce(unavailable());
+  await expect(save()).rejects.toThrow('尚未打开');
+  for (const error of [
+    new ProjectStoreClientError({ code: 'permissionDenied', message: unavailable().message, recoverable: false }),
+    new ProjectStoreClientError({ code: 'notFound', message: '目标画布不存在', recoverable: false }),
+    Object.assign(new Error(unavailable().message), { code: 'notFound' }),
+    new ProjectStoreClientError({ code: 'versionConflict', message: '版本冲突', recoverable: true }),
+  ]) {
+    folder.commit.mockRejectedValue(error);
+    await expect(save()).rejects.toBe(error);
+  }
+  expect(folder.commit).toHaveBeenCalledTimes(10);
+  expect(io.copy).not.toHaveBeenCalled();
+  expect(onPublished).not.toHaveBeenCalled();
+});
+
+it('验件、取消与已保留内容校验失败均不签发图片证明', async () => {
+  const { save, onPublished } = lateImage();
+  vi.mocked(verifyGeneratedImage).mockRejectedValueOnce(new Error('无法解码'));
+  await expect(save()).rejects.toThrow('无法解码');
+  expect(folder.commit).not.toHaveBeenCalled();
+  const controller = new AbortController();
+  folder.commit.mockImplementationOnce(async () => { controller.abort(new Error('取消保存')); throw unavailable(); });
+  await expect(save({ signal: controller.signal })).rejects.toThrow('取消保存');
+  io.published.push({ path: `media/${hash}.png`, sha256: 'b'.repeat(64), bytes: 12 });
+  await expect(save()).rejects.toThrow('与原字节不一致');
+  expect(io.copy).not.toHaveBeenCalled();
+  expect(onPublished).not.toHaveBeenCalled();
+});
+
+const persistLate = () => persistNativeMediaResult('https://fixture.example/late', 'original-canvas', {
+  category: 'image', label: 'scene', missingFileMessage: '原图未保存', namedRootImage: true,
+  candidate: { record: { ownerProjectId: 'owner', operationId: 'task', resultRootRef: 'root' }, ordinal: 1 },
+});
+
+it('迟到原图从本轮暂存按摘要发布，回执前重新核对最终路径和内容', async () => {
+  lateImage();
+  io.persist.mockImplementationOnce(async (_url, canvas, _prefix, _label, transfer: FileTransferOptions) => ({
+    filePath: await publishNamedNativeMediaOnce(canvas, transfer.nativePublicationKey!, transfer, async (stage) => stage.directory + '/scene.png'),
+  }));
+  const relativePath = `media/${hash}.png`;
+  await expect(persistLate()).resolves.toEqual({ category: 'image', relativePath, bytes: 12, sha256: hash });
+  expect(io.copy).toHaveBeenCalledOnce();
+  expect(io.invoke.mock.calls.filter(([, args]) => args.assetsDir === io.root && args.selectedPaths[0] === relativePath)).toHaveLength(2);
+  expect(folder.commit).toHaveBeenCalledOnce();
+});
+
+it.each(['owner', 'canvas', 'key', 'path', 'bytes', 'hash', 'storage', 'missing', 'duplicate'])(
+  '拒绝与本轮交付不符的原图证明 %s', async (fault) => {
+    lateImage();
+    const relativePath = `media/${hash}.png`;
+    io.published.push({ path: relativePath, bytes: 12, sha256: hash });
+    io.persist.mockImplementationOnce(async (_url, _canvas, _prefix, _label, transfer: FileTransferOptions) => {
+      const proof = { ownerProjectId: fault === 'owner' ? 'other' : 'owner', canvasId: fault === 'canvas' ? 'other' : 'original-canvas',
+        publicationKey: fault === 'key' ? 'c'.repeat(64) : transfer.nativePublicationKey!,
+        file: { relativePath: fault === 'path' ? `media/${hash}.jpg` : relativePath, bytes: fault === 'bytes' ? 11 : 12,
+          sha256: fault === 'hash' ? 'b'.repeat(64) : hash, storage: fault === 'storage' ? 'project-root-image-v1' as const : undefined } };
+      if (fault !== 'missing') transfer.detachedImage!.onPublished(proof);
+      if (fault === 'duplicate') transfer.detachedImage!.onPublished(proof);
+      return { filePath: io.root + '/' + relativePath };
+    });
+    await expect(persistLate()).rejects.toThrow(fault === 'missing' ? '原候选文件已变化' : '原图保存证明');
+    expect(io.persist).toHaveBeenCalledOnce();
+    expect(io.copy).not.toHaveBeenCalled();
+  },
+);
 
 it('retains one human-named video at the authorized root and re-verifies before replay', async () => {
   const relativePath = 'E01-01｜台灯下.mp4';

@@ -122,6 +122,11 @@ export interface FileTransferOptions {
   namedRootVideo?: boolean;
   /** 由任务、画布、受管根与候选序号导出的摘要，不含媒体 URL。 */
   nativePublicationKey?: string;
+  /** 仅本轮原生图片交付使用。原工程已关闭时接收摘要产物证明，不传输或持久化回调。 */
+  detachedImage?: {
+    ownerProjectId: string;
+    onPublished: (proof: { ownerProjectId: string; canvasId: string; publicationKey: string; file: NativeMediaLocalResult }) => void;
+  };
   nativeResultStaging?: NativeMediaResultStaging;
   /** 创作资产集中放到项目的 Library 文件夹。 */
   projectSubdirectory?: 'Library';
