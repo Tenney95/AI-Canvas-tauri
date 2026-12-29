@@ -76,19 +76,25 @@ export async function folderGetAllProjectConversations(
 }
 
 // 读旧记录和提交必须一起排队。新建后立即切换模式时，两次操作可能具有相同的时间戳。
-const conversationWrites = new Map<string, Promise<void>>();
+const recordWrites = new Map<string, Promise<void>>();
 
-export async function writeConversationInOrder<T>(owner: string, id: string, write: () => Promise<T>): Promise<T> {
-  const key = JSON.stringify([owner, id]);
-  const previous = conversationWrites.get(key);
+async function writeRecordInOrder<T>(
+  kind: 'conversation' | 'agentTask', owner: string, id: string, write: () => Promise<T>,
+): Promise<T> {
+  const key = JSON.stringify([kind, owner, id]);
+  const previous = recordWrites.get(key);
   const result = previous ? previous.then(write) : write();
   const tail = result.then(() => undefined, () => undefined);
-  conversationWrites.set(key, tail);
+  recordWrites.set(key, tail);
   try {
     return await result;
   } finally {
-    if (conversationWrites.get(key) === tail) conversationWrites.delete(key);
+    if (recordWrites.get(key) === tail) recordWrites.delete(key);
   }
+}
+
+export function writeConversationInOrder<T>(owner: string, id: string, write: () => Promise<T>): Promise<T> {
+  return writeRecordInOrder('conversation', owner, id, write);
 }
 
 export async function folderPutChatConversation(
@@ -461,31 +467,33 @@ export async function folderPutAgentTask(
 ): Promise<void> {
   rememberFolderTaskOwner(record.id, ownerProjectId);
   rememberFolderConversationOwner(record.conversationId, ownerProjectId);
-  // 对齐 agentTaskRepository：v2 团队图只能由 CAS 推进，普通 put 不覆盖已有的 teamRun v2。
-  const existingRows = await projectStoreRead<AgentTaskRecord[]>(
-    ownerProjectId,
-    { op: 'agentTasks', conversationId: record.conversationId },
-    { binary: false },
-  );
-  const current = existingRows.find((item) => item.id === record.id);
-  const protectedTask: AgentTaskRecord = current?.teamRun?.version === 2
-    ? { ...record, teamRun: current.teamRun }
-    : record;
-  const finalTask: AgentTaskRecord = current?.mcpOperation
-    ? { ...protectedTask, mcpOperation: current.mcpOperation }
-    : protectedTask;
-  await projectStoreCommit(ownerProjectId, {
-    operations: [
-      {
-        op: 'putAgentTask',
-        id: finalTask.id,
-        scopeId: finalTask.projectId,
-        conversationId: finalTask.conversationId,
-        status: finalTask.status,
-        updatedAt: finalTask.updatedAt,
-        payloadJson: JSON.stringify(finalTask),
-      },
-    ],
+  return writeRecordInOrder('agentTask', ownerProjectId, record.id, async () => {
+    // 对齐 agentTaskRepository：v2 团队图只能由 CAS 推进，普通 put 不覆盖已有的 teamRun v2。
+    const existingRows = await projectStoreRead<AgentTaskRecord[]>(
+      ownerProjectId,
+      { op: 'agentTasks', conversationId: record.conversationId },
+      { binary: false },
+    );
+    const current = existingRows.find((item) => item.id === record.id);
+    const protectedTask: AgentTaskRecord = current?.teamRun?.version === 2
+      ? { ...record, teamRun: current.teamRun }
+      : record;
+    const finalTask: AgentTaskRecord = current?.mcpOperation
+      ? { ...protectedTask, mcpOperation: current.mcpOperation }
+      : protectedTask;
+    await projectStoreCommit(ownerProjectId, {
+      operations: [
+        {
+          op: 'putAgentTask',
+          id: finalTask.id,
+          scopeId: finalTask.projectId,
+          conversationId: finalTask.conversationId,
+          status: finalTask.status,
+          updatedAt: finalTask.updatedAt,
+          payloadJson: JSON.stringify(finalTask),
+        },
+      ],
+    });
   });
 }
 
@@ -495,49 +503,51 @@ export async function folderUpdateTeamRunCAS(
   expected: { revision: number; boardRevision: number },
   update: (run: AgentTeamRun) => AgentTeamRun,
 ): Promise<AgentTaskRecord> {
-  const rows = await projectStoreRead<AgentTaskRecord[]>(
-    ownerProjectId,
-    { op: 'agentTasks' },
-    { binary: false },
-  );
-  const task = rows.find((item) => item.id === taskId);
-  const run = task?.teamRun;
-  if (
-    !task
-    || task.executionKind !== 'team'
-    || !run
-    || run.version !== 2
-    || run.revision !== expected.revision
-    || (run.boardRevision ?? 0) !== expected.boardRevision
-  ) {
-    throw new Error('TEAM_GRAPH_CAS_CONFLICT');
-  }
-  const next = update(structuredClone(run));
-  if (
-    next.id !== run.id
-    || next.version !== 2
-    || !Number.isSafeInteger(next.revision)
-    || next.revision < run.revision
-    || !Number.isSafeInteger(next.boardRevision)
-    || next.boardRevision! <= (run.boardRevision ?? 0)
-  ) {
-    throw new Error('团队图 CAS 必须推进有效版本');
-  }
-  const result: AgentTaskRecord = { ...task, teamRun: structuredClone(next), updatedAt: Date.now() };
-  await projectStoreCommit(ownerProjectId, {
-    operations: [
-      {
-        op: 'putAgentTask',
-        id: result.id,
-        scopeId: result.projectId,
-        conversationId: result.conversationId,
-        status: result.status,
-        updatedAt: result.updatedAt,
-        payloadJson: JSON.stringify(result),
-      },
-    ],
+  return writeRecordInOrder('agentTask', ownerProjectId, taskId, async () => {
+    const rows = await projectStoreRead<AgentTaskRecord[]>(
+      ownerProjectId,
+      { op: 'agentTasks' },
+      { binary: false },
+    );
+    const task = rows.find((item) => item.id === taskId);
+    const run = task?.teamRun;
+    if (
+      !task
+      || task.executionKind !== 'team'
+      || !run
+      || run.version !== 2
+      || run.revision !== expected.revision
+      || (run.boardRevision ?? 0) !== expected.boardRevision
+    ) {
+      throw new Error('TEAM_GRAPH_CAS_CONFLICT');
+    }
+    const next = update(structuredClone(run));
+    if (
+      next.id !== run.id
+      || next.version !== 2
+      || !Number.isSafeInteger(next.revision)
+      || next.revision < run.revision
+      || !Number.isSafeInteger(next.boardRevision)
+      || next.boardRevision! <= (run.boardRevision ?? 0)
+    ) {
+      throw new Error('团队图 CAS 必须推进有效版本');
+    }
+    const result: AgentTaskRecord = { ...task, teamRun: structuredClone(next), updatedAt: Date.now() };
+    await projectStoreCommit(ownerProjectId, {
+      operations: [
+        {
+          op: 'putAgentTask',
+          id: result.id,
+          scopeId: result.projectId,
+          conversationId: result.conversationId,
+          status: result.status,
+          updatedAt: result.updatedAt,
+          payloadJson: JSON.stringify(result),
+        },
+      ],
+    });
+    return result;
   });
-  return result;
 }
 
 export async function folderGetProjectAgentTasks(
