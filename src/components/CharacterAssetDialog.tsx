@@ -365,16 +365,15 @@ function CharacterAssetEditorDialog({
   };
 
   const applyVolcengineAsset = (items: VolcengineAssetSelection[]) => {
-    const selectedItems = items.slice(0, 1).map((item) => item.asset);
-    if (selectedItems.length === 0) return;
-    const current = draft.volcengineBinding;
-    const projectName = current?.projectName || 'default';
+    const [selection] = items;
+    if (!selection) return;
+    const { asset, projectName } = selection;
     patchDraft({ volcengineBinding: {
-      ...current,
+      ...draft.volcengineBinding,
       projectName,
-      imageAssetId: selectedItems[0].id,
-      imageAssetName: selectedItems[0].name,
-      imageAssetStatus: selectedItems[0].status,
+      imageAssetId: asset.id,
+      imageAssetName: asset.name,
+      imageAssetStatus: asset.status,
     } });
     setVolcenginePickerMode(null);
   };

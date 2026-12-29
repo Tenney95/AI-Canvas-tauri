@@ -19,6 +19,7 @@ const PAGE_SIZE = 20;
 const ALL_ASSET_TYPES: Array<'Image' | 'Video' | 'Audio'> = ['Image', 'Video', 'Audio'];
 
 export interface VolcengineAssetSelection {
+  projectName: string;
   asset: VolcengineAsset;
   groupName?: string;
 }
@@ -166,6 +167,7 @@ function AssetPicker({
     if (!isOpen || !enabled || !selected.size) return;
     onConfirm([...selected.values()].map((asset) => ({
       asset,
+      projectName,
       groupName: asset.groupId ? groupsById.get(asset.groupId)?.name : undefined,
     })));
     setSelected(new Map());
