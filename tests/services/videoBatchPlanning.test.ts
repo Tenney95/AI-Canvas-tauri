@@ -42,6 +42,18 @@ it.each(['unchecked', 'empty', 'changed', 'hidden', 'legacy'] as const)('视频�
   expect(item.issues).toEqual(action === 'legacy' || action === 'hidden' ? [] : ['模型配置已变化，请重新选择']);
 });
 
+it.each(['klingv3', 'Kling-v3', 'kling/v3'])('批次预检不把 %s 的勾选用在 kling-v3 上', (id) => {
+  const state = useAppStore.getState();
+  const old = { provider: 'apimart', id: 'kling-v3', category: 'video' as const, name: '保留的节点' };
+  const other = { ...old, id };
+  const provider = { name: '本地', apiKey: 'fixture', selectedModels: [other], catalogModels: [old, other] };
+  const inspect = (model: string) => inspectVideoNode({
+    ...state.nodes[0], data: { ...state.nodes[0].data, provider: 'apimart', model },
+  }, { ...state, config: { ...state.config, providers: { apimart: provider } } });
+  expect(inspect('apimart/kling-v3').issues).toEqual(['模型配置已变化，请重新选择']);
+  expect(inspect('apimart/' + id).issues).toEqual([]);
+});
+
 it('批次预检拒绝清单里已经移除或不再属于视频的通用模型', () => {
   const state = useAppStore.getState();
   const video = { id: 'test', modelId: 'video-one', name: '测试', category: 'video' as const, providerConfigId: 'custom' };

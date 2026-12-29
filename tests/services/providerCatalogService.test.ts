@@ -1019,6 +1019,24 @@ describe('即梦登录后的模型目录与选择', () => {
   });
 });
 
+describe('内置媒体型号的完整标识', () => {
+  it.each([
+    ['image', 'gpt-image-2', 'gptimage-2'], ['audio', 'gpt-4o-mini-tts', 'GPT-4o-mini-tts'],
+    ['video', 'kling-v3', 'kling/v3'],
+  ] as const)('%s 目录区分 %s 和 %s，并保留旧别名', (category, id, other) => {
+    const raw = { id, category, name: '原项', provider: 'apimart' };
+    const near = { ...raw, id: 'apimart/' + other, name: '另一项' };
+    const get = (selectedModels: ProviderModelSelection[], catalogModels?: ProviderModelSelection[]) => getMediaModelOptions([], {
+      providers: { apimart: { name: '测试', apiKey: 'fixture', selectedModels, catalogModels } },
+    }).filter((m) => m.mediaKind === category).map((m) => m.value);
+    const original = 'apimart/' + id;
+    expect(get([near])).toEqual([original]);
+    expect(get([near], [raw, near])).toEqual([near.id]);
+    expect(get([near, raw]).sort()).toEqual([original, near.id].sort());
+    expect(get([{ ...raw, category: 'text', categoryManual: true }, near])).toEqual([near.id]);
+  });
+});
+
 describe('内置文本目录中的相近型号', () => {
   it.each([
     ['qa-ml-3.2', 'qa-ml-32'], ['acme/alpha', 'acmealpha'], ['Test', 'test'], ['天青', '云白'],

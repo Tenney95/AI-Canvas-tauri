@@ -103,6 +103,24 @@ it('ties the open model menu to its glass trigger and releases the link on close
   expect(trigger(render([])).props['aria-controls']).toBeUndefined();
 });
 
+it.each([true, false])('旧媒体节点不显示已经取消勾选的相近型号，分类隐藏 %s', async (hidden) => {
+  const { getConfiguredModelGroups } = await vi.importActual<typeof import('../../src/services/ai/modelCatalog')>('../../src/services/ai/modelCatalog');
+  const catalogModels = ['gpt-image-2', 'gptimage-2'].map((id) => ({ id, name: id, category: 'image', provider: 'apimart' }));
+  driver.config.providers = { apimart: { name: 'APIMart', apiKey: 'fixture', catalogModels,
+    selectedModels: [catalogModels[1]], visibleModelCategories: hidden ? [] : ['image'] } };
+  // 本文件的工作流桩返回空菜单。可见分类使用真实目录，隐藏分类由按钮自行解析已选名称。
+  const configuredGroupsOverride = hidden ? undefined : getConfiguredModelGroups(driver.config, 'ai-image');
+  const title = (selectedModel: string) => {
+    driver.stateIndex = 0;
+    driver.effectIndex = 0;
+    const items = all(ModelSelector({ nodeType: 'ai-image', appearance: 'pill', configuredGroupsOverride,
+      selectedModel, selectedProvider: 'apimart', onSelect: vi.fn() }));
+    return items.find((el) => String(el.props.className).startsWith('model-selector-trigger'))?.props.title;
+  };
+  expect(title('apimart/gpt-image-2')).toBe('选择模型');
+  expect(title('apimart/gptimage-2')).toBe('gptimage-2');
+});
+
 it('节点保留隐藏分类的已选名称，菜单和独立窗口不补回该项', () => {
   driver.config.providers = { apimart: {
     name: 'APIMart', apiKey: 'fixture', visibleModelCategories: [],

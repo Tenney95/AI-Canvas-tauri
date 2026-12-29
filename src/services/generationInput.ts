@@ -3,7 +3,7 @@ import type { BaseNodeData } from '../types';
 import type { AppState } from '../store/useAppStore';
 import { getProjectModelKind, parseProjectModelRef } from './projectSettingsService';
 import { isCloudWorkflow } from './workflowExecutionService';
-import { findMediaModelOption } from './ai/modelCatalog';
+import { findMediaModelOption, rawCatalogModelId } from './ai/modelCatalog';
 import { getProviderPolicy, resolveProviderCatalogId } from './ai/providerPolicies';
 import { enabledRelayLayer, relayLayerMode } from './ai/imageLayerModels';
 
@@ -40,14 +40,14 @@ export function mediaSelectionIssue(
   const connectionId = provider === 'runninghub' ? 'runninghub-model' : provider;
   const connection = config.providers[connectionId];
   if (!connection?.selectedModels) return undefined;
-  const raw = model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model;
+  const raw = rawCatalogModelId(model, provider);
   // 分层作业使用内部标识，用户勾选的是同一连接下的基础图片型号。
   const relay = kind === 'image' ? relayLayerMode(raw) : undefined;
   if (relay) return enabledRelayLayer(relay, resolveProviderCatalogId(connectionId, connection), connection) ? undefined : invalid;
-  const exact = connection.selectedModels.find((item) => item.id === raw || item.id === `${provider}/${raw}`);
+  const exact = connection.selectedModels.find((item) => rawCatalogModelId(item.id, provider) === raw);
   if (exact) return exact.categoryManual && exact.category !== kind ? invalid : undefined;
 
-  // 仅在原始标识未命中时查内置目录，保留其别名、旧版型号和自动分类规则。
+  // 仅在原始标识未命中时查内置目录，由目录排除连接内有歧义的别名。提交和批次预检共用此规则。
   const match = findMediaModelOption(`${provider}/${raw}`, [], {
     providers: { [connectionId]: { ...connection, visibleModelCategories: undefined } },
   });

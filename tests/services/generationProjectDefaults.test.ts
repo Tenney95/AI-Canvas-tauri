@@ -46,6 +46,25 @@ it.each(['image', 'video', 'audio'] as const)('未选择模型的 %s 节点提�
   }), undefined, expect.any(Function));
 });
 
+it.each([
+  ['image', 'gpt-image-2', 'gptimage-2'], ['audio', 'gpt-4o-mini-tts', 'GPT-4o-mini-tts'],
+  ['video', 'kling-v3', 'kling/v3'],
+] as const)('提交 %s 时不能借用近似型号的勾选', async (kind, id, other) => {
+  const data: BaseNodeData = { type: `ai-${kind}`, label: '节点', prompt: '正文', model: 'apimart/' + id, provider: 'apimart' };
+  const item = { id, name: id, provider: 'apimart', category: kind };
+  const near = { ...item, id: other };
+  const provider = { name: '本地', apiKey: 'fixture', selectedModels: [near], catalogModels: [{ ...item, id: 'apimart/' + id }, near] };
+  const config = { ...useAppStore.getState().config, providers: { apimart: provider } };
+  useAppStore.setState({ config, nodes: [{ id: 'node', type: data.type, position: { x: 0, y: 0 }, data }] });
+  await expect(executeGeneration('node')).resolves.toMatchObject({ success: false, message: '模型配置已变化，请重新选择' });
+  expect(mocks[kind]).not.toHaveBeenCalled();
+  expect(mediaSelectionIssue(kind, id, 'apimart', config)).toBe('模型配置已变化，请重新选择');
+  expect(mediaSelectionIssue(kind, 'apimart/' + other, 'apimart', config)).toBeUndefined();
+  expect(mediaSelectionIssue(kind, id, 'apimart', { ...config, providers: { apimart: {
+    ...provider, catalogModels: undefined, visibleModelCategories: [],
+  } } })).toBeUndefined();
+});
+
 it.each(['image', 'video', 'audio'] as const)('提交 %s 时区分取消勾选、手动改类、仅隐藏与旧配置', async (kind) => {
   const data: BaseNodeData = { type: `ai-${kind}`, label: '节点', prompt: '正文', model: 'apimart/chosen', provider: 'apimart' };
   const choice = { id: 'chosen', name: '同名', provider: 'apimart', category: kind };

@@ -772,14 +772,16 @@ function modelCategoryForNodeType(nodeType: NodeType): GeneralModelCategory | nu
   return null;
 }
 
-function rawCatalogModelId(value: string, provider: string): string {
+/** 只去掉厂商前缀，保留型号内的大小写、分隔符和路径。 */
+export function rawCatalogModelId(value: string, provider: string): string {
+  if (provider === 'runninghub') return normalizeRunningHubModelId(value);
   const prefix = `${provider}/`;
   return value.startsWith(prefix) ? value.slice(prefix.length) : value;
 }
 
 function normalizedCatalogModelId(value: string, provider: string): string {
-  if (provider === 'runninghub') return normalizeRunningHubModelId(value).toLowerCase();
-  return rawCatalogModelId(value, provider).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const raw = rawCatalogModelId(value, provider).toLowerCase();
+  return provider === 'runninghub' ? raw : raw.replace(/[^a-z0-9]/g, '');
 }
 
 /** 仅在同一份目录或勾选清单确实列出了不同 ID 时拆分别名。旧配置的单个别名仍能命中内置项。 */
@@ -921,7 +923,7 @@ export function getConfiguredModelGroups(
     const selectedModels = filterSelectedModels
       ? selections?.filter((model) => !model.categoryManual || model.category === category)
       : selections;
-    const key = filterSelectedModels && category === 'text' && selections?.length
+    const key = filterSelectedModels && selections?.length
       ? configuredModelKey(modelProvider, provider?.catalogModels, selections)
       : (value: string) => normalizedCatalogModelId(value, modelProvider);
     const selectedById = new Map<string, ProviderModelSelection>();
