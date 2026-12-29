@@ -776,6 +776,31 @@ describe('model protocol editor interactions', () => {
     expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({ variables: expect.objectContaining({ imageUrls }) }));
   });
 
+  it('按草稿映射的 Google 图片块下标试跑，提示词不算参考图', async () => {
+    props.model = { ...props.model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
+    render();
+    const protocol = getDefaultCustomProtocol('image');
+    const run = async (part: string, imageUrls: string[]) => {
+      protocol.submit.body = { contents: [{ role: 'user', parts: [part] }] };
+      change(protocolField(), JSON.stringify(protocol));
+      const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+      const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+      change(trial, JSON.stringify({ prompt: '只选一个块', imageUrls }));
+      await click(button('试跑'));
+    };
+    const image = 'data:image/png;base64,YQ==';
+    await run('{{googleImageParts.0}}', [image]);
+    expect(driver.execute).not.toHaveBeenCalled();
+    await run('{{googleImageParts.2}}', [image, 'data:image/jpeg;base64,Yg==']);
+    expect(driver.execute).toHaveBeenCalledTimes(1);
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ googleImageParts: [
+        { text: '只选一个块' }, { inlineData: { mimeType: 'image/png', data: 'YQ==' } },
+        { inlineData: { mimeType: 'image/jpeg', data: 'Yg==' } },
+      ] }),
+    }));
+  });
+
   it('counts only inline images in explicitly edited Google parts against the configured reference limits', async () => {
     props.model = { ...props.model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
     render();

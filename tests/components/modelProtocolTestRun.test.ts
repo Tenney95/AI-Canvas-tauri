@@ -106,6 +106,31 @@ describe('真实图片试跑参数', () => {
     }, false, undefined, 'custom-openai', submit)).rejects.toThrow('至少需要 2 张');
   });
 
+  it('自动构造 Google 图片块后按实际下标核对下限和上限，保留原始顺序', async () => {
+    const imageUrls = ['data:image/png;base64,YQ==', 'data:image/jpeg;base64,Yg=='];
+    const trial = (index: number, min: number, max: number) => buildImageTestVariables(
+      { ...model, imageCapability: { minImageReferences: min, maxImageReferences: max } },
+      { prompt: '提示', imageUrls }, false, undefined, 'custom-openai', {
+        ...getDefaultCustomProtocol('image').submit, body: { parts: [`{{googleImageParts.${index}}}`] },
+      },
+    );
+    await expect(trial(0, 1, 2)).rejects.toThrow('至少需要 1 张');
+    await expect(trial(3, 1, 2)).rejects.toThrow('至少需要 1 张');
+    await expect(trial(2, 2, 2)).rejects.toThrow('至少需要 2 张');
+    await expect(trial(2, 1, 1)).resolves.toMatchObject({
+      googleImageParts: [{ text: '提示' }, { inlineData: { data: 'YQ==' } }, { inlineData: { data: 'Yg==' } }],
+    });
+  });
+
+  it('自动构造的 Google 图片块与直接引用的图片下标也要指向同一来源', async () => {
+    const input = { imageUrls: ['data:image/png;base64,YQ==', 'data:image/png;base64,Yg=='] };
+    const trial = (part: string) => buildImageTestVariables(model, input, false, undefined, 'custom-openai', {
+      ...getDefaultCustomProtocol('image').submit, body: { image: '{{imageUrls.0}}', parts: [part] },
+    });
+    await expect(trial('{{googleImageParts.1}}')).resolves.toMatchObject(input);
+    await expect(trial('{{googleImageParts.2}}')).rejects.toThrow('参考图来源不一致');
+  });
+
   it('对照 Google 图片块和内嵌数组时忽略文本，但检查每个图片值', async () => {
     const submit = { ...getDefaultCustomProtocol('image').submit, body: { parts: '{{googleImageParts}}', refs: '{{inlineReferences}}' } };
     const limited = { ...model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };

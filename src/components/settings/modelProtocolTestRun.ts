@@ -251,8 +251,12 @@ export async function buildImageTestVariables(
   const capability = resolveImageOutputCapability(model.imageCapability, imageOutput.imageOutputFormat);
   const paths = submit ? collectModelProtocolTemplatePaths(JSON.stringify(submit)) : [];
   const usesGoogleParts = paths.some((path) => path.split('.')[0] === 'googleImageParts');
+  // 自动生成的首块是提示词，先按试跑输入生成完整数组，再使用协议中的原始下标核对参考图。
+  const prompt = typeof input.prompt === 'string' ? input.prompt : '';
+  const overrides = usesGoogleParts && input.googleImageParts === undefined
+    ? { ...input, googleImageParts: buildGoogleImageParts(prompt, trialImageUrls(input)) } : input;
   if (capability) {
-    const count = trialImageReferenceCount(input, paths);
+    const count = trialImageReferenceCount(overrides, paths);
     assertImageOutputInput(model.imageCapability, imageOutput, { imageCount: count, aspectRatio: stringValue(input.aspectRatio) });
     assertConfiguredImageReferences(capability, count);
     if (submit && !kling && capability.supportsDataUrlReference === false
@@ -260,9 +264,6 @@ export async function buildImageTestVariables(
       assertTrialImageEncoding(input, submit);
     }
   }
-  const prompt = typeof input.prompt === 'string' ? input.prompt : '';
-  const overrides = usesGoogleParts && input.googleImageParts === undefined
-    ? { ...input, googleImageParts: buildGoogleImageParts(prompt, trialImageUrls(input)) } : input;
   if (catalogId === 'beatapi' && isBeatapiTask(model.id, 'image')) {
     assertBeatapiImageReferences(model.id, trialImageUrls(overrides));
   }
