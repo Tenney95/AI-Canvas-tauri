@@ -1118,6 +1118,16 @@ pub struct NodeTrashProof {
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )),
+    allow(dead_code)
+)]
 pub enum NodeTrashRequest {
     Prepare {},
     Stage { proof: NodeTrashProof },
@@ -1126,6 +1136,16 @@ pub enum NodeTrashRequest {
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    )),
+    allow(dead_code)
+)]
 pub enum NodeTrashResult {
     Prepared { proof: NodeTrashProof },
     Staged,
