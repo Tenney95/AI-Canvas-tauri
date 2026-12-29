@@ -8,7 +8,7 @@ import { resolvePromptWithMediaRefs } from '../../src/services/ai/promptResolver
 import * as imageUtils from '../../src/services/ai/imageUtils';
 import * as promptResolver from '../../src/services/ai/promptResolver';
 import type { MediaReference, ModelExecutionProfile } from '../../src/types/aiTypes';
-import type { WorkflowDefinition } from '../../src/types';
+import type { ProviderModelSelection, WorkflowDefinition } from '../../src/types';
 import { getPendingTasksForProject } from '../../src/services/pollManager';
 import type { InstalledPlugin } from '../../src/types/plugin';
 import { revokePluginProtocolPresets } from '../../src/services/plugins/pluginProtocolPresetService';
@@ -222,6 +222,47 @@ describe('已有文本型号的勾选状态', () => {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toMatchObject({ model: 'qa-text' });
     });
+  });
+
+  it.each([
+    ['qa-ml-3.2', 'qa-ml-32'],
+    ['qa/team', 'qa-team'],
+    ['qa-name', 'QA-Name'],
+  ])('目录分别列出 %s 与 %s 时，旧节点不能借用相近型号的勾选和识图开关', async (raw, near) => {
+    const { params, fetch } = setup('apimart', 'hidden');
+    fetch.mockImplementation(async () => jsonResponse({ choices: [{ message: { content: '完成' } }] }));
+    const item = (id: string, image: boolean): ProviderModelSelection => ({
+      id, name: id, provider: 'apimart', category: 'text', inputModalities: image ? ['text', 'image'] : ['text'],
+    });
+    const original = item(raw, false);
+    const selected = item('apimart/' + near, true);
+    const update = (catalogModels?: ProviderModelSelection[], selectedModels = [selected]) => {
+      useAppStore.setState(({ config }) => ({ config: { ...config, providers: {
+        apimart: { ...config.providers.apimart, catalogModels, selectedModels },
+      } } }));
+    };
+    const current = { ...params, model: 'apimart/' + raw };
+    const imageUrls = ['data:image/png;base64,AQID'];
+    const catalog = [item('apimart/' + raw, false), item(near, true)];
+    update(catalog);
+    const resolve = vi.spyOn(promptResolver, 'resolvePromptToChatContent');
+    try {
+      await expect(generateText(current)).rejects.toThrow('请重新选择');
+      await expect(generateTextResult({ ...current, imageUrls })).rejects.toThrow('请重新选择');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+    update(catalog, [selected, original]);
+    await expect(generateText({ ...current, imageUrls })).rejects.toThrow('未启用图片输入');
+    await expect(generateText(current)).resolves.toBe('完成');
+    await expect(generateText({ ...params, model: 'apimart/' + near })).resolves.toBe('完成');
+    for (const legacy of [undefined, [original], [selected]]) {
+      update(legacy);
+      await expect(generateText(current)).resolves.toBe('完成');
+    }
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)).model)).toEqual([raw, near, raw, raw, raw]);
   });
 
   it('内置型号保留自动分类的兼容性', async () => {

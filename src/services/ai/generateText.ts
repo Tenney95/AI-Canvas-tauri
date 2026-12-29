@@ -238,11 +238,16 @@ export async function generateTextResult(params: AIGenerateParams, videoInput?: 
   }
 
   // 通用模型按连接中的原始 ID 核对，内置模型沿用目录别名和自动分类。隐藏节点菜单不撤销勾选。
-  const selections = config.providers[providerConfigId]?.selectedModels;
+  const connection = config.providers[providerConfigId];
+  const selections = connection?.selectedModels;
   const selected = generalModel
     ? selections?.find((item) => item.id === modelName)
     : findSelectedTextModel(selections, providerConfigId, modelName);
-  if (selections !== undefined && (!selected || (selected.category !== 'text' && (generalModel || selected.categoryManual)))) {
+  // 两个 ID 均在同一目录独立列出时，相近拼写不能替代旧节点的勾选，也不能借用其识图开关。
+  const selectedId = selected && extractModelName(selected.id, providerConfigId);
+  const listed = (id: string) => connection?.catalogModels?.some((item) => extractModelName(item.id, providerConfigId) === id);
+  const distinctAlias = !generalModel && selectedId !== undefined && selectedId !== modelName && listed(modelName) && listed(selectedId);
+  if (selections !== undefined && (!selected || distinctAlias || (selected.category !== 'text' && (generalModel || selected.categoryManual)))) {
     throw new Error(t('文本模型配置已变化，请重新选择'));
   }
 
