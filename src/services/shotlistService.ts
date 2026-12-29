@@ -192,7 +192,7 @@ export async function generateShotlistRows(
       ...(signal ? { signal } : {}) });
     signal?.throwIfAborted();
     let current = getFreshState();
-    const generated = parseShotlistRows(result, includeCinematography);
+    const generated = parseShotlistRows(result, includeCinematography, columns);
     if (generated.length > MAX_SHOTLIST_ROWS) throw new Error(`生成镜头超过 ${MAX_SHOTLIST_ROWS} 镜，请缩小拆分范围`);
     let rows = carryOverShotFrames(previous, generated);
     if (fromScriptWorkbench) {

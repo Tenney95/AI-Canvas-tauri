@@ -8,6 +8,7 @@ import { useAppStore } from '../../src/store/useAppStore';
 import { buildShotlistAssistantPrompt, createEpisodeShotlist, generateShotlistRows, updateShotlistRows } from '../../src/services/shotlistService';
 import { applyProjectDefaultsToNodeData } from '../../src/services/projectSettingsService';
 import { prepareShotlistProduction } from '../../src/services/shotlistProductionService';
+import { buildShotlistVideoDraft } from '../../src/services/shotlistPromptService';
 import { buildShotlistRowMentionId, type ShotRow } from '../../src/types/shotlist';
 
 const row: ShotRow = { id: 'r1', shotNo: '1', content: '站台等待', dialogue: '列车来了', duration: 4,
@@ -135,6 +136,35 @@ describe('本集与镜头行操作', () => {
 });
 
 describe('共享分镜生成', () => {
+  it('模型多写的列不进入分镜或视频草稿，镜头绑定和既有摄影仍接续', async () => {
+    const previous = { ...row, video: { kind: 'video' as const, nodeId: 'video-1' }, cinematography: { lensId: 'cooke-s4' } };
+    useAppStore.setState(({ nodes }) => ({ nodes: [...nodes, {
+      id: 'image-1', type: 'source-image', position: { x: 0, y: 0 },
+      data: { type: 'source-image', label: '站台参考', imageUrl: 'data:image/png;base64,AA==' },
+    }, {
+      id: 'video-1', type: 'source-video', position: { x: 0, y: 0 },
+      data: { type: 'source-video', label: '既有视频', videoUrl: 'blob:existing' },
+    }] }));
+    useAppStore.getState().updateNodeDataTransient('sheet', { shotlistColumns: ['audio', 'note'], shotlistRows: [previous] });
+    mocks.generateText.mockResolvedValue(JSON.stringify({ shots: [{
+      shotNo: '1', shotSize: '全景', content: '列车进站', duration: 3.5, audio: '风声', note: '拍摄记号',
+      dialogue: '不该出现的台词', camera: '不该出现的运镜', transition: '闪白', cinematography: 'natural',
+    }] }));
+    const [next] = await generateShotlistRows('sheet', '拆剧本', 'model', 'provider');
+    expect(next).toMatchObject({
+      id: row.id, frame: previous.frame, video: previous.video, cinematography: previous.cinematography,
+      shotNo: '1', content: '列车进站', shotSize: '全景', duration: 3.5, audio: '风声', note: '拍摄记号',
+      dialogue: '', camera: '', transition: '',
+    });
+    const { nodes } = useAppStore.getState();
+    expect(nodes[0].data.shotlistRows).toEqual([next]);
+    const { prompt } = buildShotlistVideoDraft('sheet', next.id, nodes);
+    expect(prompt).toContain('风声');
+    expect(prompt).toContain('拍摄记号');
+    expect(prompt).toContain('@{image-1:站台参考}');
+    expect(prompt).not.toContain('不该出现');
+  });
+
   it('解析真实镜头行并接续旧画面', async () => {
     mocks.generateText.mockResolvedValue('{"shots":[{"shotNo":"1","content":"新的画面"},{"shotNo":"2","content":"列车"}]}');
     const result = await generateShotlistRows('sheet', '拆剧本', 'model', 'provider');

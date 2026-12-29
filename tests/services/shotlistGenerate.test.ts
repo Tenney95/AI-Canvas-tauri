@@ -41,6 +41,23 @@ describe('分镜表出题', () => {
 });
 
 describe('分镜表解析模型回答', () => {
+  it('逐一核对可选列组合，只采纳本次向模型请求的列', () => {
+    const keys = ['camera', 'dialogue', 'audio', 'transition', 'note', 'cinematography'] as const;
+    const response = JSON.stringify({ shots: [{
+      shotNo: '2', content: '站台', shotSize: '远景', duration: 2.5,
+      camera: '推近', dialogue: '列车来了', audio: '风声', transition: '叠化', note: '标记', cinematography: 'natural',
+      frame: { nodeId: 'forged' }, video: { nodeId: 'forged' },
+    }] });
+    for (let mask = 0; mask < 2 ** keys.length; mask++) {
+      const columns = resolveShotlistColumns(keys.filter((_, index) => mask & (1 << index)));
+      const [row] = parseShotlistRows(response, true, columns);
+      expect(row).toMatchObject({ shotNo: '2', content: '站台', shotSize: '远景', duration: 2.5 });
+      for (const key of keys) expect(Boolean(row[key]), `${mask} ${key}`).toBe(columns.includes(key));
+      expect(row.frame).toBeFalsy();
+      expect(row.video).toBeFalsy();
+    }
+  });
+
   it('解析 ```json 围栏并按列对号入座', () => {
     const rows = parseShotlistRows(`好的：
 \`\`\`json

@@ -16,6 +16,7 @@ import {
   SHOT_SIZE_OPTIONS,
   SHOT_TRANSITION_OPTIONS,
   SHOTLIST_COLUMN_LABELS,
+  SHOTLIST_COLUMN_ORDER,
   createShotRow,
 } from '../types/shotlist';
 
@@ -136,27 +137,33 @@ function asText(value: unknown): string {
   return String(value).trim();
 }
 
-function toShotRow(raw: Record<string, unknown>, index: number, includeCinematography: boolean): ShotRow {
-  const duration = Number(raw.duration);
-  const effectId = includeCinematography && typeof raw.cinematography === 'string' ? raw.cinematography.trim() : '';
+function toShotRow(raw: Record<string, unknown>, index: number, includeCinematography: boolean, columns: readonly ShotlistColumnKey[]): ShotRow {
+  const text = (key: ShotTextColumn) => columns.includes(key) ? asText(raw[key]) : '';
+  const duration = columns.includes('duration') ? Number(raw.duration) : DEFAULT_SHOT_DURATION;
+  const effectId = includeCinematography && columns.includes('cinematography')
+    && typeof raw.cinematography === 'string' ? raw.cinematography.trim() : '';
   const preset = effectId ? CINEMA_EFFECTS.find((item) => item.id === effectId) : undefined;
   return {
-    ...createShotRow(`shot-${generateId()}`, asText(raw.shotNo) || index + 1),
-    shotSize: asText(raw.shotSize),
-    camera: asText(raw.camera),
+    ...createShotRow(`shot-${generateId()}`, text('shotNo') || index + 1),
+    shotSize: text('shotSize'),
+    camera: text('camera'),
     ...(preset ? { cinematography: { ...preset.settings, effectId: preset.id } } : {}),
-    content: asText(raw.content),
-    dialogue: asText(raw.dialogue),
-    audio: asText(raw.audio),
+    content: text('content'),
+    dialogue: text('dialogue'),
+    audio: text('audio'),
     // 编辑器认不出的转场写法照样留在表里，推送时按硬切处理
-    transition: asText(raw.transition),
-    note: asText(raw.note),
+    transition: text('transition'),
+    note: text('note'),
     duration: Number.isFinite(duration) && duration > 0 ? duration : DEFAULT_SHOT_DURATION,
   };
 }
 
 /** 解析模型回答；拿不到 shots 数组就抛，交给调用方提示重试 */
-export function parseShotlistRows(text: string, includeCinematography = false): ShotRow[] {
+export function parseShotlistRows(
+  text: string,
+  includeCinematography = false,
+  columns: readonly ShotlistColumnKey[] = SHOTLIST_COLUMN_ORDER,
+): ShotRow[] {
   let parsed: unknown;
   try {
     parsed = extractJsonObject(text);
@@ -167,7 +174,7 @@ export function parseShotlistRows(text: string, includeCinematography = false): 
   if (!Array.isArray(shots)) throw new Error('模型返回的 JSON 里没有 shots 数组');
   const rows = shots
     .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
-    .map((item, index) => toShotRow(item, index, includeCinematography));
+    .map((item, index) => toShotRow(item, index, includeCinematography, columns));
   if (rows.length === 0) throw new Error('模型没有返回任何镜头');
   return rows;
 }
