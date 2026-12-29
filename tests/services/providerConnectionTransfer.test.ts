@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseConnectionShare, serializeConnection } from '../../src/services/ai/providerConnectionTransfer';
 import type { ProviderModelSelection } from '../../src/types';
+import { assertModelCapabilityProtocol } from '../../src/services/ai/modelCapabilityValidation';
 
 it('round trips a missing plugin reference without stripping its identity or injecting an adapter', () => {
   const executionProfile = { preset: 'plugin' as const, plugin: { pluginId: 'example.responses', presetId: 'responses' } };
@@ -130,6 +131,44 @@ describe('RelayOnAPI group connection transfer', () => {
     expect(serializeConnection({ name: '自定义', catalogId: 'custom-openai', apiKey: '', relayonGroup: 'image' }))
       .not.toContain('relayonGroup');
   });
+});
+
+const mappedImage = (field: string, supportsImageReference: boolean): ProviderModelSelection => ({
+  id: 'image-reference', name: '参考图', provider: 'custom', category: 'image',
+  imageCapability: { supportsImageReference },
+  executionProfile: { preset: 'custom', protocol: {
+    version: 1, mode: 'sync',
+    submit: { method: 'POST', path: '/v1/images/generations', body: { prompt: '{{prompt}}', images: `{{${field}}}` } },
+    resultUrlPath: 'data.0.url',
+  } },
+});
+
+function shareImage(model: ProviderModelSelection) {
+  return parseConnectionShare(serializeConnection({
+    name: '图片连接', apiKey: '', catalogId: 'custom-openai', baseUrl: 'https://example.test/v1',
+    selectedModels: [model],
+  }))!;
+}
+
+it.each(['inlineReferences', 'referenceUrls', 'imageUrls', 'googleImageParts'])(
+  '校验与分享导入均识别 %s 的参考图映射',
+  (field) => {
+    const model = mappedImage(field, true);
+    expect(() => assertModelCapabilityProtocol(model)).not.toThrow();
+    const parsed = shareImage(model);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.config.selectedModels![0].executionProfile).toEqual(model.executionProfile);
+
+    const disabled = mappedImage(field, false);
+    expect(() => assertModelCapabilityProtocol(disabled)).toThrow('声明不支持参考图');
+    expect(shareImage(disabled).diagnostics).toHaveLength(1);
+  },
+);
+
+it('其他模板变量不能充当参考图映射', () => {
+  const model = mappedImage('prompt', true);
+  expect(() => assertModelCapabilityProtocol(model)).toThrow('提交协议没有映射');
+  expect(shareImage(model).diagnostics).toHaveLength(1);
 });
 
 describe('自定义媒体连接 JSON', () => {

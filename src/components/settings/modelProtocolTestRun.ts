@@ -3,7 +3,7 @@
  */
 import type { ProviderModelSelection } from '../../types';
 import type { MediaReference, ModelProtocolPresetId, NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../types/aiTypes';
-import { modelProtocolUsesVariable, parseModelExecutionProtocol, type ModelProtocolVariables } from '../../services/ai/modelProtocol';
+import { collectModelProtocolTemplatePaths, parseModelExecutionProtocol, type ModelProtocolVariables } from '../../services/ai/modelProtocol';
 import type { PluginModelProtocolReference } from '../../types/plugin';
 import { parsePluginProtocolReference } from '../../services/plugins/pluginProtocolPresetService';
 import { assertConfiguredImageReferences, resolveConfiguredImageParameters } from '../../services/ai/modelCapabilityValidation';
@@ -189,6 +189,39 @@ function trialImageUrls(overrides: ModelProtocolVariables): string[] {
   return urls;
 }
 
+/** 别名可重复指向同一批素材。按原始下标选择图片，保留数组中用户明确重复的项。 */
+function trialImageReferenceCount(input: ModelProtocolVariables, paths: string[]): number {
+  const conflict = '试跑参考图来源不一致，请核对各字段的图片和顺序';
+  let references: string[] | undefined;
+  for (const name of ['imageUrls', 'referenceUrls', 'inlineReferences', 'googleImageParts']) {
+    const mapped = paths.filter((path) => path === name || path.startsWith(name + '.'));
+    if (!mapped.length || input[name] === undefined) continue;
+    const values = name === 'googleImageParts' ? readGoogleImagePartsReferenceUrls(input[name]) : input[name];
+    if (!Array.isArray(values)) throw new Error(`试跑参考图需要使用 ${name} 数组`);
+    const entireList = mapped.includes(name);
+    const indices = new Set(mapped.map((path) => path.split('.')[1]));
+    const selected: string[] = [];
+    for (const [index, value] of values.entries()) {
+      if (!entireList && !indices.has(String(index))) continue;
+      if (name === 'googleImageParts' && value === undefined) continue;
+      if (typeof value !== 'string' || !value.trim()) throw new Error(`试跑参考图需要使用 ${name} 字符串数组`);
+      selected.push(value);
+    }
+    if (references && (references.length !== selected.length || references.some((value, index) => value !== selected[index]))) {
+      throw new Error(conflict);
+    }
+    references = selected;
+  }
+  // Google 原生块可由 imageUrls 生成，手填的两个数组别名不会自动补全。
+  const original = trialImageUrls(input);
+  if (original.length && !paths.some((path) => path.split('.')[0] === 'imageUrls')
+    && paths.some((path) => ['inlineReferences', 'referenceUrls'].includes(path.split('.')[0]))
+    && (!references || original.length !== references.length || original.some((url, index) => url !== references[index]))) {
+    throw new Error(conflict);
+  }
+  return references?.length ?? original.length;
+}
+
 export async function buildImageTestVariables(
   model: ProviderModelSelection,
   input: ModelProtocolVariables,
@@ -200,12 +233,10 @@ export async function buildImageTestVariables(
   const stringValue = (value: ProtocolJsonValue | undefined) => typeof value === 'string' ? value : undefined;
   const imageOutput = model.imageCapability ? resolveConfiguredImageOutput(model.imageCapability, pickImageOutputParameters(input)) : {};
   const capability = resolveImageOutputCapability(model.imageCapability, imageOutput.imageOutputFormat);
-  const usesGoogleParts = submit && modelProtocolUsesVariable(JSON.stringify(submit), 'googleImageParts');
+  const paths = submit ? collectModelProtocolTemplatePaths(JSON.stringify(submit)) : [];
+  const usesGoogleParts = paths.some((path) => path.split('.')[0] === 'googleImageParts');
   if (capability) {
-    // 手填原生 parts 时按实际图片块计数，文本块不占参考图名额。
-    const count = usesGoogleParts && input.googleImageParts !== undefined
-      ? readGoogleImagePartsReferenceUrls(input.googleImageParts).filter(Boolean).length
-      : Array.isArray(input.imageUrls) ? input.imageUrls.length : trialImageUrls(input).length;
+    const count = trialImageReferenceCount(input, paths);
     assertImageOutputInput(model.imageCapability, imageOutput, { imageCount: count, aspectRatio: stringValue(input.aspectRatio) });
     assertConfiguredImageReferences(capability, count);
   }

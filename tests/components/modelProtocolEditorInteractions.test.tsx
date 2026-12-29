@@ -739,6 +739,24 @@ describe('model protocol editor interactions', () => {
     }));
   });
 
+  it.each(['inlineReferences', 'referenceUrls'])('试跑 %s 只递交符合参考图张数限制的请求', async (field) => {
+    props.model = { ...props.model, imageCapability: { supportsImageReference: true, minImageReferences: 1, maxImageReferences: 1 } };
+    render();
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.body = { images: `{{${field}}}` };
+    change(protocolField(), JSON.stringify(protocol));
+    const label = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === label.props.htmlFor);
+    const url = field === 'referenceUrls' ? 'https://cdn.local/a.png' : 'data:image/png;base64,YQ==';
+    change(trial, JSON.stringify({ [field]: [url, url] }));
+    await click(button('试跑'));
+    expect(driver.execute).not.toHaveBeenCalled();
+    change(trial, JSON.stringify({ [field]: [url] }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledTimes(1);
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({ variables: expect.objectContaining({ [field]: [url] }) }));
+  });
+
   it('counts only inline images in explicitly edited Google parts against the configured reference limits', async () => {
     props.model = { ...props.model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
     render();

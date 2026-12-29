@@ -73,6 +73,62 @@ describe('真实图片试跑参数', () => {
     });
     expect(changed.imageBackground).toBeUndefined();
   });
+  it.each(['inlineReferences', 'referenceUrls'])('按实际映射的 %s 数组计数，保留重复项', async (field) => {
+    const submit = { ...getDefaultCustomProtocol('image').submit, body: { refs: `{{${field}}}` } };
+    const url = field === 'referenceUrls' ? 'https://cdn.local/a.png' : 'data:image/png;base64,YQ==';
+    const limited = { ...model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
+    const trial = (values: string[]) => buildImageTestVariables(limited, { [field]: values }, false, undefined, 'custom-openai', submit);
+    await expect(trial([])).rejects.toThrow('至少需要 1 张');
+    await expect(trial([url])).resolves.toMatchObject({ [field]: [url] });
+    await expect(trial([url, url])).rejects.toThrow('最多支持 1 张');
+    await expect(buildImageTestVariables({ ...limited, imageCapability: { supportsImageReference: false } },
+      { [field]: [url] }, false, undefined, 'custom-openai', submit)).rejects.toThrow('不支持参考图');
+  });
+
+  it('同一批参考图的多个映射只计一次，来源不一致时停止试跑', async () => {
+    const urls = ['https://cdn.local/a.png', 'https://cdn.local/b.png'];
+    const submit = { ...getDefaultCustomProtocol('image').submit, body: { images: '{{imageUrls}}', refs: '{{referenceUrls}}' } };
+    const limited = { ...model, imageCapability: { minImageReferences: 2, maxImageReferences: 2 } };
+    const trial = (referenceUrls: string[]) => buildImageTestVariables(limited, {
+      imageUrls: urls, referenceUrls,
+    }, false, undefined, 'custom-openai', submit);
+    await expect(trial([...urls])).resolves.toMatchObject({ referenceUrls: urls });
+    await expect(trial(urls.slice(1))).rejects.toThrow('参考图来源不一致');
+    await expect(trial([...urls].reverse())).rejects.toThrow('参考图来源不一致');
+    await expect(trial([urls[0], urls[0]])).rejects.toThrow('参考图来源不一致');
+  });
+
+  it('只计入模板实际引用的字段和位置，单个映射不能靠无关字段凑够下限', async () => {
+    const limited = { ...model, imageCapability: { minImageReferences: 2 } };
+    const submit = { ...getDefaultCustomProtocol('image').submit, body: { refs: '{{referenceUrls.1}}' } };
+    await expect(buildImageTestVariables(limited, {
+      referenceUrls: ['https://cdn.local/1', 'https://cdn.local/2'], inlineReferences: ['data:image/png;base64,YQ=='],
+    }, false, undefined, 'custom-openai', submit)).rejects.toThrow('至少需要 2 张');
+  });
+
+  it('对照 Google 图片块和内嵌数组时忽略文本，但检查每个图片值', async () => {
+    const submit = { ...getDefaultCustomProtocol('image').submit, body: { parts: '{{googleImageParts}}', refs: '{{inlineReferences}}' } };
+    const limited = { ...model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
+    const trial = (data: string) => buildImageTestVariables(limited, {
+      googleImageParts: [{ text: '试跑' }, { inlineData: { mimeType: 'image/png', data } }],
+      inlineReferences: ['data:image/png;base64,YQ=='],
+    }, false, undefined, 'custom-openai', submit);
+    await expect(trial('YQ==')).resolves.toMatchObject({ inlineReferences: ['data:image/png;base64,YQ=='] });
+    await expect(trial('Yg==')).rejects.toThrow('参考图来源不一致');
+  });
+
+  it('原始图片列表与唯一映射的别名必须指向同一批图片', async () => {
+    const submit = { ...getDefaultCustomProtocol('image').submit, body: { refs: '{{referenceUrls}}' } };
+    const limited = { ...model, imageCapability: { minImageReferences: 1, maxImageReferences: 1 } };
+    const url = 'https://cdn.local/a.png';
+    const trial = (referenceUrls?: string[]) => buildImageTestVariables(limited, {
+      imageUrls: [url], referenceUrls,
+    }, false, undefined, 'custom-openai', submit);
+    await expect(trial([url])).resolves.toMatchObject({ referenceUrls: [url] });
+    await expect(trial()).rejects.toThrow('参考图来源不一致');
+    await expect(trial(['https://cdn.local/b.png'])).rejects.toThrow('参考图来源不一致');
+  });
+
   it('试跑张数兼容两种变量名，省略时沿用模型下限，拒绝冲突值', async () => {
     const grouped = { ...model, imageCapability: { supportsBatch: true, minBatchCount: 2, maxBatchCount: 4 } };
     const trial = (params: Parameters<typeof buildImageTestVariables>[1]) => buildImageTestVariables(grouped, params, false);
