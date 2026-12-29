@@ -145,6 +145,78 @@ describe('useAutoSave with the group file Store', () => {
     return async () => { finish(); await operation; };
   }
 
+  it('打开后的首次归档等切换结束，即使节点引用没有变化也只执行一次', async () => {
+    useAppStore.setState({ currentProjectId: null, nodes: [] });
+    mount();
+    useAppStore.setState({ switchingProjectName: '项目一' });
+    useAppStore.setState({ currentProjectId: 'p1', projectExecutionContext: context, nodes: [mediaNode()] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driver.pending).not.toHaveBeenCalled();
+
+    useAppStore.setState({ switchingProjectName: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driver.pending).toHaveBeenCalledExactlyOnceWith('p1');
+    useAppStore.setState({ switchingProjectName: '取消切换' });
+    useAppStore.setState({ switchingProjectName: null });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(driver.pending).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().saveCurrentProjectSilent).not.toHaveBeenCalled();
+  });
+
+  it('挂载时在加载或新建流程中，等画布就绪和导航结束再归档', async () => {
+    useAppStore.setState({ isCreatingProject: true, projectLoadStatus: 'loading', projectExecutionContext: null });
+    mount();
+    useAppStore.setState({ projectLoadStatus: 'ready' });
+    useAppStore.setState({ projectExecutionContext: context });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(driver.pending).not.toHaveBeenCalled();
+    useAppStore.setState({ isCreatingProject: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driver.pending).toHaveBeenCalledExactlyOnceWith('p1');
+  });
+
+  it('新建空画布没有待恢复的文件，首个编辑仍按两秒窗口同步', async () => {
+    useAppStore.setState({ currentProjectId: null, nodes: [] });
+    mount();
+    useAppStore.setState({ isCreatingProject: true });
+    useAppStore.setState({ currentProjectId: 'p1', projectExecutionContext: context });
+    useAppStore.setState({ isCreatingProject: false });
+    useAppStore.setState({ nodes: [mediaNode()] });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(driver.pending).not.toHaveBeenCalled();
+    expect(useAppStore.getState().saveCurrentProjectSilent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(driver.pending).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(useAppStore.getState().saveCurrentProjectSilent).toHaveBeenCalledOnce();
+  });
+
+  it('快速切换只为最后打开的画布恢复文件，等待期间的编辑仍需保存', async () => {
+    useAppStore.setState({ currentProjectId: null, nodes: [] });
+    mount();
+    useAppStore.setState({ currentProjectId: 'p2', switchingProjectName: '项目二' });
+    useAppStore.setState({ currentProjectId: 'p1', switchingProjectName: '项目一', nodes: [mediaNode()] });
+    useAppStore.getState().updateNodeDataTransient('a', { output: '新内容' });
+    useAppStore.setState({ switchingProjectName: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(driver.pending).toHaveBeenCalledExactlyOnceWith('p1');
+    expect(useAppStore.getState().saveCurrentProjectSilent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(useAppStore.getState().saveCurrentProjectSilent).toHaveBeenCalledOnce();
+  });
+
+  it.each(['readonly', 'error', 'home'] as const)('打开时进入 %s 不执行尚未开始的文件补写', async (reason) => {
+    const syncGroupFiles = vi.fn(async () => {});
+    useAppStore.setState({ currentProjectId: null, syncGroupFiles });
+    mount();
+    useAppStore.setState({ currentProjectId: 'p1', switchingProjectName: '项目一' });
+    if (reason === 'home') useAppStore.setState({ currentProjectId: null });
+    else useAppStore.setState({ projectLoadStatus: reason, projectExecutionContext: null });
+    useAppStore.setState({ switchingProjectName: null });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(syncGroupFiles).not.toHaveBeenCalled();
+    expect(useAppStore.getState().saveCurrentProjectSilent).not.toHaveBeenCalled();
+  });
+
   it('普通附件回收核验全部结束后，才合并保存新编辑和磁盘变化', async () => {
     useAppStore.setState({ projectExecutionContext: context });
     const save = vi.mocked(useAppStore.getState().saveCurrentProjectSilent);
