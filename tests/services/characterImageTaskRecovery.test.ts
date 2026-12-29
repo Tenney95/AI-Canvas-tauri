@@ -24,7 +24,10 @@ vi.mock('../../src/services/ai/modelProtocolPoll', () => ({
   resolvePoll: (_base: string, poll: unknown) => poll,
 }));
 vi.mock('../../src/services/ai/generateImage', () => ({ characterImageRecoveryProtocols: () => driver.protocols }));
-vi.mock('../../src/services/ai/providerCatalogService', () => ({ getProviderDefinition: () => ({ id: 'custom-openai' }) }));
+vi.mock('../../src/services/ai/providerCatalogService', async (original) => ({
+  ...await original<typeof import('../../src/services/ai/providerCatalogService')>(),
+  getProviderDefinition: () => ({ id: 'custom-openai' }),
+}));
 vi.mock('../../src/services/indexedDb/nativeMediaTaskRepository', () => ({ normalizeNativeMediaProviderBase: (value: string) => value.replace(/\/+$/, '') }));
 vi.mock('../../src/services/ai/nativeMedia/nativeModelProtocolTask', () => ({
   nativeProtocolQueryPaths: () => ['submit.data.task_id'],

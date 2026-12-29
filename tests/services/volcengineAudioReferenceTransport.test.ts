@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
   state: {} as AppState, references: [] as MediaReference[], resolve: vi.fn(), protocol: vi.fn(), asyncTask: vi.fn(),
 }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => mocks.state } }));
-vi.mock('../../src/services/ai/providerCatalogService', () => ({
+vi.mock('../../src/services/ai/providerCatalogService', async (original) => ({
+  ...await original<typeof import('../../src/services/ai/providerCatalogService')>(),
   getProviderDefinition: () => undefined,
   isRetiredProviderConnection: () => false,
 }));
