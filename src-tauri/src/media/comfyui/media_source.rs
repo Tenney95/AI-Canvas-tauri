@@ -333,19 +333,23 @@ pub fn handle_protocol<R: Runtime>(context: UriSchemeContext<'_, R>, request: Re
             .ok_or_else(|| Failure::new(StatusCode::GONE, "媒体读取授权已失效"))?;
         let range = parse_range(request.headers().get(header::RANGE).map(|value| value.to_str().map_err(|_| Failure::range(None))).transpose()?)?;
         let permit = state.slots.clone().try_acquire_owned().map_err(|_| Failure::new(StatusCode::TOO_MANY_REQUESTS, "媒体并发读取过多，请稍后重试"))?;
-        let client = app.state::<crate::ProxyHttpState>().client.clone();
-        Ok((owner, grant, range, permit, client))
+        Ok((owner, grant, range, permit))
     })();
-    let (owner, grant, range, permit, client) = match prepared {
+    let (owner, grant, range, permit) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => { responder.respond(failure_response(error, None, head)); return; }
     };
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
+        let upstream = async {
+            let client = app.state::<crate::ProxyHttpState>().client()
+                .map_err(|message| Failure::new(StatusCode::BAD_GATEWAY, &message))?;
+            serve_upstream(client, grant.clone(), request.method().clone(), range).await
+        };
         let result = tokio::select! {
             biased;
             _ = grant.cancel.cancelled() => Err(Failure::new(StatusCode::GONE, "媒体读取已取消")),
-            result = tokio::time::timeout(REQUEST_TIMEOUT, serve_upstream(client, grant.clone(), request.method().clone(), range)) =>
+            result = tokio::time::timeout(REQUEST_TIMEOUT, upstream) =>
                 result.unwrap_or_else(|_| Err(Failure::new(StatusCode::GATEWAY_TIMEOUT, "媒体分段读取超时"))),
         };
         let current = app.get_webview_window(&label).and_then(|view| frontend_owner(view.as_ref()).ok());

@@ -80,6 +80,9 @@ async fn custom_upload_keeps_multipart_body_and_native_transport_diagnostics() {
     assert_eq!(diagnostics.http_version, "HTTP/1.1");
     assert_eq!(diagnostics.final_url, url);
     assert_eq!(diagnostics.user_agent, "AI-Canvas/0.1");
+    #[cfg(windows)]
+    assert_eq!(diagnostics.proxy_policy, "Windows manual proxy and environment; actual route not exposed");
+    #[cfg(not(windows))]
     assert_eq!(diagnostics.proxy_policy, "reqwest automatic; actual route not exposed");
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"ok");
 
@@ -185,7 +188,7 @@ async fn ccc_metaso_video_task_client_never_follows_307_308_or_resends_after_rep
             rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
         });
-        let reply = state.no_redirect_client.post(format!("http://{address}/initial"))
+        let reply = state.current_clients().unwrap().no_redirect_client.post(format!("http://{address}/initial"))
             .body("synthetic JSON").send().await;
         match status {
             Some(value) => assert_eq!(reply.unwrap().status().as_u16().to_string(), &value[..3]),
@@ -249,6 +252,178 @@ fn serve_test_responses(
         stream.write_all(response.as_bytes()).unwrap();
         request
     }).collect())
+}
+
+// 每个 future 独立模拟 Windows 手动代理，避免改注册表或污染并发测试的进程环境。
+#[cfg(windows)]
+tokio::task_local! {
+    pub(super) static WINDOWS_PROXY: Result<Option<(String, String)>, String>;
+}
+
+#[cfg(windows)]
+fn proxy_reply(body: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_proxy_switches_new_requests_without_restarting() {
+    let state = ProxyHttpState::new().unwrap();
+    let nonce = std::env::var("PROXY_TEST_NONCE").unwrap_or_else(|_| "fixture".into());
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/images/generations/{nonce}", origin.local_addr().unwrap());
+    let a = TcpListener::bind("127.0.0.1:0").unwrap();
+    let b = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first = a.local_addr().unwrap().to_string();
+    let second = b.local_addr().unwrap().to_string();
+    let direct = serve_test_responses(origin, vec![proxy_reply("direct"); 3]);
+    let proxy_a = serve_test_responses(a, vec![proxy_reply("A")]);
+    let proxy_b = serve_test_responses(b, vec![proxy_reply("B"); 2]);
+    for (setting, method, no_redirect, expected) in [
+        (None, "POST", false, "direct"),
+        (Some((first, String::new())), "POST", false, "A"),
+        (Some((second.clone(), String::new())), "GET", false, "B"),
+        (Some((second.clone(), String::new())), "GET", true, "B"),
+        (Some((second, "127.0.0.1".into())), "POST", false, "direct"),
+        (None, "POST", false, "direct"),
+    ] {
+        let mut req = test_request(url.clone(), method);
+        req.no_redirect = no_redirect;
+        let response = WINDOWS_PROXY.scope(Ok(setting), send_proxy_request(&state, req)).await.unwrap();
+        let body = response.text().await.unwrap();
+        assert_eq!(body, expected, "下一次 {method} 请求没有跟随当前代理");
+    }
+    for (server, name, count) in [(direct, "direct", 3), (proxy_a, "A", 1), (proxy_b, "B", 2)] {
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), count);
+        for request in requests {
+            let line = request.lines().next().unwrap();
+            assert!(line.contains(&nonce));
+            assert_eq!(line.contains("http://"), name != "direct");
+            println!("PROXY-ROUTE {name} {line}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_proxy_https_connect_uses_each_new_https_endpoint() {
+    let state = ProxyHttpState::new().unwrap();
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = origin.local_addr().unwrap();
+    let proxies = [TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap()];
+    for proxy in proxies {
+        let endpoint = proxy.local_addr().unwrap();
+        let server = serve_test_responses(proxy, vec![
+            "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        ]);
+        let setting = format!("http={};https={endpoint}", http.local_addr().unwrap());
+        let req = test_request(format!("https://{target}/images/generations"), "POST");
+        let result = WINDOWS_PROXY.scope(Ok(Some((setting, String::new()))), send_proxy_request(&state, req)).await;
+        assert!(result.is_err());
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with(&format!("CONNECT {target} HTTP/1.1")));
+        println!("PROXY-HTTPS {endpoint} CONNECT {target}");
+    }
+    for unused in [http, origin] {
+        unused.set_nonblocking(true).unwrap();
+        assert_eq!(unused.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_proxy_reuses_pools_and_preserves_environment_precedence() {
+    let state = ProxyHttpState::new().unwrap();
+    let manual = Some(("http=localhost:8111;https=localhost:8222".into(), "*.internal; localhost".into()));
+    let first = WINDOWS_PROXY.sync_scope(Ok(manual.clone()), || state.current_clients()).unwrap();
+    let same = WINDOWS_PROXY.sync_scope(Ok(manual.clone()), || state.current_clients()).unwrap();
+    let direct = WINDOWS_PROXY.sync_scope(Ok(None), || state.current_clients()).unwrap();
+    assert!(Arc::ptr_eq(&first, &same));
+    assert!(!Arc::ptr_eq(&first, &direct));
+    let settings = windows_proxy::Settings::resolve(manual, |name| Ok(match name {
+        "HTTP_PROXY" => "localhost:8444",
+        "ALL_PROXY" => "localhost:8555",
+        "NO_PROXY" => "override.example",
+        _ => "",
+    }.into())).unwrap();
+    let expected = windows_proxy::Settings::resolve(
+        Some(("http=localhost:8444;https=localhost:8222".into(), "override.example".into())),
+        |_| Ok(String::new()),
+    ).unwrap();
+    assert!(settings == expected);
+    assert_eq!(settings.proxies().unwrap().len(), 2);
+    println!("PROXY-CACHE reused=true replaced=true environment-precedence=ok");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_proxy_rejects_failed_refresh_before_any_request_and_recovers() {
+    let state = ProxyHttpState::new().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/submit", listener.local_addr().unwrap());
+    let previous = WINDOWS_PROXY.sync_scope(Ok(None), || state.current_clients()).unwrap();
+    let nonce = std::env::var("PROXY_TEST_NONCE").unwrap_or_else(|_| "fixture".into());
+    for setting in [
+        Err("读取 Windows 系统代理失败".into()),
+        Ok(Some((String::new(), String::new()))),
+        Ok(Some((format!("ftp://{nonce}:secret@localhost:8080"), String::new()))),
+        Ok(Some(("http=127.0.0.1:xxx;https=localhost:443".into(), String::new()))),
+        Ok(Some(("http=localhost:8080;socks=localhost:1080".into(), String::new()))),
+    ] {
+        let request = test_request(url.clone(), "POST");
+        let error = WINDOWS_PROXY.scope(setting, send_proxy_request(&state, request)).await.unwrap_err();
+        assert!(error.contains("代理") && !error.contains(&nonce) && !error.contains("secret"));
+        println!("PROXY-REJECT {nonce} {error}");
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    let restored = WINDOWS_PROXY.sync_scope(Ok(None), || state.current_clients()).unwrap();
+    assert!(Arc::ptr_eq(&previous, &restored));
+    let server = serve_test_responses(listener, vec![proxy_reply("restored")]);
+    let client = WINDOWS_PROXY.sync_scope(Ok(None), || state.client()).unwrap();
+    assert_eq!(client.get(url).send().await.unwrap().text().await.unwrap(), "restored");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_proxy_refresh_keeps_in_flight_post_and_does_not_replay_it() {
+    let state = ProxyHttpState::new().unwrap();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/images/generations", origin.local_addr().unwrap());
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap().to_string();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let before = std::thread::spawn(move || {
+        let (mut stream, request) = read_test_request(&proxy);
+        started.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        stream.write_all(proxy_reply("original").as_bytes()).unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        assert_eq!(proxy.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        request
+    });
+    let after = serve_test_responses(origin, vec![proxy_reply("new")]);
+    let mut req = test_request(url.clone(), "POST");
+    let nonce = std::env::var("PROXY_TEST_NONCE").unwrap_or_else(|_| "fixture".into());
+    req.text_body = Some(nonce.clone());
+    let pending = WINDOWS_PROXY.scope(Ok(Some((address, String::new()))), send_proxy_request(&state, req));
+    let switch = async {
+        ready.await.unwrap();
+        let client = WINDOWS_PROXY.sync_scope(Ok(None), || state.client()).unwrap();
+        let response = client.get(url).send().await.unwrap();
+        assert_eq!(response.text().await.unwrap(), "new");
+        release.send(()).unwrap();
+    };
+    let (response, ()) = tokio::join!(pending, switch);
+    assert_eq!(response.unwrap().text().await.unwrap(), "original");
+    let post = before.join().unwrap();
+    assert!(post.starts_with("POST http://") && post.ends_with(&nonce));
+    assert!(after.join().unwrap()[0].starts_with("GET /"));
+    println!("PROXY-INFLIGHT {nonce} POST=1 GET=1 original=ok new=ok");
 }
 
 #[test]

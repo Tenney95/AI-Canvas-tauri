@@ -3,11 +3,15 @@
 use base64::Engine;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{atomic::{AtomicU64, Ordering}, Mutex},
+    sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex},
     time::Duration,
 };
 use tauri::ipc::Channel;
 use url::Url;
+
+#[cfg(windows)]
+#[path = "windows_proxy.rs"]
+mod windows_proxy;
 
 static PROXY_FETCH_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -147,7 +151,11 @@ fn upload_response_diagnostics(
         no_proxy_present: snapshot.no_proxy_present,
         proxy_snapshot_time_ms: snapshot.time_ms,
         user_agent,
-        proxy_policy: "reqwest automatic; actual route not exposed",
+        proxy_policy: if cfg!(windows) {
+            "Windows manual proxy and environment; actual route not exposed"
+        } else {
+            "reqwest automatic; actual route not exposed"
+        },
     }
 }
 
@@ -212,14 +220,11 @@ fn proxy_redirect_rejection(
     None
 }
 
-fn build_proxy_http_client(same_origin_only: bool) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent("AI-Canvas/0.1")
-        .connect_timeout(PROXY_HTTP_CONNECT_TIMEOUT)
-        .pool_idle_timeout(PROXY_HTTP_POOL_IDLE_TIMEOUT)
-        .pool_max_idle_per_host(PROXY_HTTP_MAX_IDLE_PER_HOST)
-        // 自动 Referer 会夹带上一跳的查询参数，公共下载也不应自动暴露它们。
-        .referer(false)
+fn build_proxy_http_client(
+    builder: reqwest::ClientBuilder,
+    same_origin_only: bool,
+) -> Result<reqwest::Client, String> {
+    builder
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if let Some(reason) = proxy_redirect_rejection(
                 attempt.url(), attempt.previous(), same_origin_only,
@@ -233,10 +238,46 @@ fn build_proxy_http_client(same_origin_only: bool) -> Result<reqwest::Client, St
         .map_err(|error| format!("创建 HTTP 客户端失败: {error}"))
 }
 
-pub(super) struct ProxyHttpState {
-    pub(super) client: reqwest::Client,
+struct ProxyClients {
+    client: reqwest::Client,
     download_client: reqwest::Client,
     no_redirect_client: reqwest::Client,
+}
+
+impl ProxyClients {
+    fn build(#[cfg(windows)] settings: &windows_proxy::Settings) -> Result<Self, String> {
+        #[cfg(windows)]
+        let proxies = settings.proxies()?;
+        let builder = || {
+            let builder = reqwest::Client::builder()
+                .user_agent("AI-Canvas/0.1")
+                .connect_timeout(PROXY_HTTP_CONNECT_TIMEOUT)
+                .pool_idle_timeout(PROXY_HTTP_POOL_IDLE_TIMEOUT)
+                .pool_max_idle_per_host(PROXY_HTTP_MAX_IDLE_PER_HOST)
+                // 自动 Referer 会夹带上一跳的查询参数，公共下载也不应自动暴露它们。
+                .referer(false);
+            // 只用刚刚校验的快照，防止 reqwest 再次读系统配置时选中另一条路由。
+            #[cfg(windows)]
+            let builder = proxies.iter().cloned().fold(builder.no_proxy(), reqwest::ClientBuilder::proxy);
+            builder
+        };
+        Ok(Self {
+            client: build_proxy_http_client(builder(), true)?,
+            download_client: build_proxy_http_client(builder(), false)?,
+            no_redirect_client: builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .build()
+                .map_err(|error| format!("创建 Sand AI HTTP 客户端失败: {error}"))?,
+        })
+    }
+}
+
+pub(super) struct ProxyHttpState {
+    #[cfg(windows)]
+    clients: Mutex<Option<(windows_proxy::Settings, Arc<ProxyClients>)>>,
+    #[cfg(not(windows))]
+    clients: Arc<ProxyClients>,
     cancellations: ProxyFetchCancellations,
     body_slots: tokio::sync::Semaphore,
     upload_proxy_snapshot: UploadProxySnapshot,
@@ -244,25 +285,42 @@ pub(super) struct ProxyHttpState {
 
 impl ProxyHttpState {
     pub(super) fn new() -> Result<Self, String> {
-        // 在本进程创建 HTTP 客户端时仅保留脱敏代理摘要，不读取其他进程环境。
+        // 只保留启动时的进程环境摘要，不记录系统代理地址或凭据。
         let upload_proxy_snapshot = UploadProxySnapshot::capture();
         Ok(Self {
-            client: build_proxy_http_client(true)?,
-            download_client: build_proxy_http_client(false)?,
-            no_redirect_client: reqwest::Client::builder()
-                .user_agent("AI-Canvas/0.1")
-                .connect_timeout(PROXY_HTTP_CONNECT_TIMEOUT)
-                .pool_idle_timeout(PROXY_HTTP_POOL_IDLE_TIMEOUT)
-                .pool_max_idle_per_host(PROXY_HTTP_MAX_IDLE_PER_HOST)
-                .referer(false)
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()
-                .map_err(|error| format!("创建 Sand AI HTTP 客户端失败: {error}"))?,
+            #[cfg(windows)]
+            clients: Mutex::new(None),
+            #[cfg(not(windows))]
+            clients: Arc::new(ProxyClients::build()?),
             cancellations: Mutex::default(),
             body_slots: tokio::sync::Semaphore::new(2),
             upload_proxy_snapshot,
         })
+    }
+
+    #[cfg(windows)]
+    fn current_clients(&self) -> Result<Arc<ProxyClients>, String> {
+        // 在锁内按序取快照，避免较早进入的请求用过期快照覆盖新配置。
+        // 三个池全部构建成功才替换。锁不跨 await，旧请求继续持有原客户端。
+        let mut cache = self.clients.lock().map_err(|_| "更新系统代理失败，客户端状态不可用")?;
+        let settings = windows_proxy::Settings::read()?;
+        if let Some((previous, clients)) = cache.as_ref() {
+            if previous == &settings {
+                return Ok(Arc::clone(clients));
+            }
+        }
+        let clients = Arc::new(ProxyClients::build(&settings)?);
+        *cache = Some((settings, Arc::clone(&clients)));
+        Ok(clients)
+    }
+
+    #[cfg(not(windows))]
+    fn current_clients(&self) -> Result<Arc<ProxyClients>, String> {
+        Ok(Arc::clone(&self.clients))
+    }
+
+    pub(super) fn client(&self) -> Result<reqwest::Client, String> {
+        Ok(self.current_clients()?.client.clone())
     }
 }
 
@@ -625,6 +683,7 @@ async fn send_proxy_request(
     };
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("无效的 HTTP 方法: {e}"))?;
+    let clients = state.current_clients()?;
     // Key 可以放进任意合法请求头，只有明确无调用方请求头的下载才允许跨来源。
     let client = if req.no_redirect
         || is_model3d_task_request(&req)
@@ -632,11 +691,11 @@ async fn send_proxy_request(
         || is_magi_gateway_task_request(&req)
         || is_ccc_metaso_video_task_request(&req)
     {
-        &state.no_redirect_client
+        &clients.no_redirect_client
     } else if is_public_proxy_download(&req) {
-        &state.download_client
+        &clients.download_client
     } else {
-        &state.client
+        &clients.client
     };
     let mut request = client.request(method, &req.url);
     for (key, value) in req.headers {
