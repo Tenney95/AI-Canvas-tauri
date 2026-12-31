@@ -7,6 +7,7 @@ import type { Edge, Node } from '@xyflow/react';
 import type { StateCreator } from 'zustand';
 import type { AppState } from './useAppStore';
 import type { BaseNodeData, NodeGroup, ShotFrameBinding } from '../types';
+import { normalizeCanvasAgentData } from '../types/canvasAgent';
 import { generateId, computeImageNodeDimensions, blobToDataUrl } from './store.utils';
 import { textNodeHeight } from '../utils/num';
 import * as fileService from '../services/fileService';
@@ -309,6 +310,23 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       };
       if (newNode.data.type === 'ai-3d') {
         newNode.data = { ...newNode.data, model3dInstanceId: crypto.randomUUID() };
+      }
+      if (newNode.data.type === 'ai-agent') {
+        const normalized = normalizeCanvasAgentData(newNode.data.canvasAgent);
+        const remappedLead = normalized.managedByLeadId
+          ? (idMap.get(normalized.managedByLeadId) ?? (!crossProject && liveNodeIds.has(normalized.managedByLeadId) ? normalized.managedByLeadId : undefined))
+          : undefined;
+        newNode.data = {
+          ...newNode.data,
+          status: 'idle',
+          error: undefined,
+          canvasAgent: {
+            ...normalized,
+            runStatus: 'idle',
+            managedByLeadId: remappedLead,
+            history: (normalized.history ?? []).map((entry) => ({ ...entry })),
+          },
+        };
       }
       if (newNode.parentId) {
         const copiedParentId = idMap.get(newNode.parentId);

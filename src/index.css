@@ -19,6 +19,7 @@
 @import './styles/nodes-shotlist.css';
 @import './styles/nodes-director.css';
 @import './styles/nodes-group.css';
+@import './styles/canvas-agent.css';
 @import './styles/prompt.css';
 @import './styles/mention-picker.css';
 @import './styles/preset-manager.css';

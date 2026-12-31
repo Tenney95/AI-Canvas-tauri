@@ -944,7 +944,7 @@ async function resolvePromptReferences(
       return mediaLabel('image', idx);
     }
 
-    if (getGenerationNodeType(nodeType) === 'ai-text') {
+    if (getGenerationNodeType(nodeType) === 'ai-text' || nodeType === 'ai-agent') {
       const output = node.data.output as string | undefined;
       if (typeof output === 'string' && output.trim()) return output;
       return '';

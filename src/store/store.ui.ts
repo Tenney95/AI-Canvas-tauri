@@ -226,8 +226,8 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get)
       }
       return;
     }
-    // 宫格与 WSAGENT 互联节点各自处理节点操作，所有入口共用此边界。
-    if (node?.type === 'ai-storyboard' || node?.data.type === 'ai-storyboard' || isWsagentSharedImagesNode(node?.data)) {
+    // 宫格、画布智能体与 WSAGENT 互联节点各自处理节点操作，所有入口共用此边界。
+    if (node?.type === 'ai-storyboard' || node?.data.type === 'ai-storyboard' || node?.data.type === 'ai-agent' || isWsagentSharedImagesNode(node?.data)) {
       set({ activeNodeId: null, dialogPosition: null, pendingPresetAction: null });
       return;
     }

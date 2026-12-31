@@ -118,6 +118,12 @@ const generationItems: {
     sub: '运镜预演 · 截图供生视频',
     icon: <Icon icon={NODE_TYPE_CONFIG['ai-director'].icon} width="18" height="18" />,
   },
+  {
+    type: 'ai-agent',
+    label: '智能体',
+    sub: '多 Agent 协作 · 外部 CLI',
+    icon: <Icon icon={NODE_TYPE_CONFIG['ai-agent'].icon} width="18" height="18" />,
+  },
 ];
 
 const resourceItems = [
@@ -171,13 +177,13 @@ function NodePicker({
     const isAnimation = type === 'ai-animation';
     const isDirector = type === 'ai-director';
     const initial = createUiNodeData(type, t(NODE_TYPE_CONFIG[type]?.label || generationItems.find((m) => m.type === type)?.label || '节点'));
-    const nodeData = type === 'web-preview' || type === 'ai-3d' ? initial : {
+    const nodeData = type === 'web-preview' || type === 'ai-3d' || type === 'ai-agent' ? initial : {
       ...initial,
       nodeWidth: isAnimation || isDirector ? 320 : isPanorama ? 300 : 280,
       nodeHeight: isDirector ? 240 : isImage ? 158 : isAnimation ? 358 : isPanorama ? 200 : 160,
       ...(isPanorama ? { previewMode: 'image' as const } : {}),
     };
-    if (!isDirector && type !== 'web-preview' && type !== 'ai-3d') Object.assign(nodeData, getPreferredNodeModel(type, useAppStore.getState()));
+    if (!isDirector && type !== 'web-preview' && type !== 'ai-3d' && type !== 'ai-agent') Object.assign(nodeData, getPreferredNodeModel(type, useAppStore.getState()));
     const pos = getCanvasPointerPosition();
     addNode({
       id: `node-${generateId()}`,

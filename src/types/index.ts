@@ -26,6 +26,37 @@ import type { EpisodeAssetRoster } from './episodeAssets';
 import type { AgentTeamProfile } from './agentTeam';
 import type { CreationProfile, CreationProfileSelection } from './creationProfile';
 import type { WsagentProjectMediaSelections } from './wsagentShared';
+import type { CanvasAgentData, CanvasAgentGroupConfig } from './canvasAgent';
+
+export type {
+  CanvasAgentData,
+  CanvasAgentGhostEdgePreview,
+  CanvasAgentGhostNodePreview,
+  CanvasAgentGroupConfig,
+  CanvasAgentHistoryEntry,
+  CanvasAgentLeadOp,
+  CanvasAgentLeadPolicy,
+  CanvasAgentLeadProposal,
+  CanvasAgentMascotPlatform,
+  CanvasAgentMascotPose,
+  CanvasAgentMode,
+  CanvasAgentRoleKind,
+  CanvasAgentRolePreset,
+  CanvasAgentRunStatus,
+  CanvasAgentVerdict,
+} from './canvasAgent';
+export {
+  CANVAS_AGENT_DEFAULT_MAX_CALLS,
+  CANVAS_AGENT_DEFAULT_REVIEW_ROUNDS,
+  CANVAS_AGENT_HARD_MAX_CALLS,
+  CANVAS_AGENT_HARD_MAX_REVIEW_ROUNDS,
+  CANVAS_AGENT_ROLE_PRESETS,
+  createDefaultCanvasAgentData,
+  createDefaultCanvasAgentGroupConfig,
+  normalizeCanvasAgentData,
+  normalizeCanvasAgentGroupConfig,
+  resolveCanvasAgentPlatform,
+} from './canvasAgent';
 
 export type {
   CanvasDrawingTool,
@@ -130,6 +161,7 @@ export type NodeType =
   | 'ai-3d'
   | 'web-preview'
   | 'ai-app'
+  | 'ai-agent'
   | 'source-image'
   | 'source-video'
   | 'source-audio'
@@ -393,6 +425,10 @@ export interface BaseNodeData {
   directorResultManifest?: DirectorResultManifestReference; // 当前结果清单的不可变项目文件引用
   /** 轻量笔记/绘图元素。与 AI 生成节点数据语义隔离。 */
   note?: CanvasNoteData;
+  /** 画布多智能体协作节点数据（不包含凭据、本机绝对路径或运行时控制器）。 */
+  canvasAgent?: CanvasAgentData;
+  /** GroupNode 可选「Agent 协作组」编排配置（缺失时保持普通分组表现）。 */
+  agentGroup?: CanvasAgentGroupConfig;
   [key: string]: unknown;
 }
 
@@ -1164,6 +1200,7 @@ export const NODE_TYPE_CONFIG: Record<string, NodeTypeVisualConfig> = {
   'ai-3d':         { icon: 'lucide:box',                  color: 'text-violet-400',  bg: 'bg-violet-500/15',  label: '3D 模型' },
   'web-preview':   { icon: 'mdi:web',                     color: 'text-sky-400',     bg: 'bg-sky-500/15',     label: '网页预览' },
   'ai-director':   { icon: 'mdi:video-3d',                color: 'text-violet-400',  bg: 'bg-violet-500/15',  label: '3D 导演台' },
+  'ai-agent':      { icon: 'mdi:robot-outline',           color: 'text-indigo-400',  bg: 'bg-indigo-500/15',  label: '智能体' },
   'plugin-node':   { icon: 'mdi:puzzle-outline',          color: 'text-indigo-400',  bg: 'bg-indigo-500/15',  label: '插件节点' },
   'canvas-note':   { icon: 'mdi:draw',                    color: 'text-sky-400',     bg: 'bg-sky-500/15',     label: '画布笔记' },
 };

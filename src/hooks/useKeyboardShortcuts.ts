@@ -221,6 +221,7 @@ export function useKeyboardShortcuts() {
               const canOpen = !(
                 node.type === 'group' ||
                 data?.type === 'ai-markdown' ||
+                data?.type === 'ai-agent' ||
                 isWsagentSharedImagesNode(data)
               );
               if (canOpen) {

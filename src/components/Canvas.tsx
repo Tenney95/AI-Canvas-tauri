@@ -56,6 +56,10 @@ import HistoryTimelinePanel from './canvas/HistoryTimelinePanel';
 import SelectedNodeFlowEdge from './canvas/SelectedNodeFlowEdge';
 import CanvasEdgeLayer from './canvas/CanvasEdgeLayer';
 import CanvasFarNodeLayer from './canvas/CanvasFarNodeLayer';
+import CanvasAgentHandoffLayer from './canvas/CanvasAgentHandoffLayer';
+import LeadProposalOverlay from './canvas/LeadProposalOverlay';
+import { clearCanvasAgentEphemeralState } from '../services/canvasAgent/canvasAgentHandoffStore';
+import { revokeCanvasAgentWorkspace } from '../services/canvasAgent/canvasAgentWorkspaceService';
 import { installCanvasFarNodeBenchmark } from '../services/canvasFarNodeBenchmark';
 import { canUseCanvasFarNodeLayer } from '../services/canvasFarNodeMode';
 import { CanvasEdgePanePointerContext, useCanvasEdgePanePointer } from '../hooks/useCanvasEdgePanePointer';
@@ -117,6 +121,10 @@ const DirectorDeskNodeLazy = lazy(() => import('./nodes/DirectorDeskNode'));
 function DirectorDeskNode(props: { id: string; data: BaseNodeData; selected?: boolean }) {
   return <Suspense fallback={null}><DirectorDeskNodeLazy {...props} /></Suspense>;
 }
+const AgentNodeLazy = lazy(() => import('./nodes/AgentNode'));
+function AgentNode(props: { id: string; data: BaseNodeData; selected?: boolean }) {
+  return <Suspense fallback={null}><AgentNodeLazy {...props} /></Suspense>;
+}
 
 const CharacterAssetDialog = lazy(() => import('./CharacterAssetDialog'));
 
@@ -159,6 +167,7 @@ const nodeTypes: NodeTypes = withNodeRenderBoundaries({
   'ai-storyboard': StoryboardNode,
   'ai-shotlist': ShotlistNode,
   'ai-director': DirectorDeskNode,
+  'ai-agent': AgentNode,
   'ai-3d': Model3DNode,
   'web-preview': WebPreviewNode,
   'source-text': TextNode,
@@ -647,6 +656,17 @@ function CanvasInner({ onReady }: CanvasProps) {
     }
   }, []);
 
+  // 切项目或卸载画布时清理画布智能体瞬态交接信使、短气泡、未完成运行及内存本地工作区授权
+  useEffect(() => {
+    if (!currentProjectId) clearCanvasAgentEphemeralState();
+    return () => {
+      clearCanvasAgentEphemeralState();
+      if (currentProjectId) {
+        void revokeCanvasAgentWorkspace(currentProjectId);
+      }
+    };
+  }, [currentProjectId]);
+
   const onNodeClick = useCallback(
     (e: React.MouseEvent, node: RFNode<BaseNodeData>) => {
       const liveNode = hydrateCanvasNodeData(node, useAppStore.getState().nodes);
@@ -680,6 +700,7 @@ function CanvasInner({ onReady }: CanvasProps) {
         liveNode.type === 'canvas-note' ||
         liveNode.data?.type === 'ai-3d' ||
         liveNode.data?.type === 'ai-markdown' ||
+        liveNode.data?.type === 'ai-agent' ||
         isWsagentSharedImagesNode(liveNode.data);
       if (isNeverDialogNode) {
         // 用户已经切换了选中节点，关闭可能仍停留在上一个节点上的对话框，避免浮层卡在错处。
@@ -1132,6 +1153,12 @@ function CanvasInner({ onReady }: CanvasProps) {
       >
         {/* Snap alignment lines */}
         {snapLines.length > 0 && <SnapLinesOverlay lines={snapLines} />}
+
+        {/* Multi-Agent edge handoff couriers (zero overhead when idle) */}
+        <CanvasAgentHandoffLayer />
+
+        {/* Lead Agent orchestration ghost preview & approval bar (zero overhead when idle) */}
+        <LeadProposalOverlay smoothLine={smoothLine} />
 
         {/* Grid background */}
         {gridState === 'visible' && <CanvasGrid color={legacyGridColor} appearanceColor={appearanceCanvas?.gridColor} />}

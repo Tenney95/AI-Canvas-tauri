@@ -4,6 +4,7 @@
  */
 import type { BaseNodeData, NodeType } from '../types';
 import { SHOTLIST_DEFAULT_COLUMNS, createShotRow } from '../types';
+import { createDefaultCanvasAgentData } from '../types/canvasAgent';
 import { generateId } from '../store/store.utils';
 
 export function createUiNodeData(
@@ -14,6 +15,18 @@ export function createUiNodeData(
   }
   if (type === 'web-preview') {
     return { label, type, role: 'source', prompt: '', status: 'idle', nodeWidth: 800, nodeHeight: 520 };
+  }
+  if (type === 'ai-agent') {
+    return {
+      label,
+      type,
+      role: 'generator',
+      prompt: '',
+      status: 'idle',
+      nodeWidth: 320,
+      nodeHeight: 224,
+      canvasAgent: createDefaultCanvasAgentData(),
+    };
   }
   const isAnimation = type === 'ai-animation';
   const isDirector = type === 'ai-director';

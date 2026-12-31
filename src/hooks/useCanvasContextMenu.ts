@@ -83,7 +83,7 @@ export function useCanvasContextMenu() {
         || grid.rows < 1 || grid.cols < 1 || grid.rows > 20 || grid.cols > 20)) return;
       const pos = menu.flowPosition;
       const flowPos = reactFlowInstance.screenToFlowPosition({ x: pos.x, y: pos.y });
-      const defaultModel = role !== 'source' && type !== 'ai-director' ? getPreferredNodeModel(type, useAppStore.getState()) : null;
+      const defaultModel = role !== 'source' && type !== 'ai-director' && type !== 'ai-agent' ? getPreferredNodeModel(type, useAppStore.getState()) : null;
       const id = `node-${generateId()}`;
       const data = {
         ...createUiNodeData(type, label, role),

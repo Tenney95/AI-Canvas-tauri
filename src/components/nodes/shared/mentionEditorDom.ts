@@ -34,6 +34,7 @@ export const NODE_CHIP_STYLE: Readonly<Record<string, string>> = {
   'ai-markdown': 'chip-markdown',
   'ai-storyboard': 'chip-image',
   'ai-shotlist': 'chip-text',
+  'ai-agent': 'chip-text',
 };
 const NODE_CHIP_ICON_PATHS: Record<string, string> = {
   'ai-text': 'M4 4h16v16H4zM8 8h8M8 12h8M8 16h5',
@@ -43,7 +44,7 @@ const NODE_CHIP_ICON_PATHS: Record<string, string> = {
 
 /** 编辑器与生成信息共用引用图标，源节点和 Markdown 沿用对应类型。 */
 export function getNodeChipIconPath(nodeType: string): string | undefined {
-  const type = nodeType === 'ai-markdown' || nodeType === 'ai-shotlist' ? 'ai-text' : nodeType.replace(/^source-/, 'ai-');
+  const type = nodeType === 'ai-markdown' || nodeType === 'ai-shotlist' || nodeType === 'ai-agent' ? 'ai-text' : nodeType.replace(/^source-/, 'ai-');
   return NODE_CHIP_ICON_PATHS[type];
 }
 

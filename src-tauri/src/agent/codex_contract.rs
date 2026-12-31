@@ -89,7 +89,20 @@ pub fn chat_model_catalog(model: &models::Model) -> Result<Value, String> {
     Ok(catalog)
 }
 
+/// 仅用于经过原生二次确认的隔离 Git Worktree 写入：仅开放文件补丁工具，继续禁用 Shell、联网与 MCP。
+pub fn workspace_write_model_catalog(model: &models::Model) -> Result<Value, String> {
+    let mut catalog = model_catalog(model)?;
+    let info = &mut catalog["models"][0];
+    info["apply_patch_tool_type"] = json!("freeform");
+    info["base_instructions"] = json!("You are working inside an isolated Git worktree. Use only file patch edits within the current directory. Never execute shell commands or access network/host files outside the worktree.");
+    Ok(catalog)
+}
+
 pub fn configuration_for(catalog: Option<&Path>, profile: ConfigProfile) -> Result<String, String> {
+    configuration_for_mode(catalog, profile, false)
+}
+
+pub fn configuration_for_mode(catalog: Option<&Path>, profile: ConfigProfile, workspace_write: bool) -> Result<String, String> {
     let catalog_line = if let Some(catalog) = catalog {
         // JSON string escaping is valid TOML basic-string escaping; no shell is involved.
         let path = serde_json::to_string(catalog.to_str().ok_or("CODEX_PRIVATE_PATH_INVALID")?)
@@ -98,8 +111,9 @@ pub fn configuration_for(catalog: Option<&Path>, profile: ConfigProfile) -> Resu
     } else {
         String::new()
     };
+    let sandbox_mode = if workspace_write { "workspace-write" } else { "read-only" };
     let mut config = format!(r#"model_provider = "ai_canvas_openai"
-{catalog_line}sandbox_mode = "read-only"
+{catalog_line}sandbox_mode = "{sandbox_mode}"
 approval_policy = "never"
 allow_login_shell = false
 web_search = "disabled"

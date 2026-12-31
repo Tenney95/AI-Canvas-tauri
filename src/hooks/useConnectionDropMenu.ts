@@ -37,6 +37,7 @@ interface ConnectionMenuState {
 const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
   [SELECTION_MENU_TYPE]: [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成图像', type: 'ai-image' },
     { label: '生成视频', type: 'ai-video' },
     { label: '生成音频', type: 'ai-audio' },
@@ -44,6 +45,17 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
     { label: '生成360全景图', type: 'ai-panorama' },
   ],
   'ai-text': [
+    { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
+    { label: '生成图像', type: 'ai-image' },
+    { label: '生成视频', type: 'ai-video' },
+    { label: '生成音频', type: 'ai-audio' },
+    { label: '帧动画', type: 'ai-animation' },
+    { label: '生成360全景图', type: 'ai-panorama' },
+    { label: '生成 3D 模型', type: 'ai-3d' },
+  ],
+  'ai-agent': [
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成文本', type: 'ai-text' },
     { label: '生成图像', type: 'ai-image' },
     { label: '生成视频', type: 'ai-video' },
@@ -54,6 +66,7 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
   ],
   'ai-image': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成图像', type: 'ai-image' },
     { label: '生成视频', type: 'ai-video' },
     { label: '帧动画', type: 'ai-animation' },
@@ -63,6 +76,7 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
   // 角色/素材库参考图是 source-image，连线能力与 ai-image 相同
   'source-image': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成图像', type: 'ai-image' },
     { label: '生成视频', type: 'ai-video' },
     { label: '帧动画', type: 'ai-animation' },
@@ -71,6 +85,7 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
   ],
   'ai-storyboard': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成图像', type: 'ai-image' },
     { label: '生成视频', type: 'ai-video' },
     { label: '帧动画', type: 'ai-animation' },
@@ -82,18 +97,22 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
   ],
   'ai-video': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成视频', type: 'ai-video' },
   ],
   'source-video': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成视频', type: 'ai-video' },
   ],
   'ai-audio': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成音频', type: 'ai-audio' },
   ],
   'source-audio': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成音频', type: 'ai-audio' },
   ],
   'ai-panorama': [
@@ -102,9 +121,12 @@ const CONNECTION_MENU_MAP: Record<string, ConnectionMenuOption[]> = {
     { label: '生成 3D 模型', type: 'ai-3d' },
   ],
   'ai-3d': [],
-  'ai-markdown': [],
+  'ai-markdown': [
+    { label: '智能体', type: 'ai-agent' },
+  ],
   'ai-shotlist': [
     { label: '生成文本', type: 'ai-text' },
+    { label: '智能体', type: 'ai-agent' },
     { label: '生成图像', type: 'ai-image' },
     { label: '生成视频', type: 'ai-video' },
   ],
@@ -116,6 +138,7 @@ CONNECTION_MENU_MAP[IMAGE_SELECTION_MENU_TYPE] = [
 
 const CONNECTION_NODE_LABELS: Partial<Record<NodeType, string>> = {
   'ai-text': '生成文本',
+  'ai-agent': '智能体',
   'ai-image': '生成图像',
   'ai-video': '生成视频',
   'ai-audio': '生成音频',
@@ -305,7 +328,7 @@ export function useConnectionDropMenu(smoothLine: boolean) {
       const nodeY = flowPos.y - newHeight / 2;
 
       const newNodeId = `node-${generateId()}`;
-      const defaultModel = option.type === 'ai-director' || option.type === 'ai-3d' ? null : getPreferredNodeModel(option.type, useAppStore.getState());
+      const defaultModel = option.type === 'ai-director' || option.type === 'ai-3d' || option.type === 'ai-agent' ? null : getPreferredNodeModel(option.type, useAppStore.getState());
       const newNode: RFNode<BaseNodeData> = {
         id: newNodeId,
         type: option.type,

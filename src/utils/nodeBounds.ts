@@ -29,6 +29,7 @@ function getDefaultNodeSize(nodeType: string | undefined): { width: number; heig
     case 'ai-video':  return { width: 280, height: 160 };
     case 'source-audio':
     case 'ai-audio':  return { width: 260, height: 140 };
+    case 'ai-agent':  return { width: 320, height: 224 };
     default:          return { width: 280, height: 160 };
   }
 }

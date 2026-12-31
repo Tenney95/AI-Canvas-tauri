@@ -4,6 +4,41 @@ import { useReducedMotion } from 'framer-motion';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import type { MascotHandle, MascotStatus } from '../shared/mascot/Mascot';
 import { MASCOT_CLIPS, type MascotClipId } from '../shared/mascot/mascotClips';
+import PlatformMascot from '../shared/mascot/platformMascots';
+import {
+  getCanvasAgentPlatformDisplayName,
+  type CanvasAgentMascotPlatform,
+  type CanvasAgentMascotPose,
+} from '../../types/canvasAgent';
+
+const AGENT_PLATFORMS: readonly CanvasAgentMascotPlatform[] = [
+  'claude-code',
+  'codex-app-server',
+  'antigravity-acp',
+  'cursor-acp',
+  'copilot-acp',
+  'kimi-acp',
+  'doubao-acp',
+  'workbuddy-acp',
+  'opencode-acp',
+  'cline-acp',
+  'deepseek',
+  'minimax',
+  'qwen',
+  'ai-canvas',
+];
+
+const AGENT_POSES: readonly { id: CanvasAgentMascotPose; label: string }[] = [
+  { id: 'idle', label: '待机' },
+  { id: 'thinking', label: '思考' },
+  { id: 'streaming', label: '输出' },
+  { id: 'handoff', label: '送信' },
+  { id: 'receiving', label: '接棒' },
+  { id: 'approved', label: '通过' },
+  { id: 'revising', label: '修订' },
+  { id: 'summoning', label: '召唤' },
+  { id: 'error', label: '异常' },
+];
 
 const Mascot = lazy(() => import('../shared/mascot/Mascot'));
 const PacmanDownloadMascot = lazy(() => import('../shared/mascot/PacmanDownloadMascot'));
@@ -94,6 +129,8 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
   const [small, setSmall] = useState(false);
   const [looping, setLooping] = useState(false);
   const [manualReduceMotion, setManualReduceMotion] = useState(false);
+  const [agentPose, setAgentPose] = useState<CanvasAgentMascotPose>('idle');
+  const [agentLead, setAgentLead] = useState(false);
   const systemReduceMotion = useReducedMotion();
   const reduceMotion = Boolean(systemReduceMotion) || manualReduceMotion;
   const active = inView && pageVisible;
@@ -141,7 +178,8 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
   const isSelected = (item: PreviewChoice) => item.kind === choice.kind && item.id === choice.id;
 
   return (
-    <div className="ui-card">
+    <div className="space-y-4">
+      <div className="ui-card">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-canvas-border px-4 py-3">
         <div className="flex items-center gap-2">
           <h3 className="ui-card__title">动画预览</h3>
@@ -268,6 +306,60 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
                 : '移动鼠标查看眼神与身体跟随，点击吉祥物可触发果冻弹跳；思考状态可查看加载彩带。'}
           {' '}明暗主题跟随窗口右上角切换。
         </p>
+      </div>
+      </div>
+
+      {/* 画布多 Agent 14 平台专属矢量吉祥物展柜 */}
+      <div className="ui-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-canvas-border px-4 py-3">
+          <div className="flex items-center gap-2">
+            <h3 className="ui-card__title">画布多 Agent 平台吉祥物（14 平台独立角色）</h3>
+            <span className="ui-badge ui-badge--primary">纯矢量 SVG</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-canvas-text-secondary">主 Agent 皇冠</span>
+            <button
+              type="button"
+              role="switch"
+              className="ui-switch"
+              aria-label="主 Agent 皇冠"
+              aria-checked={agentLead}
+              onClick={() => setAgentLead((value) => !value)}
+            />
+          </div>
+        </div>
+        <div className="ui-card__body ui-stack">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {AGENT_POSES.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`ui-btn ui-btn--sm${agentPose === p.id ? ' is-active' : ''}`}
+                onClick={() => setAgentPose(p.id)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-7">
+            {AGENT_PLATFORMS.map((platform) => (
+              <div
+                key={platform}
+                className="flex flex-col items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-surface/60 px-2 py-3 text-center"
+              >
+                <PlatformMascot
+                  platform={platform}
+                  pose={agentPose}
+                  size={44}
+                  isLead={agentLead}
+                />
+                <span className="text-[11px] font-medium text-canvas-text truncate max-w-full">
+                  {getCanvasAgentPlatformDisplayName(platform)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );

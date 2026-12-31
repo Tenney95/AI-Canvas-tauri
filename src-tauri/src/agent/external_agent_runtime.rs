@@ -57,6 +57,10 @@ pub struct ExternalAgentRequest {
     #[serde(default)]
     pub direct_chat: bool,
     pub chat_session_id: Option<String>,
+    #[serde(default)]
+    pub workspace_grant_id: Option<String>,
+    #[serde(default)]
+    pub workspace_worktree_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1096,15 +1100,37 @@ pub async fn external_agent_runtime_start(
                     )
                 })
                 .transpose()?;
-            let ephemeral = if session.is_none() {
+            let authorized_worktree = match (
+                request.workspace_grant_id.as_deref(),
+                request.workspace_worktree_id.as_deref(),
+            ) {
+                (Some(grant_id), Some(worktree_id)) => {
+                    if request.direct_chat || request.chat_session_id.is_some() || !matches!(spec.protocol, ProtocolKind::ClaudeStreamJson) {
+                        return Err("WORKSPACE_WRITE_UNSUPPORTED_PROVIDER".into());
+                    }
+                    Some(crate::canvas_agent_workspace::resolve_authorized_worktree_for_write(
+                        &app,
+                        grant_id,
+                        worktree_id,
+                        &request.project_id,
+                    )?)
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err("WORKSPACE_WORKTREE_REQUIRED".into());
+                }
+                (None, None) => None,
+            };
+            let ephemeral = if session.is_none() && authorized_worktree.is_none() {
                 Some(EphemeralWorkdir::create(&root)?)
             } else {
                 None
             };
-            let cwd = match (&session, &ephemeral) {
-                (Some(chat), _) => chat.cwd.as_path(),
-                (None, Some(work)) => work.cwd.as_path(),
-                (None, None) => return Err("EXTERNAL_AGENT_PRIVATE_PATH_INVALID".into()),
+            let workspace_write = authorized_worktree.is_some();
+            let cwd = match (&authorized_worktree, &session, &ephemeral) {
+                (Some(wt), _, _) => wt.as_path(),
+                (None, Some(chat), _) => chat.cwd.as_path(),
+                (None, None, Some(work)) => work.cwd.as_path(),
+                (None, None, None) => return Err("EXTERNAL_AGENT_PRIVATE_PATH_INVALID".into()),
             };
             match spec.protocol {
                 ProtocolKind::Acp => external_agent_acp::execute(
@@ -1125,6 +1151,7 @@ pub async fn external_agent_runtime_start(
                     Arc::clone(&turn_submitted),
                     &on_progress,
                     session.as_ref(),
+                    workspace_write,
                 ),
             }
         })();

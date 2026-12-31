@@ -10,7 +10,7 @@ import {
 import { ExternalAgentExecutionError } from './codexAppServerAdapter';
 import { getGenericExternalAgentStatus } from './externalAgentRegistry';
 
-const SAFE_EXTERNAL_AGENT_CODE = /^EXTERNAL_AGENT_[A-Z0-9_]{1,64}$/;
+const SAFE_EXTERNAL_AGENT_CODE = /^(?:EXTERNAL_AGENT|WORKSPACE)_[A-Z0-9_]{1,64}$/;
 
 function validResult(result: ExternalAgentResult, maxOutputChars: number): boolean {
   return typeof result?.text === 'string' && result.text.trim().length > 0 && result.text.length <= maxOutputChars

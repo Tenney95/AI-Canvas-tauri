@@ -38,6 +38,7 @@ const minimapNodeColor = (node: RFNode) => {
     case 'ai-markdown': return 'color-mix(in srgb, var(--node-markdown-light) 50%, transparent)';
     case 'ai-3d':
     case 'ai-director': return 'color-mix(in srgb, #a78bfa 50%, transparent)';
+    case 'ai-agent': return 'color-mix(in srgb, var(--brand) 55%, transparent)';
     case 'ai-shotlist': return 'color-mix(in srgb, #fbbf24 50%, transparent)';
     case 'canvas-note': return 'color-mix(in srgb, var(--brand-light) 55%, transparent)';
     case 'group': return '#4b556380';
@@ -58,6 +59,7 @@ const STATS_ORDER = [
   'ai-shotlist',
   'ai-3d',
   'ai-director',
+  'ai-agent',
   'web-preview',
   'plugin-node',
   'source-text',
@@ -94,6 +96,7 @@ const DOT_CLASS: Record<string, string> = {
   'ai-markdown': 'is-markdown',
   'ai-3d': 'is-director',
   'ai-director': 'is-director',
+  'ai-agent': 'is-animation',
   'web-preview': 'is-animation',
   'ai-shotlist': 'is-shotlist',
   'plugin-node': 'is-plugin',

@@ -137,7 +137,7 @@ function acceptsWsagentMedia(state: AppState, target: WsagentProjectMediaTarget,
 const BATCH_CONNECTABLE_TYPES = new Set([
   'ai-text', 'source-text', 'ai-image', 'source-image', 'ai-video', 'source-video',
   'ai-audio', 'source-audio', 'ai-animation', 'ai-panorama', 'ai-markdown',
-  'ai-storyboard', 'ai-shotlist', 'ai-director',
+  'ai-storyboard', 'ai-shotlist', 'ai-director', 'ai-agent',
 ]);
 
 export function isBatchConnectableNode(node: Node<BaseNodeData>): boolean {
@@ -323,6 +323,14 @@ export interface NodeSlice {
   addNodeWithEdge: (node: Node<BaseNodeData>, edge: Edge) => void;
   /** 原子添加一组节点和连线，只创建一次历史快照。 */
   addNodesWithEdges: (nodes: Node<BaseNodeData>[], edges: Edge[]) => void;
+  /** 主 Agent 编排批次原子落盘（创建/更新节点、增删连线、按需扩展协作组），只提交一次历史。 */
+  applyCanvasAgentMutations: (mutation: {
+    createdNodes?: Node<BaseNodeData>[];
+    updatedNodes?: Array<{ id: string; patch: Partial<BaseNodeData> }>;
+    addedEdges?: Edge[];
+    removedEdgeIds?: string[];
+    groupResize?: { groupId: string; width: number; height: number };
+  }) => void;
   createMediaPlaceholder: (
     intent: MediaGenerationIntent,
     position?: { x: number; y: number },
@@ -433,6 +441,67 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
         nodes: connected.nodes,
         groups: appendExplicitGroupMembers({ nodes: nextNodes, groups: state.groups }, nodes),
         edges: [...state.edges, ...connected.edges],
+      };
+    });
+  },
+
+  applyCanvasAgentMutations: ({ createdNodes = [], updatedNodes = [], addedEdges = [], removedEdgeIds = [], groupResize }) => {
+    if (
+      createdNodes.length === 0
+      && updatedNodes.length === 0
+      && addedEdges.length === 0
+      && removedEdgeIds.length === 0
+      && !groupResize
+    ) return;
+    if (createdNodes.length > 0) assertAiAppNodeInsertion(createdNodes);
+    get().commitToHistory();
+    set((state) => {
+      let nextNodes = createdNodes.length > 0 ? appendPreparedNodes(state, createdNodes) : [...state.nodes];
+      const patchById = new Map(updatedNodes.map((entry) => [entry.id, entry.patch]));
+      if (patchById.size > 0 || groupResize) {
+        nextNodes = nextNodes.map((node) => {
+          let next = node;
+          const patch = patchById.get(node.id);
+          if (patch) {
+            next = { ...next, data: { ...next.data, ...patch } };
+          }
+          if (groupResize && node.id === groupResize.groupId) {
+            const curW = typeof next.style?.width === 'number' ? next.style.width : 0;
+            const curH = typeof next.style?.height === 'number' ? next.style.height : 0;
+            next = {
+              ...next,
+              style: {
+                ...next.style,
+                width: Math.max(curW, groupResize.width),
+                height: Math.max(curH, groupResize.height),
+              },
+            };
+          }
+          return next;
+        });
+      }
+      const removedSet = new Set(removedEdgeIds);
+      const survivingEdges = removedSet.size > 0
+        ? state.edges.filter((edge) => !removedSet.has(edge.id))
+        : state.edges;
+      const existingPairs = new Set(survivingEdges.map((edge) => `${edge.source}->${edge.target}`));
+      const validNodeIds = new Set(nextNodes.map((node) => node.id));
+      const uniqueAdded: Edge[] = [];
+      for (const edge of addedEdges) {
+        if (edge.source === edge.target) continue;
+        if (!validNodeIds.has(edge.source) || !validNodeIds.has(edge.target)) continue;
+        const pairKey = `${edge.source}->${edge.target}`;
+        if (existingPairs.has(pairKey)) continue;
+        existingPairs.add(pairKey);
+        uniqueAdded.push(edge);
+      }
+      const nextGroups = createdNodes.length > 0
+        ? appendExplicitGroupMembers({ nodes: nextNodes, groups: state.groups }, createdNodes)
+        : state.groups;
+      return {
+        nodes: nextNodes,
+        groups: nextGroups,
+        edges: uniqueAdded.length > 0 ? [...survivingEdges, ...uniqueAdded] : survivingEdges,
       };
     });
   },

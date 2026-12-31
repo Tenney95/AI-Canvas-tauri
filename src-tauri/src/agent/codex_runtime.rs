@@ -72,6 +72,10 @@ pub struct CodexRequest {
     #[serde(default)]
     pub direct_chat: bool,
     chat_session_id: Option<String>,
+    #[serde(default)]
+    pub workspace_grant_id: Option<String>,
+    #[serde(default)]
+    pub workspace_worktree_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -547,12 +551,18 @@ impl Workspace {
         codex_protocol::list_models(&snapshot.executable, &self.home, &self.cwd, profile)
     }
 
-    fn prepare(&self, model: &Model, profile: ConfigProfile, direct: bool) -> Result<(),String> {
+    fn prepare(&self, model: &Model, profile: ConfigProfile, direct: bool, workspace_write: bool) -> Result<(),String> {
         let catalog = self.home.join("models.json");
-        let spec = if direct { contract::chat_model_catalog(model)? } else { contract::model_catalog(model)? };
+        let spec = if workspace_write {
+            contract::workspace_write_model_catalog(model)?
+        } else if direct {
+            contract::chat_model_catalog(model)?
+        } else {
+            contract::model_catalog(model)?
+        };
         let bytes = serde_json::to_vec(&spec).map_err(|_| "CODEX_CONFIGURATION_REJECTED")?;
         self.write_private("models.json", &bytes)?;
-        self.write_private("config.toml", contract::configuration_for(Some(&catalog), profile)?.as_bytes())
+        self.write_private("config.toml", contract::configuration_for_mode(Some(&catalog), profile, workspace_write)?.as_bytes())
     }
 }
 impl Drop for Workspace {
@@ -832,6 +842,27 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
                 let root=private_root(&app)?;
                 ChatSession::open(&root, &request.expected_fingerprint, &request.project_id, &request.conversation_id, session_id)
             }).transpose()?;
+            let authorized_worktree = match (
+                request.workspace_grant_id.as_deref(),
+                request.workspace_worktree_id.as_deref(),
+            ) {
+                (Some(grant_id), Some(worktree_id)) => {
+                    if request.direct_chat || request.chat_session_id.is_some() {
+                        return Err("WORKSPACE_WRITE_UNSUPPORTED_PROVIDER".into());
+                    }
+                    Some(crate::canvas_agent_workspace::resolve_authorized_worktree_for_write(
+                        &app,
+                        grant_id,
+                        worktree_id,
+                        &request.project_id,
+                    )?)
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err("WORKSPACE_WORKTREE_REQUIRED".into());
+                }
+                (None, None) => None,
+            };
+            let workspace_write = authorized_worktree.is_some();
             let workspace=match &session {
                 Some(chat)=>Workspace::reopen(chat)?,
                 None=>Workspace::create(&app)?,
@@ -839,8 +870,9 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
             let snapshot=workspace.snapshot_executable(&mut source,&registration.digest,&cancellation)?;
             drop(source);
             let profile=registration.profile()?;
-            workspace.prepare(&model,profile,request.direct_chat)?;
-            let outcome=codex_protocol::execute(&snapshot.executable,&workspace.home,&workspace.cwd,&request,&key,Arc::clone(&cancellation),Arc::clone(&turn_submitted),&on_progress,session.as_ref(),profile);
+            workspace.prepare(&model,profile,request.direct_chat,workspace_write)?;
+            let run_cwd = authorized_worktree.as_deref().unwrap_or(workspace.cwd.as_path());
+            let outcome=codex_protocol::execute(&snapshot.executable,&workspace.home,run_cwd,&request,&key,Arc::clone(&cancellation),Arc::clone(&turn_submitted),&on_progress,session.as_ref(),profile,workspace_write);
             // Keep the checked snapshot handle through execution. CodexProcess
             // keeps its own lease if child reaping has to finish asynchronously.
             // Workspace owns cleanup of the per-invocation snapshot.

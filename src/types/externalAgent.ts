@@ -330,6 +330,10 @@ export interface ExternalAgentRequest {
   maxOutputChars: number;
   /** 当前阶段有结构化结果合同时才提供；原生限制 schema 体积。 */
   outputSchema?: Record<string, unknown>;
+  /** 仅驻留内存的画布本地工作区授权 ID（绝不持久化，仅用于经原生确认的隔离 worktree 写入）。 */
+  workspaceGrantId?: string;
+  /** 与 workspaceGrantId 配套的托管隔离 Git worktree ID。 */
+  workspaceWorktreeId?: string;
 }
 
 export interface ExternalAgentExecutionInput extends ExternalAgentRequest {

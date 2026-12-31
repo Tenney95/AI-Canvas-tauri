@@ -46,6 +46,8 @@ mod external_agent_acp;
 mod external_agent_claude;
 #[path = "agent/external_agent_runtime.rs"]
 mod external_agent_runtime;
+#[path = "agent/canvas_agent_workspace.rs"]
+mod canvas_agent_workspace;
 #[path = "agent/web.rs"]
 mod assistant_web;
 #[cfg_attr(not(windows), allow(dead_code, unused_imports))]
@@ -957,6 +959,7 @@ pub fn run() {
         .manage(codex_runtime::CodexRuntimeState::default())
         .manage(antigravity_runtime::AntigravityRuntimeState::default())
         .manage(external_agent_runtime::ExternalAgentRuntimeState::default())
+        .manage(canvas_agent_workspace::CanvasAgentWorkspaceState::default())
         .manage(project_asset_storage::ObjectStorageState::default())
         .manage(path_policy::UserStorageRoot::default())
         .manage(native_project_media::AssetSearchNativeRoots::default())
@@ -1247,6 +1250,11 @@ pub fn run() {
             external_agent_runtime::external_agent_runtime_start,
             external_agent_runtime::external_agent_runtime_cancel,
             external_agent_runtime::external_agent_runtime_collect,
+            canvas_agent_workspace::canvas_agent_workspace_grant,
+            canvas_agent_workspace::canvas_agent_workspace_revoke,
+            canvas_agent_workspace::canvas_agent_workspace_snapshot,
+            canvas_agent_workspace::canvas_agent_workspace_worktree_prepare,
+            canvas_agent_workspace::canvas_agent_workspace_worktree_cleanup,
             local_fonts::list_local_fonts,
             plugin_delivery::plugin_delivery_take,
             plugin_delivery::plugin_delivery_check,
@@ -1371,6 +1379,7 @@ pub fn run() {
                 codex_runtime::shutdown(app_handle);
                 antigravity_runtime::shutdown(app_handle);
                 external_agent_runtime::shutdown(app_handle);
+                canvas_agent_workspace::shutdown(app_handle);
                 comfyui::progress::shutdown_progress(app_handle);
                 comfyui::installer::shutdown_installation(app_handle);
                 comfyui::runtime_console::shutdown_runtime(app_handle);

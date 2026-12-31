@@ -25,6 +25,11 @@ commands.allow = [
   "external_agent_runtime_start",
   "external_agent_runtime_cancel",
   "external_agent_runtime_collect",
+  "canvas_agent_workspace_grant",
+  "canvas_agent_workspace_revoke",
+  "canvas_agent_workspace_snapshot",
+  "canvas_agent_workspace_worktree_prepare",
+  "canvas_agent_workspace_worktree_cleanup",
 ]
 
 [[permission]]
@@ -54,4 +59,9 @@ commands.deny = [
   "external_agent_runtime_start",
   "external_agent_runtime_cancel",
   "external_agent_runtime_collect",
+  "canvas_agent_workspace_grant",
+  "canvas_agent_workspace_revoke",
+  "canvas_agent_workspace_snapshot",
+  "canvas_agent_workspace_worktree_prepare",
+  "canvas_agent_workspace_worktree_cleanup",
 ]

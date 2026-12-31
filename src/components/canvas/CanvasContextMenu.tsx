@@ -41,6 +41,7 @@ const NODE_ITEMS: MergedNodeItem[] = [
   { label: '生成360全景', type: 'ai-panorama', role: 'generator', shortcut: '5' },
   { label: '帧动画', type: 'ai-animation', role: 'generator', shortcut: '6' },
   { label: '3D 导演台', type: 'ai-director', role: 'source', shortcut: '7' },
+  { label: '智能体', type: 'ai-agent', role: 'generator', shortcut: '' },
   // ── 源节点 ──
   { label: '文本', type: 'ai-text', role: 'source', shortcut: '1' },
   { label: '图像', type: 'ai-image', role: 'source', shortcut: '2' },
@@ -366,7 +367,7 @@ function CanvasContextMenu({
             <>
               {NODE_ITEMS.map((item, i) => (
                 <div key={`${item.role}-${item.type}`}>
-                  {i === 7 && <div className="menu-sep" />}
+                  {i === 8 && <div className="menu-sep" />}
                   <div
                     className="menu-row menu-row-split"
                     onMouseEnter={() => setGridPickerOpen(false)}

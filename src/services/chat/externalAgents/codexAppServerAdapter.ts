@@ -5,7 +5,7 @@ import {
 } from '../../../types/externalAgent';
 import { getExternalAgentStatus } from './externalAgentRegistry';
 
-const SAFE_CODE = /^(?:CODEX|ANTIGRAVITY|EXTERNAL_AGENT)_[A-Z0-9_]+$/;
+const SAFE_CODE = /^(?:CODEX|ANTIGRAVITY|EXTERNAL_AGENT|WORKSPACE)_[A-Z0-9_]+$/;
 
 export class ExternalAgentExecutionError extends Error {
   readonly code: string;

@@ -89,7 +89,7 @@ fn unwrap_json_fence_if_schema(text: &str) -> String {
     text.to_owned()
 }
 
-fn build_prompt_text(request: &ExternalAgentRequest) -> String {
+fn build_prompt_text(request: &ExternalAgentRequest, workspace_write: bool) -> String {
     if request.direct_chat {
         return request.user_prompt.clone();
     }
@@ -100,10 +100,17 @@ fn build_prompt_text(request: &ExternalAgentRequest) -> String {
             request.system_prompt
         ));
     }
-    sections.push(
-        "Constraint: Return bounded text advice only. Do not use tools, read host files, browse the web, or execute commands."
-            .to_owned(),
-    );
+    if workspace_write {
+        sections.push(
+            "Constraint: You are working inside an isolated Git worktree. You may only use Read, Edit, Write, Glob, and Grep inside the current directory. Never execute shell commands, access files outside this worktree, or call web/MCP tools. End with a concise summary of your edits."
+                .to_owned(),
+        );
+    } else {
+        sections.push(
+            "Constraint: Return bounded text advice only. Do not use tools, read host files, browse the web, or execute commands."
+                .to_owned(),
+        );
+    }
     if let Some(schema) = &request.output_schema {
         if let Ok(encoded) = serde_json::to_string(schema) {
             sections.push(format!(
@@ -164,6 +171,10 @@ pub fn discover_models() -> Vec<contract::Model> {
     contract::claude_default_models()
 }
 
+fn is_allowed_workspace_tool(name: Option<&str>) -> bool {
+    matches!(name, Some("Read" | "Edit" | "Write" | "Glob" | "Grep"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     target: &LaunchTarget,
@@ -173,6 +184,7 @@ pub fn execute(
     turn_submitted: Arc<AtomicBool>,
     channel: &Channel<ExternalAgentProgress>,
     session: Option<&ChatSession>,
+    workspace_write: bool,
 ) -> Result<ExternalAgentResult, String> {
     let started = Instant::now();
     let timeout = Duration::from_secs(contract::TIMEOUT_SECONDS);
@@ -186,7 +198,11 @@ pub fn execute(
         "stream-json".to_owned(),
         "--include-partial-messages".to_owned(),
         "--tools".to_owned(),
-        String::new(),
+        if workspace_write {
+            "Read,Edit,Write,Glob,Grep".to_owned()
+        } else {
+            String::new()
+        },
         "--disable-slash-commands".to_owned(),
         "--strict-mcp-config".to_owned(),
         "--mcp-config".to_owned(),
@@ -194,6 +210,10 @@ pub fn execute(
         "--model".to_owned(),
         request.model_id.clone(),
     ];
+    if workspace_write {
+        args.push("--permission-mode".to_owned());
+        args.push("acceptEdits".to_owned());
+    }
 
     if let Some(effort) = request.effort.as_deref() {
         args.push("--effort".to_owned());
@@ -220,7 +240,7 @@ pub fn execute(
     emit_progress(channel, request, started, "running", 0);
     check_active_state(cancellation.load(Ordering::Acquire), started.elapsed(), timeout)?;
 
-    let prompt_text = build_prompt_text(request);
+    let prompt_text = build_prompt_text(request, workspace_write);
     turn_submitted.store(true, Ordering::Release);
     process.send_raw(prompt_text.into_bytes())?;
     process.close_stdin();
@@ -259,13 +279,17 @@ pub fn execute(
                     }
                     Some("stream_event") => {
                         let ev = &value["event"];
-                        if ev["type"].as_str() == Some("content_block_start")
-                            && matches!(
-                                ev["content_block"]["type"].as_str(),
-                                Some("tool_use" | "server_tool_use")
-                            )
-                        {
-                            return Err("EXTERNAL_AGENT_TOOL_EVENT_REJECTED".into());
+                        if ev["type"].as_str() == Some("content_block_start") {
+                            let block_type = ev["content_block"]["type"].as_str();
+                            if block_type == Some("server_tool_use")
+                                || (block_type == Some("tool_use")
+                                    && (!workspace_write
+                                        || !is_allowed_workspace_tool(
+                                            ev["content_block"]["name"].as_str(),
+                                        )))
+                            {
+                                return Err("EXTERNAL_AGENT_TOOL_EVENT_REJECTED".into());
+                            }
                         }
                         if ev["type"].as_str() == Some("content_block_delta")
                             && ev["delta"]["type"].as_str() == Some("text_delta")
@@ -298,10 +322,12 @@ pub fn execute(
                     Some("assistant") => {
                         if let Some(blocks) = value["message"]["content"].as_array() {
                             for block in blocks {
-                                if matches!(
-                                    block["type"].as_str(),
-                                    Some("tool_use" | "server_tool_use")
-                                ) {
+                                let block_type = block["type"].as_str();
+                                if block_type == Some("server_tool_use")
+                                    || (block_type == Some("tool_use")
+                                        && (!workspace_write
+                                            || !is_allowed_workspace_tool(block["name"].as_str())))
+                                {
                                     return Err("EXTERNAL_AGENT_TOOL_EVENT_REJECTED".into());
                                 }
                                 if block["type"].as_str() == Some("text") {

@@ -30,6 +30,7 @@ interface ConnectionMenuProps {
 
 const iconColors: Record<string, string> = {
   'ai-text': 'text-[var(--node-text-light)] bg-[var(--node-text-bg)]',
+  'ai-agent': 'text-indigo-400 bg-indigo-500/15',
   'ai-image': 'text-[var(--node-image-light)] bg-[var(--node-image-bg)]',
   'ai-video': 'text-[var(--node-video-light)] bg-[var(--node-video-bg)]',
   'ai-audio': 'text-[var(--node-audio-light)] bg-[var(--node-audio-bg)]',
@@ -89,7 +90,7 @@ function ConnectionMenu({
               className="ui-menu__item"
             >
               <div className={`w-8 h-8 rounded-md ${color} flex items-center justify-center shrink-0`}>
-                {opt.type === 'ai-3d' ? <Icon icon="lucide:box" width={16} /> : opt.type === 'ai-panorama' ? (
+                {opt.type === 'ai-agent' ? <Icon icon="mdi:robot-outline" width={16} /> : opt.type === 'ai-3d' ? <Icon icon="lucide:box" width={16} /> : opt.type === 'ai-panorama' ? (
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <circle cx="12" cy="12" r="10" />
                     <ellipse cx="12" cy="12" rx="6" ry="10" />
