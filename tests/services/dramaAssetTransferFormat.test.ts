@@ -48,6 +48,26 @@ function document(): DramaAssetTransferDocument {
 }
 
 describe('创作资产包纯格式', () => {
+  it('角色定妆提示词独立于参考图提示词，随资产包保留正文并解除旧引用', () => {
+    const role = { ...character(), imagePrompt: '蓝衣，手持 @drama{blade:长剑}\n全身照' };
+    const value = buildDramaAssetTransferDocument({ exportedAt: 3, name: '人物包', assets: [role], media });
+    expect(parseDramaAssetTransferDocument(JSON.stringify(value)).assets[0]).toMatchObject({
+      imagePrompt: '蓝衣，手持 长剑\n全身照', referenceImages: [{ prompt: '参考提示词' }],
+    });
+    expect(document().assets[0]).not.toHaveProperty('imagePrompt');
+  });
+
+  it('拒绝非文本、超长或错放在场景上的角色定妆提示词', () => {
+    const value = document();
+    const [role, scene] = value.assets;
+    for (const imagePrompt of [42, 'a'.repeat(DRAMA_ASSET_TRANSFER_LIMITS.textBytes + 1)]) {
+      expect(() => parseDramaAssetTransferDocument({ ...value, assets: [{ ...role, imagePrompt }, scene] }))
+        .toThrow('文本为空、损坏或超过限制');
+    }
+    expect(() => parseDramaAssetTransferDocument({ ...value, assets: [role, { ...scene, imagePrompt: '全身照' }] }))
+      .toThrow('包含不支持的字段');
+  });
+
   it('武器子类型与角色绑定有界归一化，单卡保留尚未落地的目标身份', () => {
     const value = { ...character(), weaponIds: ['later-weapon', 'later-weapon', '', '../invalid', ...Array.from({ length: 70 }, (_, index) => `weapon-${index}`)] };
     const normalized = normalizeDramaCharacter(value);

@@ -54,6 +54,36 @@ function projectField() {
 }
 
 it.each([
+  ['project', '  青衫医师，银色短发。\n全身像，干净的浅色背景。  '],
+  ['global', ''],
+] as const)('%s 角色编辑或清空生图提示词后，保存时保留方舟绑定与原始资料', async (scope, value) => {
+  const character = {
+    ...createEmptyCharacter(), name: '沈砚', voiceNotes: '轻声', visualNotes: '银色短发', imagePrompt: '原定妆提示词',
+    volcengineBinding: { projectName: '项目甲', imageAssetId: 'old', imageAssetName: '旧素材', imageAssetStatus: 'Active' },
+  };
+  useAppStore.setState({
+    ...initial, currentProjectId: 'canvas', projectLoadStatus: 'ready',
+    dramaAssets: { ...initial.dramaAssets, characters: [character] }, globalCharacters: [character], saveCharacterCard: save, showToast: vi.fn(),
+  }, true);
+  await act(async () => {
+    renderer.updateContainer(<CharacterAssetDialog isOpen scope={scope} character={character} focusImagePrompt onClose={vi.fn()} onSaved={vi.fn()} />, root, null);
+  });
+  const field = () => nodes(container).find((item) => item.type === 'label' && text(item).includes('角色生图提示词'))!
+    .children.find((item) => item.type === 'textarea')!;
+  expect(field().props).toMatchObject({ value: character.imagePrompt, autoFocus: true });
+  await act(async () => { (field().props.onChange as (e: unknown) => void)({ target: { value } }); });
+  expect(field().props.value).toBe(value);
+  expect(save).not.toHaveBeenCalled();
+  await click('保存角色');
+  expect(save).toHaveBeenCalledTimes(1);
+  const [target, saved] = save.mock.calls[0];
+  expect(target).toBe(scope);
+  expect(saved.imagePrompt).toBe(value.trim() || undefined);
+  expect(saved).toMatchObject({ voiceNotes: '轻声', visualNotes: '银色短发', volcengineBinding: character.volcengineBinding });
+  expect(character.imagePrompt).toBe('原定妆提示词');
+});
+
+it.each([
   ['project', '  项目乙  ', '绑定', '项目乙'],
   ['global', '项目乙', '绑定', '项目乙'],
   ['project', '   ', '绑定', 'default'],

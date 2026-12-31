@@ -4,7 +4,7 @@ import { useAppStore, type AppState } from '../store/useAppStore';
 import { readEpisodeWorkspaceScope } from './episodeWorkspaceScope';
 import type { DramaAsset } from '../types/dramaAssets';
 import {
-  EPISODE_ASSET_LIMITS, episodeScriptFingerprint, normalizeEpisodeAssetRoster,
+  EPISODE_ASSET_LIMITS, episodeCharacterDetails, episodeScriptFingerprint, normalizeEpisodeAssetRoster,
   type EpisodeAssetEntry, type EpisodeAssetKind, type EpisodeAssetRoster,
   type EpisodeAssetPanelSnapshot, type EpisodeAssetPanelAction, type EpisodeAssetPanelActionResult,
 } from '../types/episodeAssets';
@@ -240,7 +240,7 @@ export async function extractEpisodeAssetCandidates(input: {
   const parsed = parseAssetExtractionCandidates(input.kind, raw);
   const assets = parsed[key];
   if (assets.length > EPISODE_ASSET_LIMITS.entriesPerKind) throw new Error(t('本集条目数量超过限制'));
-  const parsedEntries = assets.map((asset) => entryFromAsset(asset));
+  const parsedEntries = assets.map((asset) => ({ ...entryFromAsset(asset), ...episodeCharacterDetails(asset) }));
   const entries = normalizeEpisodeAssetRoster({ version: 1, revision: context.revision,
     characters: [], props: [], [key]: parsedEntries })[key] ?? [];
   if (entries.length !== assets.length) throw new Error(t('模型返回内容无法解析为资产，请重试'));
@@ -389,8 +389,12 @@ function assetFromEntry(entry: EpisodeAssetEntry, id: string): DramaAsset {
     visualNotes: entry.visualNotes, storyRole: entry.notes || undefined, appearances: entry.appearances,
     firstSeen: entry.evidence, importance: 'supporting' as const, confirmed: true,
     createdAt: now, updatedAt: now, source: 'manual' as const };
-  return entry.kind === 'character' ? { ...base, kind: 'character', identity: entry.identity || entry.summary,
-    aliases: entry.aliases } : entry.kind === 'scene' ? { ...base, kind: 'scene' } : { ...base, kind: 'prop', ownerName: entry.ownerName };
+  if (entry.kind === 'character') {
+    const details = episodeCharacterDetails(entry);
+    return { ...base, ...details, kind: 'character', identity: entry.identity || entry.summary,
+      aliases: entry.aliases, storyRole: entry.notes || details.storyRole };
+  }
+  return entry.kind === 'scene' ? { ...base, kind: 'scene' } : { ...base, kind: 'prop', ownerName: entry.ownerName };
 }
 
 /** Returns the number of newly bound entries, including recovery after a prior roster-save failure. */

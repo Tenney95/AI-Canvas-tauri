@@ -8,7 +8,7 @@ import type { AppConfig, WorkflowDefinition } from '../types';
 import type { ImageOutputParameters, MediaDownloadAccess } from '../types/aiTypes';
 import { assertImageOutputInput, pickImageOutputParameters, resolveConfiguredImageOutput } from './ai/imageOutputParameters';
 import type { CharacterImageTaskRecovery, CharacterVisualGenerationParameters } from '../types/media';
-import type { DramaCharacter } from '../types/dramaAssets';
+import { MAX_CHARACTER_IMAGE_PROMPT_LENGTH, type DramaCharacter } from '../types/dramaAssets';
 import type { ProjectContext } from '../types/project';
 import { t } from '../i18n';
 import { canonicalXiaohongshuReferenceUrl } from '../utils/xiaohongshuReferenceUrl';
@@ -19,7 +19,7 @@ import { PollTaskFailedError } from './pollTask';
 import { redactModelProtocolErrorText } from './ai/modelProtocolHttp';
 import { resolveImageOutputsPerJob, resolveImageParameterCapability } from './ai/mediaModelCapabilities';
 import { assertSafeMediaParameterStrings } from './ai/modelCapabilityValidation';
-import { buildCharacterLookbookPrompt } from './dramaAssetPrompt';
+import { buildCharacterLookbookPrompt, resolveCharacterImagePrompt } from './dramaAssetPrompt';
 import { getProjectDataDir, getAssetUrlFromPath, isTauriEnv, joinPath } from './fileService';
 import { getRelativeAssetPath, identifyAsset, resolveIndexedAssetPath } from './fs/assetIndex';
 import { fingerprintAssetImage } from './fs/assetImageMetadata';
@@ -142,7 +142,6 @@ interface CandidatePath { id: string; relativePath: string; assetId?: string }
 const GLOBAL_CANDIDATE_FOLDER = 'character-visual-candidates';
 const MAX_HISTORY_ITEMS = 50;
 const MAX_REFERENCES = 16;
-const MAX_PROMPT_LENGTH = 30_000;
 export const MAX_CHARACTER_VISUAL_REFERENCE_BYTES = 48 * 1024 * 1024;
 const activeTargets = new Map<string, string>();
 const activeRuns = new Set<string>();
@@ -255,13 +254,12 @@ export function resolveCharacterVisualParameters(model: CharacterVisualModel, pa
 
 export function buildCharacterVisualPrompt(character: DramaCharacter, operation: CharacterVisualOperation): string {
   if (operation === 'edit') return '';
-  const subject = buildCharacterLookbookPrompt(character);
-  if (operation === 'appearance') return subject;
+  if (operation === 'appearance') return resolveCharacterImagePrompt(character);
   const description = [character.name, character.identity, character.summary, character.visualNotes, character.wardrobeDefault]
     .map((value) => value?.trim()).filter(Boolean).join('，');
   const template = getSlashCommands('ai-image').find((group) => group.id === 'character')?.children
     ?.find((item) => item.id === 'char-three-view')?.promptTemplate;
-  return template ? fillTemplate(template, description) : subject;
+  return template ? fillTemplate(template, description) : buildCharacterLookbookPrompt(character);
 }
 
 function encodeImage(bytes: Uint8Array, mime: string, signal?: AbortSignal): Promise<string> {
@@ -814,7 +812,7 @@ export async function generateCharacterVisual(
   const prompt = input.prompt.trim();
   const references = input.references.map((reference) => ({ ...reference }));
   const operation = input.operation;
-  if (!operations.has(operation) || !prompt || prompt.length > MAX_PROMPT_LENGTH) throw new Error(t('请填写有效的生成提示词'));
+  if (!operations.has(operation) || !prompt || prompt.length > MAX_CHARACTER_IMAGE_PROMPT_LENGTH) throw new Error(t('请填写有效的生成提示词'));
   const viewSlot = input.viewSlot;
   if (viewSlot !== undefined && (operation !== 'appearance' || !viewSlots.has(viewSlot))) throw new Error(t('无效的定妆视图'));
   if (operation !== 'appearance' && references.length !== 1) throw new Error(t('请只选择一张底图'));

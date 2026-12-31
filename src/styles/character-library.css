@@ -280,8 +280,10 @@
 
 .character-library-profile {
   min-width: 0;
-  flex: 0 0 auto;
+  min-height: 0;
+  flex: 0 1 auto;
   flex-wrap: wrap;
+  overflow-y: auto;
   gap: 10px;
   padding: 8px 10px;
   border: 1px solid var(--theme-border);

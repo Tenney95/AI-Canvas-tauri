@@ -1437,6 +1437,49 @@ describe('retained panel work', () => {
     filter.mockRestore(); nextFilter.mockRestore();
   });
 
+  it.each(['project', 'global'] as const)('角色库 %s 直接展示、复制并定位到角色生图提示词', async (scope) => {
+    const character: DramaCharacter = {
+      kind: 'character', id: 'hero', key: 'hero', name: '沈砚', identity: '医师', summary: '主角', visualNotes: '银色短发',
+      importance: 'main', confirmed: true, createdAt: 1, updatedAt: 1, source: 'ai',
+      ...(scope === 'project'
+        ? { imagePrompt: '沈砚，银色短发，青衫医师。\n素色背景，柔和侧光。' }
+        : { referenceImages: [{ id: 'old', kind: 'primary' as const, imageUrl: 'old.png', prompt: '旧图的生成记录', createdAt: 1, updatedAt: 1 }] }),
+    };
+    const showToast = vi.fn();
+    driver.store!.setState({
+      dramaAssets: { version: 2, characters: scope === 'project' ? [character] : [], scenes: [], props: [] },
+      globalCharacters: scope === 'global' ? [character] : [], loadGlobalCharacters: vi.fn().mockResolvedValue(undefined), showToast,
+    });
+    const renderLibrary = () => {
+      for (let pass = 0; pass < 5; pass++) {
+        driver.stateIndex = 0; driver.refIndex = 0; driver.effectIndex = 1; driver.memoIndex = 0; driver.dirty = false;
+        tree = CharacterLibraryPanel();
+        const pending = driver.pending; driver.pending = []; pending.forEach((effect) => effect());
+        if (!driver.dirty) break;
+      }
+    };
+    driver.store!.getState().setCharacterLibraryOpen(true, { scope, characterId: character.id });
+    renderLibrary();
+    const prompt = visibleText(find((el) => el.props.role === 'region' && el.props['aria-label'] === '角色生图提示词'));
+    if (scope === 'project') expect(prompt).toBe(character.imagePrompt);
+    else {
+      expect(prompt).toContain('银色短发');
+      expect(prompt).toContain('沈砚');
+      expect(prompt).not.toContain('旧图的生成记录');
+    }
+    const copy = button('复制提示词').props.onClick as () => Promise<void>;
+    await copy();
+    expect(driver.copyText).toHaveBeenCalledExactlyOnceWith(prompt);
+    expect(showToast).toHaveBeenCalledExactlyOnceWith('提示词已复制');
+    showToast.mockClear();
+    driver.copyText.mockResolvedValueOnce(false);
+    await copy();
+    expect(showToast).toHaveBeenCalledExactlyOnceWith('复制失败', 'error');
+    click(button('编辑角色生图提示词'));
+    renderLibrary();
+    expect(find((el) => el.type === 'character-dialog').props).toMatchObject({ scope, character, focusImagePrompt: true });
+  });
+
   it.each(['project', 'global'] as const)('角色库 %s 普通角色也等待跨库事务，失败不提示成功', async (scope) => {
     const character: DramaCharacter = { kind: 'character', id: 'hero', key: 'hero', name: 'Hero', identity: '',
       summary: '', visualNotes: '', importance: 'main', confirmed: true, createdAt: 1, updatedAt: 1, source: 'manual' };

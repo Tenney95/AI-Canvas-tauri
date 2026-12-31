@@ -40,6 +40,29 @@ function revision(payload: SharedSyncRevision['payload'], files = media): Shared
 }
 
 describe('共享项目资产格式', () => {
+  it('共享角色保留定妆提示词并双向映射其中的资产引用', async () => {
+    const source = { ...character(), imagePrompt: '身穿灰衣，手持 @drama{blade:长剑}' };
+    const payload = await serializeSharedDramaAsset(source, 'shared-card', {
+      ...mapping, mapMentionId: (value) => `shared-${value}`,
+    });
+    const parsed = parseSharedAssetSyncRevision(revision(payload)).payload;
+    if (parsed.kind !== 'character') throw new Error('缺少角色');
+    expect(parsed.data).toMatchObject({ imagePrompt: '身穿灰衣，手持 @drama{shared-blade:长剑}' });
+    const restored = restoreSharedDramaAsset(parsed, 'other-card', {
+      memberId: mapping.memberId, mapMentionId: (value) => value.replace('shared-', 'other-'),
+      mediaById: new Map(media.map((entry) => [entry.id, { assetId: `other-${entry.id}`,
+        relativePath: `Library/${entry.id}.${entry.extension}`, url: `asset://localhost/Library/${entry.id}.${entry.extension}` }])),
+    });
+    expect(restored).toMatchObject({ imagePrompt: '身穿灰衣，手持 @drama{other-blade:长剑}', referenceImages: [{ prompt: '参考图' }] });
+  });
+
+  it('共享旧角色允许缺省定妆提示词，收到非字符串时拒绝', async () => {
+    const payload = await serializeSharedDramaAsset(character(), 'shared-card', mapping);
+    expect(parseSharedAssetSyncRevision(revision(payload)).payload).not.toHaveProperty('data.imagePrompt');
+    const invalid = { ...payload, data: { ...payload.data, imagePrompt: 42 } };
+    expect(() => parseSharedAssetSyncRevision({ ...revision(payload), payload: invalid })).toThrow('文本为空、损坏或超过限制');
+  });
+
   it('格式诊断给出稳定字段和原因，不回显损坏值', async () => {
     const payload = await serializeSharedDramaAsset(character(), 'shared-card', mapping);
     const value = revision(payload);

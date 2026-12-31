@@ -7,7 +7,7 @@ import type {
   DramaProp,
   DramaScene,
 } from '../types/dramaAssets';
-import { buildDramaMentionId, DRAMA_ASSET_CATEGORY_LABEL, formatDramaMention, parseDramaMentionId } from '../types/dramaAssets';
+import { buildDramaMentionId, DRAMA_ASSET_CATEGORY_LABEL, formatDramaMention, normalizeCharacterImagePrompt, parseDramaMentionId } from '../types/dramaAssets';
 import { getDramaAssetCategory } from './dramaAssetSearch';
 
 export function listDramaAssetsFlat(library: DramaAssetLibrary): DramaAsset[] {
@@ -229,6 +229,11 @@ function joinParts(parts: Array<string | undefined | false>): string {
     .map((p) => (typeof p === 'string' ? p.trim() : ''))
     .filter(Boolean)
     .join('，');
+}
+
+/** 详情、复制和定妆使用同一段文字。旧角色只在读取时组合，不改写档案。 */
+export function resolveCharacterImagePrompt(character: DramaCharacter): string {
+  return normalizeCharacterImagePrompt(character.imagePrompt) ?? buildCharacterLookbookPrompt(character);
 }
 
 /** 人物定妆 lookbook prompt */

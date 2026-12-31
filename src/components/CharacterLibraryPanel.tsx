@@ -48,7 +48,9 @@ import {
 import { readAudioDuration } from './character/characterVoiceMedia';
 import { actionMediaFromCanvasNode, indexActionMediaNodes } from './character/characterActionMedia';
 import { useCharacterVoicePreview } from '../hooks/useCharacterVoicePreview';
+import { copyText } from '../services/clipboardService';
 import { copyDramaAssetSelection } from '../services/dramaAssetBatchCopy';
+import { resolveCharacterImagePrompt } from '../services/dramaAssetPrompt';
 import { configValuesEqual } from '../services/configPatch';
 
 type CharacterLibraryScope = 'project' | 'global';
@@ -179,10 +181,12 @@ export default function CharacterLibraryPanel() {
     ));
   }, []);
   const [selectedReferenceId, setSelectedReferenceId] = useState<string | null>(null);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editor, setEditor] = useState<{
+    character: DramaCharacter | null;
+    initialReferenceId?: string;
+    focusImagePrompt?: boolean;
+  } | null>(null);
   const [pendingTasksScope, setPendingTasksScope] = useState<{ scope: CharacterLibraryScope; projectId: string | null }>();
-  const [dialogCharacter, setDialogCharacter] = useState<DramaCharacter | null>(null);
-  const [dialogReferenceId, setDialogReferenceId] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
   const [voiceDockState, setVoiceDockState] = useState({ context: '', expanded: false });
@@ -243,6 +247,7 @@ export default function CharacterLibraryPanel() {
   const selectedCharacter = characters.find(
     (character) => character.id === selectedCharacterId,
   ) ?? characters[0] ?? null;
+  const imagePrompt = open && selectedCharacter ? resolveCharacterImagePrompt(selectedCharacter) : '';
   useEffect(() => () => { copyViewVersion.current += 1; }, [open, scope, currentProjectId, selectedCharacter?.id]);
   const effectiveReferenceId = selectedCharacter?.referenceImages?.some(
     (reference) => reference.id === selectedReferenceId,
@@ -546,10 +551,9 @@ export default function CharacterLibraryPanel() {
     setActionLibraryOpen(false);
   };
 
-  const openEditor = (character: DramaCharacter | null, referenceId?: string | null) => {
-    setDialogCharacter(character);
-    setDialogReferenceId(referenceId ?? null);
-    setDialogOpen(true);
+  const copyImagePrompt = async () => {
+    if (await copyText(imagePrompt)) showToast(t('提示词已复制'));
+    else showToast(t('复制失败'), 'error');
   };
 
   const handleCopy = async () => {
@@ -667,7 +671,7 @@ export default function CharacterLibraryPanel() {
             onClick={() => setPendingTasksScope({ scope, projectId: currentProjectId })}>
             <Icon icon="lucide:list-todo" width="15" height="15" aria-hidden="true" />
           </button>}
-          <button type="button" className="character-library-new" onClick={() => openEditor(null)}>
+          <button type="button" className="character-library-new" onClick={() => setEditor({ character: null })}>
             <Icon icon="lucide:plus" width="13" height="13" aria-hidden="true" />
             {t('新建角色')}
           </button>
@@ -694,7 +698,7 @@ export default function CharacterLibraryPanel() {
                 references={selectedCharacter.referenceImages ?? []}
                 selectedId={effectiveReferenceId}
                 onSelect={setSelectedReferenceId}
-                onEdit={(referenceId) => openEditor(selectedCharacter, referenceId)}
+                onEdit={(initialReferenceId) => setEditor({ character: selectedCharacter, initialReferenceId })}
                 onReorder={reorderReferences}
                 onStageResize={handleStageResize}
               />
@@ -745,7 +749,7 @@ export default function CharacterLibraryPanel() {
                       type="button"
                       data-tooltip={t('上传音频')}
                       aria-label={t('上传音频')}
-                      onClick={() => openEditor(selectedCharacter)}
+                      onClick={() => setEditor({ character: selectedCharacter })}
                     >
                       <Icon icon="lucide:upload" width="15" height="15" aria-hidden="true" />
                     </button>
@@ -947,12 +951,29 @@ export default function CharacterLibraryPanel() {
                     >
                       <Icon icon="lucide:copy-plus" width="16" height="16" aria-hidden="true" />
                     </button>
-                    <button type="button" data-tooltip={t('编辑角色')} aria-label={t('编辑角色')} onClick={() => openEditor(selectedCharacter)}>
+                    <button type="button" data-tooltip={t('编辑角色')} aria-label={t('编辑角色')} onClick={() => setEditor({ character: selectedCharacter })}>
                       <Icon icon="lucide:pencil" width="16" height="16" aria-hidden="true" />
                     </button>
                     <button type="button" data-tooltip={t('删除角色')} aria-label={t('删除角色')} onClick={() => setDeleteConfirmOpen(true)}>
                       <Icon icon="lucide:trash-2" width="16" height="16" aria-hidden="true" />
                     </button>
+                  </div>
+                  <div className="min-w-0 basis-full border-t border-canvas-border pt-1">
+                    <div className="mb-1 flex items-center gap-1">
+                      <h4 className="mr-auto text-xs font-medium">{t('角色生图提示词')}</h4>
+                      <button type="button" className="ui-icon-btn ui-icon-btn--sm" data-tooltip={t('编辑角色生图提示词')}
+                        aria-label={t('编辑角色生图提示词')} onClick={() => setEditor({ character: selectedCharacter, focusImagePrompt: true })}>
+                        <Icon icon="lucide:pencil" width="14" height="14" aria-hidden="true" />
+                      </button>
+                      <button type="button" className="ui-icon-btn ui-icon-btn--sm" data-tooltip={t('复制提示词')}
+                        aria-label={t('复制提示词')} disabled={!imagePrompt} onClick={copyImagePrompt}>
+                        <Icon icon="lucide:copy" width="14" height="14" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div key={selectedCharacter.id} role="region" aria-label={t('角色生图提示词')} tabIndex={0}
+                      className="max-h-20 overflow-y-auto whitespace-pre-wrap pr-1 text-xs leading-5 text-canvas-text-secondary select-text [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-brand">
+                      {imagePrompt}
+                    </div>
                   </div>
                 </section>
               </div>
@@ -962,7 +983,7 @@ export default function CharacterLibraryPanel() {
               <Icon icon="lucide:contact-round" width="34" height="34" aria-hidden="true" />
               <h3>{search ? t('没有匹配的角色') : t('这里还没有角色')}</h3>
               {!search ? (
-                <button type="button" className="character-button-primary mt-3" onClick={() => openEditor(null)}>
+                <button type="button" className="character-button-primary mt-3" onClick={() => setEditor({ character: null })}>
                   <Icon icon="lucide:plus" width="15" height="15" aria-hidden="true" />
                   {t('新建角色')}
                 </button>
@@ -1008,13 +1029,12 @@ export default function CharacterLibraryPanel() {
           key={`${scope}:${currentProjectId}:${weaponTarget.id}`} scope={scope} characterId={weaponTarget.id}
           onClose={() => setWeaponTarget(null)} />}
 
-      {dialogOpen ? createPortal(
+      {editor ? createPortal(
         <CharacterAssetDialog
           isOpen
           scope={scope}
-          character={dialogCharacter}
-          initialReferenceId={dialogReferenceId}
-          onClose={() => setDialogOpen(false)}
+          {...editor}
+          onClose={() => setEditor(null)}
           onSaved={(characterId) => {
             setSelectedCharacterId(characterId);
             setSelectedReferenceId(null);

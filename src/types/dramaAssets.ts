@@ -12,6 +12,14 @@ export type DramaAssetKind = 'character' | 'scene' | 'prop';
 /** 展示分类独立于持久化类型；武器复用道具的媒体与存储协议。 */
 export type DramaAssetCategory = DramaAssetKind | 'weapon';
 export const MAX_CHARACTER_WEAPONS = 64;
+export const MAX_CHARACTER_IMAGE_PROMPT_LENGTH = 30_000;
+
+/** 模型和旧项目里缺失或无效的值由角色档案回退，不把非文本转成提示词。 */
+export function normalizeCharacterImagePrompt(value: unknown): string | undefined {
+  const prompt = typeof value === 'string' ? value.trim() : '';
+  return prompt && prompt.length <= MAX_CHARACTER_IMAGE_PROMPT_LENGTH && !prompt.includes('\0') ? prompt : undefined;
+}
+
 export type DramaAssetImportance = 'main' | 'supporting' | 'minor';
 export type DramaAssetSource = 'ai' | 'manual' | 'merge';
 
@@ -218,6 +226,8 @@ export interface DramaCharacter extends DramaAssetBase {
   personality?: string;
   relationships?: Array<{ targetName: string; relation: string }>;
   wardrobeDefault?: string;
+  /** 角色默认造型的生图提示词，与每张参考图的实际生成记录独立。 */
+  imagePrompt?: string;
   /** 音色 / 口音 / 语速等声音特征，供 TTS 与配音提示词使用 */
   voiceNotes?: string;
   referenceImages?: CharacterReferenceImage[];
@@ -588,6 +598,7 @@ export function normalizeDramaCharacter(character: DramaCharacter): DramaCharact
 
   return {
     ...character,
+    ...(character.imagePrompt !== undefined ? { imagePrompt: normalizeCharacterImagePrompt(character.imagePrompt) } : {}),
     referenceImages,
     primaryReferenceImageId,
     avatarReferenceImageId,

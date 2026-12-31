@@ -97,6 +97,23 @@ function pendingWrite() {
 }
 
 describe('本集资产清单格式', () => {
+  it('仅角色清单可携带生图提示词和人物设定，拒绝多余媒体与访问器', () => {
+    const read = vi.fn(() => '不得读取');
+    const character = { ...entry(), imagePrompt: '  林夏，蓝外套，全身照  ',
+      relationships: [{ targetName: '顾安', relation: '同事', privateData: '过滤' }],
+      referenceImages: [{ prompt: '参考图历史' }] };
+    Object.defineProperty(character, 'voiceNotes', { get: read });
+    const normalized = normalizeEpisodeAssetRoster({ ...roster(), characters: [character],
+      props: [entry({ kind: 'prop', id: 'prop-1', imagePrompt: '忽略', wardrobeDefault: '忽略' })] });
+    expect(normalized.characters[0].imagePrompt).toBe('林夏，蓝外套，全身照');
+    expect(normalized.characters[0].relationships).toEqual([{ targetName: '顾安', relation: '同事' }]);
+    expect(normalized.characters[0]).not.toHaveProperty('referenceImages');
+    expect(normalized.characters[0]).not.toHaveProperty('voiceNotes');
+    expect(read).not.toHaveBeenCalled();
+    expect(normalized.props[0]).not.toHaveProperty('imagePrompt');
+    expect(normalized.props[0]).not.toHaveProperty('wardrobeDefault');
+  });
+
   it('旧项目和未知格式缺省为空，不共享可变数组', () => {
     expect(normalizeEpisodeAssetRoster(undefined)).toEqual(emptyEpisodeAssetRoster());
     expect(normalizeEpisodeAssetRoster({ version: 2, characters: [entry()] })).toEqual(emptyEpisodeAssetRoster());

@@ -69,6 +69,29 @@ beforeEach(() => {
 });
 
 describe('本集候选提取与显式保存', () => {
+  it('本集提取、清单编辑、正式入库保留完整生图提示词和人物设定', async () => {
+    const details = {
+      name: '周姨', identity: '面馆老板', ageBand: '中年', gender: '女', personality: '沉稳',
+      visualNotes: '黑发低髻', wardrobeDefault: '深蓝围裙', voiceNotes: '低沉温和',
+      imagePrompt: '周姨，黑发低髻，深蓝棉布围裙，单人全身自然站立，素色背景，柔和侧光。',
+      storyRole: '主角', importance: 'main', relationships: [{ targetName: '小陈', relation: '师徒' }],
+    };
+    generateText.mockResolvedValue(JSON.stringify({ kind: 'character', items: [details] }));
+    const candidates = await extractEpisodeAssetCandidates({ episodeId: 'episode-1', kind: 'character' });
+    expect(generateText.mock.calls[0][0].prompt).toContain('"imagePrompt"');
+    expect(candidates[0]).toMatchObject(details);
+    await mergeEpisodeAssetCandidates('episode-1', 'character', candidates, 0);
+    const character = roster().characters[0];
+    await saveEpisodeAssetEntry('episode-1', { ...character, summary: '经营面馆' }, roster().revision);
+    expect(roster().characters[0]).toMatchObject({ ...details, summary: '经营面馆' });
+    expect(importAssets).not.toHaveBeenCalled();
+    await expect(promoteEpisodeAssetEntries('episode-1', 'character', [character.id])).resolves.toBe(1);
+    const saved = useAppStore.getState().dramaAssets.characters[0];
+    expect(saved).toMatchObject({ ...details, summary: '经营面馆' });
+    expect(roster().characters[0].boundDramaAssetId).toBe(saved.id);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
   it('场景提取先预览，合并及正式入库各自显式提交', async () => {
     generateText.mockResolvedValue(JSON.stringify({ kind: 'scene', items: [{ name: '面馆', summary: '夜里的面馆' }] }));
     const candidates = await extractEpisodeAssetCandidates({ episodeId: 'episode-1', kind: 'scene' });

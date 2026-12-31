@@ -16,6 +16,7 @@ import {
   buildCharacterLookbookPrompt,
   formatDramaAssetTextBrief,
   listDramaAssetsFlat,
+  resolveCharacterImagePrompt,
 } from '../../src/services/dramaAssetPrompt';
 import type { DramaAssetLibrary, DramaCharacter } from '../../src/types/dramaAssets';
 import {
@@ -414,6 +415,28 @@ describe('角色定妆提示词和资产简介', () => {
     updatedAt: 1,
     source: 'ai',
   };
+
+  it('旧角色按当前档案显示定妆词，手填优先，清空后恢复，参考图提示词独立', () => {
+    const saved = { ...character, imagePrompt: '  手动定妆描述  ', referenceImages: [
+      { id: 'primary', kind: 'primary' as const, prompt: '历史图片提示词', createdAt: 1, updatedAt: 1 },
+    ] };
+    expect(resolveCharacterImagePrompt(character)).toBe(buildCharacterLookbookPrompt(character));
+    expect(resolveCharacterImagePrompt(saved)).toBe('手动定妆描述');
+    expect(resolveCharacterImagePrompt({ ...saved, imagePrompt: '  ' })).toBe(buildCharacterLookbookPrompt(character));
+    expect(saved.referenceImages[0].prompt).toBe('历史图片提示词');
+    expect(character).not.toHaveProperty('imagePrompt');
+  });
+
+  it('文本节点仍只提取简介，同名合并不会覆盖已有定妆文本', () => {
+    expect(extractCommands[0].promptTemplate).toContain('不要生图提示词');
+    expect(extractCommands[0].promptTemplate).not.toContain('imagePrompt');
+    const existing = { ...emptyDramaAssetLibrary(), characters: [{ ...character, imagePrompt: '人工定妆词' }] };
+    const parsed = parseDramaExtractResponse(JSON.stringify({ kind: 'character', items: [
+      { name: character.name, summary: '新简介' },
+    ] }));
+    const result = mergeDramaExtractIntoLibrary(existing, parsed);
+    expect(result.characters).toEqual([expect.objectContaining({ id: character.id, imagePrompt: '人工定妆词', summary: '新简介' })]);
+  });
 
   it('builds lookbook prompt without empty noise', () => {
     const p = buildCharacterLookbookPrompt(character);

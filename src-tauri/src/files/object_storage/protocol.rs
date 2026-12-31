@@ -234,7 +234,7 @@ impl Revision {
     fn validate_card(&self, media: &HashMap<&str, &str>, used: &mut HashSet<String>) -> Result<(), StorageError> {
         let payload = object(&self.payload, &["kind", "data"])?;
         let mut allowed = vec!["id", "kind", "name", "key", "summary", "visualNotes", "storyRole", "importance", "firstSeen", "appearances", "imageUrl", "confirmed", "createdAt", "updatedAt", "source", "referenceImages", "primaryReferenceImageId"];
-        allowed.extend(if self.kind() == "character" { vec!["aliases", "identity", "ageBand", "gender", "personality", "relationships", "wardrobeDefault", "voiceNotes", "avatarReferenceImageId", "avatarCrop", "voiceClips", "primaryVoiceClipId", "actions", "weaponIds"] }
+        allowed.extend(if self.kind() == "character" { vec!["aliases", "identity", "ageBand", "gender", "personality", "relationships", "wardrobeDefault", "imagePrompt", "voiceNotes", "avatarReferenceImageId", "avatarCrop", "voiceClips", "primaryVoiceClipId", "actions", "weaponIds"] }
             else if self.kind() == "scene" { vec!["placeType", "timeOfDay", "atmosphere", "spatialNotes"] } else { vec!["ownerName", "category", "significance", "propType"] });
         let map = object(&payload["data"], &allowed)?;
         if id(&map["id"])? != self.shared_asset_id || map["kind"].as_str() != Some(self.kind()) || text(&map["name"], 64 * 1024)?.trim().is_empty() || !map["confirmed"].is_boolean() { return Err(invalid()); }
@@ -243,7 +243,7 @@ impl Revision {
         choice(&map["importance"], &["main", "supporting", "minor"])?; choice(&map["source"], &["ai", "manual", "merge"])?;
         timestamp_fields(map)?;
         if let Some(appearances) = map.get("appearances") { for appearance in array(appearances, 1000)? { text(appearance, 64 * 1024)?; } }
-        optional_texts(map, &["identity", "ageBand", "gender", "personality", "wardrobeDefault", "voiceNotes", "placeType", "timeOfDay", "atmosphere", "spatialNotes", "ownerName", "category", "significance"])?;
+        optional_texts(map, &["identity", "ageBand", "gender", "personality", "wardrobeDefault", "imagePrompt", "voiceNotes", "placeType", "timeOfDay", "atmosphere", "spatialNotes", "ownerName", "category", "significance"])?;
         if self.kind() == "character" { text(&map["identity"], 64 * 1024)?; }
         if let Some(prop_type) = map.get("propType") { choice(prop_type, &["weapon"])?; }
         if let Some(weapons) = map.get("weaponIds") {
@@ -298,6 +298,28 @@ impl Head {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image_prompt_is_optional_text_for_characters_only() {
+        let mut revision: Revision = serde_json::from_value(serde_json::json!({
+            "format":"ai-canvas-shared-asset","version":1,"libraryId":"l","sharedProjectId":"p",
+            "sharedAssetId":"a","revisionId":"r","operationId":"o","createdAt":1,"media":[],
+            "payload":{"kind":"character","data":{"id":"a","kind":"character","name":"role","key":"role",
+                "summary":"","visualNotes":"","identity":"","importance":"main","confirmed":true,
+                "source":"manual","createdAt":1,"updatedAt":1}}
+        })).unwrap();
+        assert!(revision.validate(false).is_ok());
+        revision.payload["data"]["imagePrompt"] = serde_json::json!(42);
+        assert!(revision.validate(false).is_err());
+        revision.payload["data"]["imagePrompt"] = serde_json::json!("蓝衣，全身照");
+        assert!(revision.validate(false).is_ok());
+        revision.payload["kind"] = serde_json::json!("prop");
+        revision.payload["data"]["kind"] = serde_json::json!("prop");
+        revision.payload["data"].as_object_mut().unwrap().remove("identity");
+        assert!(revision.validate(false).is_err());
+        revision.payload["data"].as_object_mut().unwrap().remove("imagePrompt");
+        assert!(revision.validate(false).is_ok());
+    }
+
     #[test]
     fn character_weapon_links_use_card_ids_and_fixed_prop_subtype() {
         let mut revision: Revision = serde_json::from_value(serde_json::json!({"format":"ai-canvas-shared-asset","version":1,"libraryId":"l","sharedProjectId":"p","sharedAssetId":"a","revisionId":"r","operationId":"o","createdAt":1,

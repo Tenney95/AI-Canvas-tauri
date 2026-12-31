@@ -23,12 +23,25 @@ vi.mock('../../src/services/fileService', async () => ({
 vi.mock('../../src/services/nativeCharacterImageTask', () => ({ createNativeCharacterImageSubmissionGuard: vi.fn(), listNativeCharacterImageTasks: vi.fn(),
   reviewNativeCharacterImageTask: vi.fn(), runNativeCharacterImageTask: vi.fn(), isNativeCharacterImageSubmissionGuard: () => false }));
 vi.mock('../../src/services/characterImageTaskRecovery', () => ({ characterImageConfigurationDigest: vi.fn(), recoverCharacterImageTask: vi.fn() }));
-import { listCharacterVisualModels, resolveCharacterVisualParameters } from '../../src/services/characterVisualWorkbenchService';
+import { buildCharacterVisualPrompt, listCharacterVisualModels, resolveCharacterVisualParameters } from '../../src/services/characterVisualWorkbenchService';
 import { characterVisualCandidateFolder, isLegacyCharacterVisualCandidatePath, matchesOriginalCharacterVisualCandidatePath,
   type StoredCharacterVisualRun } from '../../src/services/characterVisualHistory';
 
 beforeEach(() => { driver.models = []; driver.capabilities = {}; });
 describe('character workbench image catalog', () => {
+  it('仅定妆操作采用角色库生图提示词，三视图和改图保留原有输入', () => {
+    const character = {
+      id: 'role', kind: 'character', name: '小林', key: '小林', identity: '记者', summary: '夜班记者',
+      visualNotes: '圆框眼镜', imagePrompt: '自定义定妆描述', importance: 'main',
+      source: 'ai', confirmed: true, createdAt: 1, updatedAt: 1,
+    } as const;
+    expect(buildCharacterVisualPrompt(character, 'appearance')).toBe(character.imagePrompt);
+    expect(buildCharacterVisualPrompt(character, 'turnaround')).toContain(character.visualNotes);
+    expect(buildCharacterVisualPrompt(character, 'turnaround')).not.toContain(character.imagePrompt);
+    expect(buildCharacterVisualPrompt(character, 'edit')).toBe('');
+    expect(buildCharacterVisualPrompt({ ...character, imagePrompt: undefined }, 'appearance')).toContain('圆框眼镜');
+  });
+
   it('keeps every configured image provider and workflow without a workbench provider whitelist', () => {
     driver.models = ['apimart', 'volcengine', 'cccapi', 'grsai', 'libapi', 'toapis', 'runninghub', 'muse', 'dreamina', 'general']
       .map((provider) => ({ value: `${provider}/image`, label: provider, provider, mediaKind: 'image' }));

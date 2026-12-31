@@ -353,6 +353,51 @@ ${extraBlankLine}- 在关键动作后备注音效提示，如"尖锐的破空声
     - 场景基调要固定好！为了更好的衔接上下镜头（如：秋季，大风，漆黑的夜晚）。`;
 }
 
+/** 工作台在同一次提取中生成定妆提示词，文本节点保持简介表输出。 */
+export function buildCharacterExtractionTemplate(target: 'text-node' | 'workbench'): string {
+  const workbench = target === 'workbench';
+  return `${DRAMA_EXTRACT_MARKER.character}
+你是剧本资产分析助手。请阅读下列剧本，**仅提取人物**，输出 JSON（不要 Markdown 说明${workbench ? '' : '、不要生图提示词'}）。
+
+# 规则
+1. 只输出一个 JSON 对象，kind 必须为 "character"。
+2. 每条人物只要**一套默认主造型**；禁止「流泪/受伤/年轻时」等状态变体。
+3. 禁止输出：三视图、白底设定集、8K、镜头运镜、分镜、对白原文大段。
+4. visualNotes 用短关键词描述外形要点；wardrobeDefault 为一套默认服装简述；voiceNotes 用短关键词描述音色、口音与语速。
+5. 同名角色合并，别名写入 aliases。
+6. importance 只能是 main | supporting | minor。${workbench ? `
+7. 每位人物必须填写 imagePrompt，写成一段可直接用于角色定妆生图的完整中文提示词。仅描述该人物的一套稳定主造型。根据剧本有依据的身份、年龄、体态、五官、发型、气质、服装材质、配色与配饰组织连贯描述，与 visualNotes 和 wardrobeDefault 保持一致，不臆造缺失的人物设定。
+8. imagePrompt 包含单人全身、自然站姿、清晰面部、简洁背景、光线和符合剧本的画面风格；不要台词、情节、其他人物、文字水印、占位符或操作指令。` : ''}
+
+# JSON 形状
+{
+  "kind": "character",
+  "items": [
+    {
+      "name": "角色名或称呼",
+      "aliases": ["别名"],
+      "identity": "身份职业",
+      "ageBand": "年龄段",
+      "gender": "性别呈现",
+      "summary": "一句话简介",
+      "visualNotes": "外形要点关键词",
+      "wardrobeDefault": "默认造型简述",${workbench ? '\n      "imagePrompt": "可直接用于定妆生图的完整中文提示词",' : ''}
+      "voiceNotes": "音色/口音/语速要点",
+      "personality": "性格要点",
+      "storyRole": "剧情功能",
+      "importance": "main",
+      "firstSeen": "首次出现场次/段落",
+      "appearances": ["出场简述"],
+      "relationships": [{ "targetName": "他人", "relation": "关系" }]
+    }
+  ],
+  "notes": "可选：遗漏风险说明"
+}
+
+# 剧本正文
+{{ 文章内容 }}`;
+}
+
 const TEXT_COMMANDS: SlashCommandItem[] = [
   {
     id: 'text-compress',
@@ -401,44 +446,7 @@ const TEXT_COMMANDS: SlashCommandItem[] = [
     title: '提取人物',
     icon: 'mdi:account-search',
     description: '只提取人物简介表，入库后可 @ 引用（一套默认造型，无状态变体）',
-    promptTemplate: `${DRAMA_EXTRACT_MARKER.character}
-你是剧本资产分析助手。请阅读下列剧本，**仅提取人物**，输出 JSON（不要 Markdown 说明、不要生图提示词）。
-
-# 规则
-1. 只输出一个 JSON 对象，kind 必须为 "character"。
-2. 每条人物只要**一套默认主造型**；禁止「流泪/受伤/年轻时」等状态变体。
-3. 禁止输出：三视图、白底设定集、8K、镜头运镜、分镜、对白原文大段。
-4. visualNotes 用短关键词描述外形要点；wardrobeDefault 为一套默认服装简述；voiceNotes 用短关键词描述音色、口音与语速。
-5. 同名角色合并，别名写入 aliases。
-6. importance 只能是 main | supporting | minor。
-
-# JSON 形状
-{
-  "kind": "character",
-  "items": [
-    {
-      "name": "角色名或称呼",
-      "aliases": ["别名"],
-      "identity": "身份职业",
-      "ageBand": "年龄段",
-      "gender": "性别呈现",
-      "summary": "一句话简介",
-      "visualNotes": "外形要点关键词",
-      "wardrobeDefault": "默认造型简述",
-      "voiceNotes": "音色/口音/语速要点",
-      "personality": "性格要点",
-      "storyRole": "剧情功能",
-      "importance": "main",
-      "firstSeen": "首次出现场次/段落",
-      "appearances": ["出场简述"],
-      "relationships": [{ "targetName": "他人", "relation": "关系" }]
-    }
-  ],
-  "notes": "可选：遗漏风险说明"
-}
-
-# 剧本正文
-{{ 文章内容 }}`,
+    promptTemplate: buildCharacterExtractionTemplate('text-node'),
   },
   {
     id: 'text-extract-scenes',

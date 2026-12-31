@@ -1,6 +1,6 @@
 /** 本集提取清单与正式创作资产分开保存；绑定只指向所属剧集的业务卡片 ID。 */
 import type { CanvasProject } from './index';
-import type { DramaAssetLibrary, DramaCharacter, DramaScene, DramaProp } from './dramaAssets';
+import { normalizeCharacterImagePrompt, type DramaAssetLibrary, type DramaCharacter, type DramaScene, type DramaProp } from './dramaAssets';
 
 export type EpisodeAssetKind = 'character' | 'scene' | 'prop';
 
@@ -31,7 +31,12 @@ export type EpisodeAssetPanelActionResult =
   | { type: 'candidates'; items: EpisodeAssetEntry[]; revision: number; fingerprint: string }
   | { type: 'updated'; count?: number };
 
-export interface EpisodeAssetEntry {
+/** 仅随本集角色候选保留的文字设定，不带正式资产的媒体和绑定。 */
+type EpisodeCharacterDetails = Partial<Pick<DramaCharacter,
+  'ageBand' | 'gender' | 'personality' | 'wardrobeDefault' | 'voiceNotes' | 'imagePrompt' |
+  'storyRole' | 'importance' | 'relationships'>>;
+
+export interface EpisodeAssetEntry extends EpisodeCharacterDetails {
   id: string;
   kind: EpisodeAssetKind;
   name: string;
@@ -103,6 +108,32 @@ function textList(value: unknown, count: number): string[] | undefined {
   return values.length ? values : undefined;
 }
 
+/** 候选、清单和正式角色之间共用同一份字段白名单。 */
+export function episodeCharacterDetails(value: unknown): EpisodeCharacterDetails {
+  const item = plainRecord(value);
+  if (!item || own(item, 'kind') !== 'character') return {};
+  const details: EpisodeCharacterDetails = {};
+  for (const key of ['ageBand', 'gender', 'personality', 'wardrobeDefault', 'voiceNotes', 'storyRole'] as const) {
+    const field = text(own(item, key), EPISODE_ASSET_LIMITS.visualNotes);
+    if (field) details[key] = field;
+  }
+  const imagePrompt = normalizeCharacterImagePrompt(own(item, 'imagePrompt'));
+  if (imagePrompt) details.imagePrompt = imagePrompt;
+  const importance = own(item, 'importance');
+  if (importance === 'main' || importance === 'supporting' || importance === 'minor') details.importance = importance;
+  const relationships = own(item, 'relationships');
+  if (Array.isArray(relationships)) {
+    for (const raw of relationships.slice(0, EPISODE_ASSET_LIMITS.entriesPerKind)) {
+      const link = plainRecord(raw);
+      if (!link) continue;
+      const targetName = text(own(link, 'targetName'), EPISODE_ASSET_LIMITS.name);
+      const relation = text(own(link, 'relation'), EPISODE_ASSET_LIMITS.identity);
+      if (targetName && relation) (details.relationships ??= []).push({ targetName, relation });
+    }
+  }
+  return details;
+}
+
 /** 不复制模型/归档中的额外属性、媒体、作用域、原型或运行时对象。 */
 export function normalizeEpisodeAssetRoster(value: unknown): EpisodeAssetRoster {
   const source = plainRecord(value);
@@ -122,6 +153,7 @@ export function normalizeEpisodeAssetRoster(value: unknown): EpisodeAssetRoster 
       const createdAt = timestamp(own(item, 'createdAt'), 0);
       const entry: EpisodeAssetEntry = {
         id, kind, name,
+        ...episodeCharacterDetails(item),
         summary: text(own(item, 'summary'), EPISODE_ASSET_LIMITS.summary),
         visualNotes: text(own(item, 'visualNotes'), EPISODE_ASSET_LIMITS.visualNotes),
         notes: text(own(item, 'notes'), EPISODE_ASSET_LIMITS.notes),

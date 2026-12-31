@@ -19,7 +19,7 @@ const MEDIA_EXTENSIONS: Record<SharedSyncMediaKind, readonly string[]> = {
 const BASE = ['id', 'kind', 'name', 'key', 'summary', 'visualNotes', 'storyRole', 'importance', 'firstSeen',
   'appearances', 'imageUrl', 'confirmed', 'createdAt', 'updatedAt', 'source'];
 const CHARACTER = ['aliases', 'identity', 'ageBand', 'gender', 'personality', 'relationships', 'wardrobeDefault',
-  'voiceNotes', 'referenceImages', 'primaryReferenceImageId', 'avatarReferenceImageId', 'avatarCrop',
+  'imagePrompt', 'voiceNotes', 'referenceImages', 'primaryReferenceImageId', 'avatarReferenceImageId', 'avatarCrop',
   'voiceClips', 'primaryVoiceClipId', 'actions', 'weaponIds'];
 const VISUAL = ['referenceImages', 'primaryReferenceImageId'];
 const REFERENCE = ['id', 'kind', 'imageUrl', 'prompt', 'createdAt', 'updatedAt'];

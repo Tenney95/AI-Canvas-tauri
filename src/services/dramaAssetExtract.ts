@@ -13,6 +13,7 @@ import type {
 import {
   DRAMA_ASSET_KIND_LABEL,
   DRAMA_EXTRACT_MARKER,
+  normalizeCharacterImagePrompt,
   normalizeDramaAssetLibrary,
 } from '../types/dramaAssets';
 
@@ -100,6 +101,7 @@ export function parseCharacterItems(items: Array<Record<string, unknown>>): Dram
   return items.map((raw, i) => {
     const base = validateBaseItem(raw, i);
     const identity = asString(raw.identity) || base.summary;
+    const imagePrompt = normalizeCharacterImagePrompt(raw.imagePrompt) ?? normalizeCharacterImagePrompt(raw.image_prompt);
     return {
       kind: 'character' as const,
       id: makeId('character', i),
@@ -112,6 +114,7 @@ export function parseCharacterItems(items: Array<Record<string, unknown>>): Dram
       personality: asString(raw.personality) || undefined,
       wardrobeDefault:
         asString(raw.wardrobeDefault) || asString(raw.wardrobe_default) || undefined,
+      ...(imagePrompt ? { imagePrompt } : {}),
       voiceNotes: asString(raw.voiceNotes) || asString(raw.voice_notes) || undefined,
       relationships: Array.isArray(raw.relationships)
         ? raw.relationships
@@ -368,6 +371,7 @@ export function mergeDramaExtractIntoLibrary(
           id: old.id,
           imageNodeId: old.imageNodeId,
           imageUrl: old.imageUrl,
+          ...(oldCharacter.imagePrompt ? { imagePrompt: oldCharacter.imagePrompt } : {}),
           ...('referenceImages' in old ? {
             referenceImages: oldCharacter.referenceImages,
             primaryReferenceImageId: oldCharacter.primaryReferenceImageId,

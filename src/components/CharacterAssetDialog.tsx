@@ -10,6 +10,7 @@ import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, generateId } from '../store/useAppStore';
 import { normalizeAssetKey } from '../services/dramaAssetExtract';
+import { resolveCharacterImagePrompt } from '../services/dramaAssetPrompt';
 import { generateCharacterVoicePrompt } from '../services/characterVoicePrompt';
 import { clamp } from '../utils/num';
 import { canonicalXiaohongshuReferenceUrl } from '../utils/xiaohongshuReferenceUrl';
@@ -20,7 +21,7 @@ import {
   saveBinaryToProjectData,
 } from '../services/fileService';
 import { isTauriEnv } from '../services/fs/core';
-import { MAX_CHARACTER_REFERENCE_IMAGES } from '../types/dramaAssets';
+import { MAX_CHARACTER_IMAGE_PROMPT_LENGTH, MAX_CHARACTER_REFERENCE_IMAGES, normalizeCharacterImagePrompt } from '../types/dramaAssets';
 import type {
   CharacterCropRect,
   CharacterReferenceImage,
@@ -60,6 +61,7 @@ const MAX_CHARACTER_VOICE_CLIPS = 16;
 function cloneCharacter(character: DramaCharacter): DramaCharacter {
   return {
     ...character,
+    imagePrompt: normalizeCharacterImagePrompt(character.imagePrompt),
     relationships: character.relationships?.map((relationship) => ({ ...relationship })),
     referenceImages: character.referenceImages?.map((reference) => ({ ...reference })) ?? [],
     voiceClips: character.voiceClips?.map((clip) => ({ ...clip })) ?? [],
@@ -190,6 +192,7 @@ interface CharacterAssetEditorDialogProps {
   scope: CharacterLibraryScope;
   character: DramaCharacter | null;
   initialReferenceId?: string | null;
+  focusImagePrompt?: boolean;
   onClose: () => void;
   onSaved: (characterId: string) => void;
 }
@@ -199,6 +202,7 @@ function CharacterAssetEditorDialog({
   scope,
   character,
   initialReferenceId,
+  focusImagePrompt = false,
   onClose: closeEditor,
   onSaved,
 }: CharacterAssetEditorDialogProps) {
@@ -570,6 +574,11 @@ function CharacterAssetEditorDialog({
       showToast(t('请填写角色名称'), 'error');
       return;
     }
+    const imagePrompt = normalizeCharacterImagePrompt(draft.imagePrompt);
+    if (draft.imagePrompt?.trim() && !imagePrompt) {
+      showToast(t('请填写有效的生成提示词'), 'error');
+      return;
+    }
     try { assertEditorCurrent(); }
     catch (error) {
       showToast(error instanceof Error ? error.message : t('角色保存失败，请重试'), 'error');
@@ -584,6 +593,7 @@ function CharacterAssetEditorDialog({
     const payload = {
       ...draft,
       name,
+      imagePrompt,
       key: normalizeAssetKey(name),
       referenceImages: references,
       primaryReferenceImageId: primaryReference?.id,
@@ -647,7 +657,7 @@ function CharacterAssetEditorDialog({
           <label className="character-field character-field-wide">
             <span>{t('角色名称')}</span>
             <input
-              autoFocus
+              autoFocus={!focusImagePrompt}
               value={draft.name}
               onChange={(event) => patchDraft({ name: event.target.value })}
               placeholder={t('例如：沈砚')}
@@ -685,6 +695,17 @@ function CharacterAssetEditorDialog({
               onChange={(event) => patchDraft({ visualNotes: event.target.value })}
               rows={2}
               placeholder={t('发型、五官、体态、服饰等稳定视觉特征')}
+            />
+          </label>
+          <label className="character-field character-field-wide">
+            <span>{t('角色生图提示词')}</span>
+            <textarea
+              autoFocus={focusImagePrompt}
+              value={draft.imagePrompt ?? (draft.name.trim() ? resolveCharacterImagePrompt(draft) : '')}
+              onChange={(event) => patchDraft({ imagePrompt: event.target.value })}
+              maxLength={MAX_CHARACTER_IMAGE_PROMPT_LENGTH}
+              rows={5}
+              placeholder={t('留空保存后，根据角色资料自动组合提示词')}
             />
           </label>
           <label className="character-field character-field-wide">

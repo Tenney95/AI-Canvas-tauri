@@ -48,7 +48,7 @@ type MediaKind = DramaAssetTransferMedia['kind'];
 const BASE_KEYS = ['id', 'kind', 'name', 'key', 'summary', 'visualNotes', 'storyRole', 'importance', 'firstSeen',
   'appearances', 'imageUrl', 'confirmed', 'createdAt', 'updatedAt', 'source'];
 const CHARACTER_KEYS = ['libraryOrder', 'aliases', 'identity', 'ageBand', 'gender', 'personality', 'relationships',
-  'wardrobeDefault', 'voiceNotes', 'referenceImages', 'primaryReferenceImageId', 'avatarReferenceImageId', 'avatarCrop',
+  'wardrobeDefault', 'imagePrompt', 'voiceNotes', 'referenceImages', 'primaryReferenceImageId', 'avatarReferenceImageId', 'avatarCrop',
   'voiceClips', 'primaryVoiceClipId', 'actions', 'weaponIds'];
 const VISUAL_KEYS = ['referenceImages', 'primaryReferenceImageId'];
 const SCENE_KEYS = ['placeType', 'timeOfDay', 'atmosphere', 'spatialNotes'];
@@ -208,7 +208,7 @@ function readAssets(value: unknown, context: ReadContext): DramaAsset[] {
       } else if (asset.primaryReferenceImageId !== undefined) invalid('主参考图指针无效');
       return asset;
     }
-    textFields(asset, ['identity'], ['ageBand', 'gender', 'personality', 'wardrobeDefault', 'voiceNotes']);
+    textFields(asset, ['identity'], ['ageBand', 'gender', 'personality', 'wardrobeDefault', 'imagePrompt', 'voiceNotes']);
     if (asset.weaponIds !== undefined) {
       const weaponIds = list(asset.weaponIds, MAX_CHARACTER_WEAPONS).map(id);
       if (new Set(weaponIds).size !== weaponIds.length) invalid('武器绑定身份重复');

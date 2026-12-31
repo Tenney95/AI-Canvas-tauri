@@ -68,6 +68,48 @@ beforeEach(() => {
 });
 
 describe('全剧剧本资产提取', () => {
+  it('同一次角色提取生成可直接生图的提示词，预览后原样入库', async () => {
+    const imagePrompt = '林夏，黑色齐耳发，墨蓝棉外套，单人全身自然站立，灰白背景，柔和侧光。';
+    generateText.mockResolvedValue(JSON.stringify({ kind: 'character', items: [
+      { name: '林夏', visualNotes: '齐耳发', imagePrompt },
+    ] }));
+    const result = await extractSeriesAssetsFromFullScript({
+      kind: 'character', seriesId: 'series-1', projectId: 'episode-1',
+    });
+    expect(generateText).toHaveBeenCalledTimes(1);
+    const prompt = generateText.mock.calls[0][0].prompt;
+    expect(prompt).toContain('"imagePrompt"');
+    expect(prompt).toContain('单人全身');
+    expect(prompt).not.toContain('不要生图提示词');
+    expect(result.assets[0]).toMatchObject({ name: '林夏', imagePrompt, visualNotes: '齐耳发' });
+    expect(importDramaAssets).not.toHaveBeenCalled();
+    await commitSeriesAssetCandidates(result, [result.assets[0].id]);
+    expect(importDramaAssets.mock.calls[0][0]).toEqual([expect.objectContaining({ imagePrompt })]);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('缺失、空白或错误类型按各自档案回退，不污染其他角色或重复请求', async () => {
+    generateText.mockResolvedValue(JSON.stringify({ kind: 'character', items: [
+      { name: '甲', visualNotes: '短黑发' },
+      { name: '乙', imagePrompt: '   ', wardrobeDefault: '蓝衬衣' },
+      { name: '丙', imagePrompt: { text: '无效' }, identity: '木匠' },
+      { name: '丁', image_prompt: '  丁，正面全身，白色长裙。  ' },
+    ] }));
+    const result = await extractSeriesAssetsFromFullScript({
+      kind: 'character', seriesId: 'series-1', projectId: 'episode-1',
+    });
+    const prompts = result.parsed.characters.map((item) => item.imagePrompt);
+    expect(prompts[0]).toContain('短黑发');
+    expect(prompts[1]).toContain('蓝衬衣');
+    expect(prompts[2]).toContain('木匠');
+    expect(prompts[3]).toBe('丁，正面全身，白色长裙。');
+    expect(prompts.join('')).not.toContain('[object Object]');
+    expect(generateText).toHaveBeenCalledTimes(1);
+    for (const kind of ['scene', 'prop'] as const) {
+      expect(buildSeriesAssetExtractionPrompt(kind, fullScript)).not.toContain('imagePrompt');
+    }
+  });
+
   it.each(['apimart', 'volcengine'])('仅隐藏 %s 文本节点菜单时，分集和全剧仍优先使用项目指定的文本型号', async (provider) => {
     const ref = provider + '/qa-text';
     const update = (enabled: boolean) => useAppStore.setState(({ projects, config }) => ({
