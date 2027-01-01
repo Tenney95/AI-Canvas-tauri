@@ -325,12 +325,12 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
       </div>
       </div>
 
-      {/* 画布多 Agent 14 平台专属矢量吉祥物展柜 */}
+      {/* 和画布节点共用角色与表情，放大后便于查看材质和转头效果。 */}
       <div className="ui-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-canvas-border px-4 py-3">
           <div className="flex items-center gap-2">
             <h3 className="ui-card__title">画布多 Agent 平台吉祥物（14 平台独立角色）</h3>
-            <span className="ui-badge ui-badge--primary">纯矢量 SVG</span>
+            <span className="ui-badge ui-badge--primary">3D Canvas</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-canvas-text-secondary">主 Agent 皇冠</span>
@@ -357,17 +357,19 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-7">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
             {AGENT_PLATFORMS.map((platform) => (
               <div
                 key={platform}
-                className="flex flex-col items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-surface/60 px-2 py-3 text-center"
+                className="flex min-w-0 flex-col items-center gap-1.5 rounded-xl border border-canvas-border bg-canvas-surface/60 px-2 py-3 text-center"
               >
                 <PlatformMascot
                   platform={platform}
                   pose={agentPose}
-                  size={44}
+                  size={80}
                   isLead={agentLead}
+                  theme={theme}
+                  reduceMotion={reduceMotion}
                 />
                 <span className="text-[11px] font-medium text-canvas-text truncate max-w-full">
                   {getCanvasAgentPlatformDisplayName(platform)}

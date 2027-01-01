@@ -1,23 +1,5 @@
-/**
- * platformMascots — 面向画布多 Agent 节点的 14 平台专属原创矢量 SVG 吉祥物体系。
- *
- * 每个平台拥有独立可辨识的角色剪影（原创精致矢量绘制，不依赖 WebGL 上下文）：
- * - claude-code     : 暖陶土色像素方块小爪精灵（Claw'd 致敬剪影）
- * - codex-app-server: 青绿六瓣花结机甲小圆灵
- * - antigravity-acp : 极光紫悬浮星环失重宇航员
- * - cursor-acp      : 霓虹青 3D 棱镜光标方块怪
- * - copilot-acp     : 深海蓝飞行护目镜章鱼猫
- * - kimi-acp        : 弯月星灵小月芽
- * - doubao-acp      : 元气双芽萌豆小精灵
- * - workbuddy-acp   : 腾讯蓝工牌小企鹅
- * - opencode-acp    : 复古终端像素小电视
- * - cline-acp       : 琥珀齿轮双目机械小机器人
- * - deepseek        : 深海喷水小蓝鲸
- * - minimax         : 珊瑚红耳机声波小灵兽
- * - qwen            : 紫曜星芒尖耳星灵
- * - ai-canvas       : AI Canvas 标志性翘尾小黑猫
- */
-import { memo } from 'react';
+/** 平台角色在可见时才加载 3D 模型。首帧、性能模式和不支持 WebGL 的环境沿用矢量图。 */
+import { memo, useEffect, useRef, useState } from 'react';
 import type {
   CanvasAgentMascotPlatform,
   CanvasAgentMascotPose,
@@ -29,6 +11,8 @@ interface PlatformMascotProps {
   size?: number;
   isLead?: boolean;
   className?: string;
+  theme?: 'light' | 'dark';
+  reduceMotion?: boolean;
 }
 
 interface EyeStyle {
@@ -399,21 +383,12 @@ function MascotCharacter({
         </g>
       );
 
-    default:
-      // AI Canvas 标志性翘尾小黑猫（呼应应用内置黑色小猫吉祥物：尖猫耳 + 翘尾巴 + 明亮金眸）
+    case 'ai-canvas':
       return (
-        <g className="agent-mascot__character">
-          {/* 俏皮上翘小猫尾 */}
-          <path d="M29.4 26.8c3.6-.2 5.8-3.4 5.2-7.8-.2-1.8.8-3.4 2.2-3.4" fill="none" stroke="#18181b" strokeWidth="2.8" strokeLinecap="round" />
-          <path d="M29.4 26.8c3.6-.2 5.8-3.4 5.2-7.8-.2-1.8.8-3.4 2.2-3.4" fill="none" stroke="var(--mascot-accent)" strokeWidth="0.9" strokeLinecap="round" opacity="0.55" />
-          {/* 小黑猫头身 + 尖耳朵 */}
-          <path d="M11.6 14.8L9.6 8.2l6.2 3.8c1.4-.4 2.8-.6 4.2-.6s2.8.2 4.2.6l6.2-3.8-2 6.6c1.8 1.9 2.8 4.4 2.8 7 0 5.6-4.8 9.8-11.2 9.8S8.8 27.4 8.8 21.8c0-2.6 1-5.1 2.8-7z" fill="#18181b" stroke="var(--mascot-accent)" strokeWidth="1.35" strokeLinejoin="round" />
-          {/* 粉嫩内耳 */}
-          <polygon points="11.6,10.6 14.6,12.5 12.2,14.2" fill="#f472b6" opacity="0.55" />
-          <polygon points="28.4,10.6 25.4,12.5 27.8,14.2" fill="#f472b6" opacity="0.55" />
-          {/* 灵动金眸与粉小鼻 */}
-          <CharacterEyes pose={pose} style={{ cx1: 15.6, cx2: 24.4, cy: 21.4, color: '#fbbf24', spark: '#ffffff', mouthY: 25.4 }} />
-          <polygon points="19.2,23.2 20.8,23.2 20,24.2" fill="#fb7185" />
+        <g className="agent-mascot__character" fill="var(--theme-text)">
+          <circle cx="20" cy="20" r="13" />
+          <circle cx="20" cy="20" r="13.25" fill="none" stroke="var(--theme-text)" strokeWidth="1.8" strokeDasharray="0.55 0.7" />
+          <CharacterEyes pose={pose} style={{ cx1: 17.2, cx2: 22.8, cy: 20, color: 'var(--theme-card)' }} />
         </g>
       );
   }
@@ -469,18 +444,80 @@ function PlatformMascot({
   size = 34,
   isLead = false,
   className = '',
+  theme,
+  reduceMotion = false,
 }: PlatformMascotProps) {
+  const slotRef = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const host = slotRef.current;
+    if (!host?.ownerDocument || typeof IntersectionObserver === 'undefined') return;
+    const visibility = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
+      rootMargin: '64px',
+    });
+    visibility.observe(host);
+    return () => visibility.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const host = slotRef.current;
+    if (!host || !visible || typeof WebGL2RenderingContext === 'undefined') return;
+    const root = host.ownerDocument.documentElement;
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let revision = 0;
+    let release: (() => void) | undefined;
+
+    const refresh = () => {
+      const current = ++revision;
+      release?.();
+      release = undefined;
+      if (root.hasAttribute('data-performance-mode')) return;
+      void import('./platformMascotScene').then(({ mountPlatformCanvas }) => {
+        if (revision !== current) return;
+        const colors = getComputedStyle(host);
+        release = mountPlatformCanvas(host, {
+          platform,
+          pose,
+          isLead,
+          dark: (theme ?? root.dataset.theme) !== 'light',
+          accent: colors.getPropertyValue('--mascot-accent').trim(),
+          gold: colors.getPropertyValue('--accent-amber').trim(),
+        }, size, reduceMotion || media.matches || root.dataset.appearanceMotion === 'reduced');
+      }).catch(() => {
+        // 首帧失败就保留矢量角色，不能挡住画布操作。
+      });
+    };
+
+    refresh();
+    const appearance = new MutationObserver(refresh);
+    appearance.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-performance-mode', 'data-appearance-motion'],
+    });
+    media.addEventListener('change', refresh);
+    return () => {
+      revision++;
+      appearance.disconnect();
+      media.removeEventListener('change', refresh);
+      release?.();
+    };
+  }, [visible, platform, pose, isLead, size, theme, reduceMotion]);
+
   return (
     <span
-      className={`agent-mascot agent-mascot--${pose} ${className}`}
+      className={`agent-mascot relative ${reduceMotion ? '' : 'agent-mascot--' + pose} ${className}`}
       data-mascot-platform={platform}
       data-mascot-pose={pose}
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
-      <svg viewBox="0 0 40 40" width={size} height={size} className="agent-mascot__svg">
+      <span ref={slotRef} className="peer agent-mascot__svg absolute inset-0" />
+      <svg viewBox="0 0 40 40" width={size} height={size} className="agent-mascot__svg invisible peer-empty:visible">
         <MascotCharacter platform={platform} pose={pose} />
         {isLead && <LeadCrown />}
+      </svg>
+      <svg viewBox="0 0 40 40" className="pointer-events-none absolute inset-0 h-full w-full">
         <PoseBadge pose={pose} />
       </svg>
     </span>

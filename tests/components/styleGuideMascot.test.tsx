@@ -12,7 +12,14 @@ const fixture = vi.hoisted(() => ({
   setDirectorHat: vi.fn(),
 }));
 
-vi.mock('framer-motion', () => ({ useReducedMotion: () => false }));
+vi.mock('framer-motion', () => ({ motion: { div: 'div' }, useReducedMotion: () => false }));
+vi.mock('../../src/hooks/useMascotDrag', () => ({
+  useMascotDragForce: () => ({
+    handleDrag: vi.fn(),
+    clearDragForce: vi.fn(),
+    getDragForce: () => ({ x: 0, y: 0, active: false }),
+  }),
+}));
 vi.mock('../../src/components/shared/mascot/PacmanDownloadMascot', () => ({
   default: function PacmanDownloadMascotStub({ reduceMotion }: { reduceMotion?: boolean }) {
     return <div data-pacman-download="true" data-reduce-motion={Boolean(reduceMotion)} />;
@@ -81,6 +88,18 @@ function expectMascot(status: MascotStatus) {
     'data-mascot-loading': status === 'thinking',
   });
 }
+
+it('平台展柜包含 14 个独立角色，切换姿态和皇冠不改变上方预览', async () => {
+  const platforms = () => nodes(container).filter((item) => item.props['data-mascot-platform']);
+  expect(new Set(platforms().map((item) => item.props['data-mascot-platform'])).size).toBe(14);
+  expect(text(container)).toContain('3D Canvas');
+  await click('送信');
+  expect(platforms().every((item) => item.props['data-mascot-pose'] === 'handoff')).toBe(true);
+  const toggle = nodes(container).find((item) => item.props['aria-label'] === '主 Agent 皇冠');
+  await act(async () => { (toggle!.props.onClick as () => void)(); });
+  expect(nodes(container).filter((item) => item.props.className === 'agent-mascot__crown')).toHaveLength(14);
+  expectMascot('idle');
+});
 
 it('切换思考和重播成功状态时复用同一个吉祥物，重播先显示待机', async () => {
   expectMascot('idle');

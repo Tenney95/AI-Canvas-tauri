@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ReactFlowProvider } from '@xyflow/react';
+import { Box3, InstancedBufferGeometry, Mesh, Vector3 } from 'three';
 import {
   createDefaultCanvasAgentData,
   type CanvasAgentMascotPlatform,
@@ -12,6 +13,7 @@ import {
   upsertCanvasAgentLeadProposal,
 } from '../../src/services/canvasAgent/canvasAgentHandoffStore';
 import PlatformMascot from '../../src/components/shared/mascot/platformMascots';
+import { createPlatformModel } from '../../src/components/shared/mascot/platformMascotScene';
 import AgentNode from '../../src/components/nodes/AgentNode';
 import CanvasAgentHandoffLayer from '../../src/components/canvas/CanvasAgentHandoffLayer';
 import LeadProposalOverlay from '../../src/components/canvas/LeadProposalOverlay';
@@ -71,7 +73,7 @@ const ALL_PLATFORMS: readonly CanvasAgentMascotPlatform[] = [
 ];
 
 describe('PlatformMascot & AgentNode rendering', () => {
-  it.each(ALL_PLATFORMS)('renders lightweight SVG mascot for platform %s without WebGL', (platform) => {
+  it.each(ALL_PLATFORMS)('keeps the SVG fallback for %s during server rendering', (platform) => {
     const html = renderToStaticMarkup(
       <PlatformMascot platform={platform} pose="thinking" isLead={platform === 'claude-code'} />,
     );
@@ -81,6 +83,29 @@ describe('PlatformMascot & AgentNode rendering', () => {
     expect(html).not.toContain('<canvas');
     if (platform === 'claude-code') {
       expect(html).toContain('agent-mascot__crown');
+    }
+  });
+
+  it.each(ALL_PLATFORMS)('为 %s 创建有厚度的模型，AI Canvas 复用实例化毛束', (platform) => {
+    const model = createPlatformModel({
+      platform, pose: 'idle', isLead: false, dark: false, accent: '#10a37f', gold: '#f59e0b',
+    });
+    try {
+      model.poseAt(1, 0.6, 0.4, 0);
+      const bounds = new Box3().setFromObject(model.root).getSize(new Vector3());
+      expect(bounds.x).toBeGreaterThan(1);
+      expect(bounds.y).toBeGreaterThan(1);
+      expect(bounds.z).toBeGreaterThan(0.5);
+      const coats: InstancedBufferGeometry[] = [];
+      model.root.traverse((child) => {
+        if (child instanceof Mesh && child.geometry instanceof InstancedBufferGeometry) {
+          coats.push(child.geometry);
+        }
+      });
+      expect(coats).toHaveLength(platform === 'ai-canvas' ? 1 : 0);
+      if (platform === 'ai-canvas') expect(coats[0].getAttribute('root').count).toBeGreaterThan(1000);
+    } finally {
+      model.dispose();
     }
   });
 
