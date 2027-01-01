@@ -725,6 +725,11 @@ fn detect_candidate(spec: &ProviderSpec) -> Result<LaunchTarget, String> {
         for dir in &dirs {
             candidates.push(dir.join(spec.command));
         }
+        // Prefer a native command or npm symlink anywhere on PATH over a Windows shim.
+        #[cfg(target_os = "macos")]
+        for dir in &dirs {
+            candidates.push(dir.join(format!("{}.cmd", spec.command)));
+        }
     }
     for candidate in candidates {
         if !candidate.exists() {

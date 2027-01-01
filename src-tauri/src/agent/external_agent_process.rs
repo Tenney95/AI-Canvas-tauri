@@ -34,7 +34,7 @@ use crate::process_job::ProcessJob;
 
 const MAX_NATIVE_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_SCRIPT_BYTES: u64 = 32 * 1024 * 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const MAX_CMD_WRAPPER_BYTES: u64 = 16 * 1024;
 const MAX_STDERR_BYTES: usize = 256 * 1024;
 
@@ -421,19 +421,46 @@ fn find_node_executable(preferred_dir: Option<&Path>) -> Result<PathBuf, String>
     Err("EXTERNAL_AGENT_EXECUTABLE_REJECTED".into())
 }
 
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn local_node_cmd_entry(line: &str) -> Option<&str> {
+    // npm puts the Node invocation after "endLocal & ... &". Ignore examples in echo and REM lines.
+    let line = line.trim_start_matches('@');
+    let (mut program, mut args) = line.split_once(char::is_whitespace)?;
+    if program.eq_ignore_ascii_case("endlocal") {
+        let (_, command) = line.rsplit_once(" & ")?;
+        (program, args) = command.trim_start().split_once(char::is_whitespace)?;
+    }
+    let program = program
+        .trim_matches('"')
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    if !matches!(
+        program.as_str(),
+        "node" | "node.exe" | "%_prog%" | r"%dp0%\node.exe" | r"%~dp0\node.exe" | "%~dp0node.exe"
+    ) {
+        return None;
+    }
+    let args = args.trim_start();
+    if let Some(quoted) = args.strip_prefix('"') {
+        Some(quoted.split_once('"')?.0)
+    } else {
+        args.split_whitespace().next()
+    }
+}
+
 /// Statically parse a Windows npm/pnpm/yarn `.cmd` shim to locate the real
 /// Node.js CLI entrypoint (`.js`/`.mjs`/`.cjs` or extensionless `node_modules`
 /// bin script verified by shebang) without ever executing the `.cmd` script.
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn parse_npm_cmd_script_entry(cmd_dir: &Path, content: &str) -> Option<PathBuf> {
-    let dir_str = cmd_dir.to_string_lossy();
-    let dir_with_sep = if dir_str.ends_with('\\') || dir_str.ends_with('/') {
-        dir_str.into_owned()
-    } else {
-        format!("{dir_str}\\")
-    };
     let mut candidates = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
+        #[cfg(unix)]
+        if cmd_dir.is_absolute() {
+            candidates.extend(local_node_cmd_entry(trimmed));
+            continue;
+        }
         let upper = trimmed.to_ascii_uppercase();
         if trimmed.is_empty()
             || trimmed.starts_with("::")
@@ -460,28 +487,46 @@ pub fn parse_npm_cmd_script_entry(cmd_dir: &Path, content: &str) -> Option<PathB
             }
         }
     }
-    let expand_candidate = |raw: &str| -> PathBuf {
-        let expanded = raw
-            .replace("%dp0%\\", &dir_with_sep)
-            .replace("%dp0%/", &dir_with_sep)
-            .replace("%dp0%", &dir_with_sep)
-            .replace("%~dp0\\", &dir_with_sep)
-            .replace("%~dp0/", &dir_with_sep)
-            .replace("%~dp0", &dir_with_sep)
-            .replace("%DP0%\\", &dir_with_sep)
-            .replace("%DP0%/", &dir_with_sep)
-            .replace("%DP0%", &dir_with_sep);
-        let candidate_path = PathBuf::from(expanded);
-        if candidate_path.is_absolute() {
-            candidate_path
+    let windows_absolute = |path: &str| {
+        let bytes = path.as_bytes();
+        path.starts_with(r"\\")
+            || path.starts_with("//")
+            || (bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/'))
+    };
+    let expand_candidate = |raw: &str| -> Option<PathBuf> {
+        let entry = if raw.get(..5).is_some_and(|prefix| {
+            prefix.eq_ignore_ascii_case("%dp0%") || prefix.eq_ignore_ascii_case("%~dp0")
+        }) {
+            raw[5..].trim_start_matches(['\\', '/'])
         } else {
-            cmd_dir.join(candidate_path)
+            raw
+        };
+        #[cfg(unix)]
+        if cmd_dir.is_absolute() {
+            // Translate the shim's path only. The local directory may itself contain a backslash.
+            if entry.starts_with('\\') || entry.starts_with("//") || entry.contains([':', '%']) {
+                return None;
+            }
+            return Some(cmd_dir.join(entry.replace('\\', "/")));
         }
+        // A Windows path still has Windows separators when parsed on a Mac.
+        if windows_absolute(entry) {
+            return Some(PathBuf::from(entry));
+        }
+        let dir = cmd_dir.to_string_lossy();
+        if !cfg!(windows) && windows_absolute(&dir) {
+            let base = dir.trim_end_matches(['\\', '/']);
+            return Some(PathBuf::from(format!(r"{base}\{entry}")));
+        }
+        Some(cmd_dir.join(entry))
     };
     for raw in &candidates {
         let lower = raw.to_ascii_lowercase();
         if lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs") {
-            return Some(expand_candidate(raw));
+            return expand_candidate(raw);
         }
     }
     for raw in &candidates {
@@ -493,7 +538,7 @@ pub fn parse_npm_cmd_script_entry(cmd_dir: &Path, content: &str) -> Option<PathB
         .iter()
         .any(|ext| lower.ends_with(ext));
         if in_node_modules && !forbidden_ext && !lower.ends_with('\\') && !lower.ends_with('/') {
-            return Some(expand_candidate(raw));
+            return expand_candidate(raw);
         }
     }
     None
@@ -505,8 +550,8 @@ pub fn resolve_launch_target(path: &Path) -> Result<LaunchTarget, String> {
         return Err("EXTERNAL_AGENT_EXECUTABLE_REJECTED".into());
     }
 
-    // Windows npm `.cmd` shim: resolve statically to locked `node.exe` + entry `.js`.
-    #[cfg(windows)]
+    // Read the wrapper as data and run the verified entry with the local Node binary.
+    #[cfg(any(windows, target_os = "macos"))]
     if path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1069,5 +1114,87 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         let dir = Path::new(r"C:\tools");
         let shim = "@ECHO off\r\ncalc.exe %*\r\n";
         assert!(parse_npm_cmd_script_entry(dir, shim).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_cmd_entries_relative_to_the_local_bin_directory() {
+        let dir = Path::new("/Users/demo/CLI tools/bin");
+        for (entry, expected) in [
+            (r"%dp0%\node_modules\demo\cli.js", "node_modules/demo/cli.js"),
+            (
+                r"%~dp0node_modules\demo/bin/run.cjs",
+                "node_modules/demo/bin/run.cjs",
+            ),
+            (
+                r"%DP0%/node_modules\demo\bin\cli",
+                "node_modules/demo/bin/cli",
+            ),
+            (r".\lib\my tool.mjs", "lib/my tool.mjs"),
+        ] {
+            let shim = format!(r#"node "{entry}" %*"#);
+            assert_eq!(
+                parse_npm_cmd_script_entry(dir, &shim),
+                Some(dir.join(expected))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_comments_and_examples_when_locating_the_node_command() {
+        let dir = Path::new("/opt/homebrew/bin");
+        let shim = r#"@REM "old.js"
+echo "example.js"
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\node_modules\demo\cli.js" %*
+"#;
+        assert_eq!(
+            parse_npm_cmd_script_entry(dir, shim),
+            Some(dir.join("node_modules/demo/cli.js"))
+        );
+        assert!(parse_npm_cmd_script_entry(dir, r#"other.exe "example.js""#).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_unmapped_windows_paths_in_a_local_cmd_shim() {
+        let dir = Path::new("/opt/homebrew/bin");
+        for entry in [r"C:\npm\cli.js", r"\\host\share\cli.js", r"%APPDATA%\cli.js"] {
+            let shim = format!(r#"node "{entry}" %*"#);
+            assert_eq!(parse_npm_cmd_script_entry(dir, &shim), None);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_cmd_registration_locks_node_and_the_entry_script() {
+        let nonce = u128::from_le_bytes(crate::secure_random::random_bytes().unwrap());
+        let dir = std::env::temp_dir().join(format!("npm shim-{nonce:x}"));
+        fs::create_dir(&dir).unwrap();
+        let node = dir.join("node");
+        let shim = dir.join("demo.cmd");
+        let script = dir.join("node_modules/demo/bin/cli");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        // A Mach-O header is enough for the fixture. This test never starts a process.
+        fs::write(&node, [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
+        fs::write(&shim, r#"node "%dp0%\node_modules\demo\bin\cli" %*"#).unwrap();
+        fs::write(&script, "#!/usr/bin/env node\n").unwrap();
+
+        let target = resolve_launch_target(&shim).unwrap();
+        let LaunchTarget::NodeScript {
+            node_executable,
+            script_path,
+            ..
+        } = &target
+        else {
+            panic!("expected a Node script");
+        };
+        assert_eq!(node_executable, &node.canonicalize().unwrap());
+        assert_eq!(script_path, &script.canonicalize().unwrap());
+        verify_launch_target(&target).unwrap();
+        fs::write(&script, "#!/bin/sh\n").unwrap();
+        assert!(verify_launch_target(&target).is_err());
+        assert!(resolve_launch_target(&shim).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
