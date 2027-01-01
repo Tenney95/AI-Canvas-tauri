@@ -97,6 +97,36 @@ async function renderMascot(position?: { x: number; y: number }) {
   };
 }
 
+it('毛发受力随拖速变化，斜拖限速保留方向，停住和松手都能卸力', async () => {
+  const { current } = await renderMascot();
+  const drag = current();
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  const event = {} as PointerEvent;
+  const sample = (x: number, y: number) => ({
+    velocity: { x, y },
+    point: { x: 0, y: 0 },
+    delta: { x: 0, y: 0 },
+    offset: { x: 0, y: 0 },
+  });
+  try {
+    drag.handleDragStart();
+    drag.handleDrag(event, sample(350, 0));
+    expect(drag.getDragForce()).toEqual({ x: 0.5, y: 0, active: true });
+    drag.handleDrag(event, sample(-1200, 900));
+    expect(drag.getDragForce()).toEqual({ x: -0.8, y: 0.6, active: true });
+    now.mockReturnValue(200);
+    expect(drag.getDragForce()).toEqual({ x: 0, y: 0, active: false });
+
+    drag.handleDrag(event, sample(0, -700));
+    expect(drag.getDragForce().y).toBe(-1);
+    drag.handleDragEnd(event, sample(0, -700));
+    expect(drag.getDragForce()).toEqual({ x: 0, y: 0, active: false });
+    expect(state.saveConfig).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+  }
+});
+
 it('把拖动边界和已存比例放在同一坐标系，缩窗、隐藏重显和极小窗口都不改保存值', async () => {
   const { current, resize, show } = await renderMascot({ x: 0.25, y: 0.75 });
   const verify = (right: number, bottom: number) => {

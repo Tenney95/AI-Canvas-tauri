@@ -10,7 +10,7 @@
  * 形状构造：眼睛被看成「一条会弯曲的眼睑中心线 + 沿线的椭圆开口」。
  * 中心线给出弧度与倾斜，开口的 sqrt(1 - t²) 让两端自然收成尖角。
  */
-import { Color } from 'three';
+import type { Color, Object3D, Vector4 } from 'three';
 
 /** 眼型的五个连续参数，全部可以在表情之间插值。 */
 export interface EyeShapeParams {
@@ -65,15 +65,22 @@ export const EYE_PLANE_HEIGHT = 1.62;
 
 export const EYE_VERTEX_SHADER = /* glsl */ `
 varying vec2 vLocal;
+varying mat3 vEyeBasis;
+varying vec3 vView;
 
 void main() {
   vLocal = position.xy;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vEyeBasis = normalMatrix;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vView = -mv.xyz;
+  gl_Position = projectionMatrix * mv;
 }
 `;
 
 export const EYE_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
+#include <common>
+#include <lights_pars_begin>
 
 uniform vec3 uColor;
 uniform float uOpacity;
@@ -84,18 +91,23 @@ uniform float uWidth;
 uniform float uHeight;
 
 varying vec2 vLocal;
+varying mat3 vEyeBasis;
+varying vec3 vView;
 
 const float BASE_HALF_WIDTH = ${BASE_HALF_WIDTH};
 const float BASE_HALF_HEIGHT = ${BASE_HALF_HEIGHT};
 const float LID_THICKNESS = ${EYE_LID_HALF_THICKNESS};
 
+float lidCenter(float x, float halfW) {
+  float t = clamp(x / halfW, -1.0, 1.0);
+  float arch = max(1.0 - t * t, 0.0);
+  return (uCurve * arch + uSlant * 0.16 * t) * BASE_HALF_HEIGHT;
+}
+
 /** 眼睛的距离场：负为内部，正为外部。 */
 float eyeDistance(vec2 p) {
   float halfW = BASE_HALF_WIDTH * max(uWidth, 0.001);
-  float t = clamp(p.x / halfW, -1.0, 1.0);
-  // 眼睑中心线：curve 给眉眼弧度，轻度 slant 给内外眼角自然起伏
-  float arch = max(1.0 - t * t, 0.0);
-  float center = (uCurve * arch + uSlant * 0.16 * t) * BASE_HALF_HEIGHT;
+  float center = lidCenter(p.x, halfW);
   float openH = uOpen * uHeight * BASE_HALF_HEIGHT;
   float halfH = openH + LID_THICKNESS;
   // 圆角半径参考原胶囊：r = min(w, h * 0.6)，这样睁眼时两端是圆的，
@@ -123,7 +135,35 @@ void main() {
   // 透明像素直接丢弃：眼睛是贴在球面上的平面，
   // 不丢弃会与球体、绒毛争抢透明排序并产生边缘脏边
   if (alpha < 0.01) discard;
-  gl_FragColor = vec4(uColor, alpha);
+  // 在眼型内部还原胶囊的曲面法线，转头时反光就会沿着眼睛移动。
+  float halfW = BASE_HALF_WIDTH * uWidth;
+  float halfH = BASE_HALF_HEIGHT * uOpen * uHeight + LID_THICKNESS;
+  float cap = min(halfW, halfH * 0.6);
+  vec2 p = vec2(vLocal.x, vLocal.y - lidCenter(vLocal.x, halfW));
+  vec2 xy = vec2(p.x / halfW, (p.y - clamp(p.y, cap - halfH, halfH - cap)) / cap);
+  vec3 N = normalize(vEyeBasis * vec3(xy, sqrt(max(0., 1. - dot(xy, xy)))));
+  vec3 V = normalize(vView);
+  vec3 light = ambientLightColor;
+  vec3 gloss = vec3(0.);
+  #if NUM_HEMI_LIGHTS > 0
+    for (int i = 0; i < NUM_HEMI_LIGHTS; i++)
+      light += getHemisphereLightIrradiance(hemisphereLights[i], N);
+  #endif
+  #if NUM_DIR_LIGHTS > 0
+    for (int i = 0; i < NUM_DIR_LIGHTS; i++) {
+      vec3 L = directionalLights[i].direction;
+      vec3 power = directionalLights[i].color;
+      light += power * max(0., dot(N, L));
+      float glint = max(0., dot(N, normalize(L + V)));
+      gloss += power * (0.035 * pow(glint, 22.) + 0.38 * pow(glint, 150.));
+    }
+  #endif
+  // 和官网一样留一个小亮点。闭眼时让反光消失，保留清楚的眼睑线。
+  float fleck = length(p - vec2(-0.31 * halfW, 0.71 * halfH));
+  float highlight = 1. - smoothstep(0.08 * halfW, 0.2 * halfW + aa, fleck);
+  vec3 enamel = uColor * light * RECIPROCAL_PI + gloss + vec3(highlight);
+  gl_FragColor = vec4(mix(uColor, enamel, smoothstep(0.22, 0.82, uOpen)), alpha);
+  #include <colorspace_fragment>
 }
 `;
 
@@ -166,6 +206,22 @@ export function applyEyeShape(uniforms: EyeUniforms, shape: EyeShapeParams): voi
   uniforms.uSlant.value = clamp(shape.slant, EYE_PARAM_LIMITS.slant.min, EYE_PARAM_LIMITS.slant.max);
   uniforms.uWidth.value = clamp(shape.width, EYE_PARAM_LIMITS.width.min, EYE_PARAM_LIMITS.width.max);
   uniforms.uHeight.value = clamp(shape.height, EYE_PARAM_LIMITS.height.min, EYE_PARAM_LIMITS.height.max);
+}
+
+/** 毛发只需要眼型的外轮廓。弯月眼的中心会抬高，斜眼则要给眼角留出空间。 */
+export function updateEyeSocket(socket: Vector4, eye: Object3D, uniforms: EyeUniforms): void {
+  const arch = uniforms.uCurve.value * BASE_HALF_HEIGHT;
+  const halfWidth = BASE_HALF_WIDTH * uniforms.uWidth.value;
+  const halfHeight = BASE_HALF_HEIGHT * uniforms.uOpen.value * uniforms.uHeight.value
+    + EYE_LID_HALF_THICKNESS + Math.abs(arch) / 2
+    + Math.abs(uniforms.uSlant.value) * 0.16 * BASE_HALF_HEIGHT;
+  const tilt = Math.abs(Math.sin(eye.rotation.z));
+  socket.set(
+    eye.position.x,
+    eye.position.y + arch * eye.scale.y / 2,
+    (halfWidth + tilt * halfHeight) * eye.scale.x,
+    (halfHeight + tilt * halfWidth) * eye.scale.y,
+  );
 }
 
 /**

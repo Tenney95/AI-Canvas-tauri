@@ -1,6 +1,7 @@
 /** UI Kit 内的真实吉祥物预览；仅在预览区域可见时加载并挂载 WebGL。 */
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { useReducedMotion } from 'framer-motion';
+import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { useMascotDragForce } from '../../hooks/useMascotDrag';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import type { MascotHandle, MascotStatus } from '../shared/mascot/Mascot';
 import { MASCOT_CLIPS, type MascotClipId } from '../shared/mascot/mascotClips';
@@ -69,6 +70,7 @@ const CLIP_CHOICES: readonly PreviewChoice[] = [
 const DEMO_CHOICES = [...STATUS_CHOICES, ...CLIP_CHOICES];
 
 interface MascotPlaybackProps {
+  stageRef: RefObject<HTMLDivElement | null>;
   choice: PreviewChoice;
   playbackId: number;
   pokeId: number;
@@ -77,8 +79,9 @@ interface MascotPlaybackProps {
 }
 
 /** 随 Mascot 一起放在 Suspense 内，复用同一个 WebGL 实例，切换表情走弹簧丝滑过渡。 */
-function MascotPlayback({ choice, playbackId, pokeId, theme, reduceMotion }: MascotPlaybackProps) {
+function MascotPlayback({ stageRef, choice, playbackId, pokeId, theme, reduceMotion }: MascotPlaybackProps) {
   const handleRef = useRef<MascotHandle | null>(null);
+  const { handleDrag, getDragForce, clearDragForce } = useMascotDragForce();
   const lastPokeIdRef = useRef(pokeId);
   const [readyReaction, setReadyReaction] = useState<number>();
   const isDownload = choice.kind === 'download';
@@ -109,13 +112,25 @@ function MascotPlayback({ choice, playbackId, pokeId, theme, reduceMotion }: Mas
   }
 
   return (
-    <Mascot
-      handleRef={handleRef}
-      theme={theme}
-      status={status}
-      loading={status === 'thinking'}
-      reduceMotion={reduceMotion}
-    />
+    <motion.div
+      className={reduceMotion ? 'h-full w-full' : 'h-full w-full cursor-grab touch-none active:cursor-grabbing'}
+      drag={!reduceMotion}
+      dragConstraints={stageRef}
+      dragElastic={0}
+      dragMomentum={false}
+      dragSnapToOrigin
+      onDrag={handleDrag}
+      onDragEnd={clearDragForce}
+    >
+      <Mascot
+        handleRef={handleRef}
+        theme={theme}
+        status={status}
+        loading={status === 'thinking'}
+        reduceMotion={reduceMotion}
+        getDragForce={getDragForce}
+      />
+    </motion.div>
   );
 }
 
@@ -238,6 +253,7 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
             <LazyLoadBoundary label="吉祥物预览">
               <Suspense fallback={<p className="text-center text-xs text-canvas-text-muted">正在加载吉祥物…</p>}>
                 <MascotPlayback
+                  stageRef={stageRef}
                   choice={choice}
                   playbackId={playbackId}
                   pokeId={pokeId}

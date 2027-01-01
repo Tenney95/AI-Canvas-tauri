@@ -1,7 +1,7 @@
 /**
  * Mascot — Three.js 吉祥物
  *
- * 一个带短绒毛的柔和圆球，会自然眨眼，眼睛跟随鼠标方向，
+ * 一只蓬松的毛球，会自然眨眼，眼睛跟随鼠标方向，
  * 鼠标悬浮在球体上时整体高亮。
  *
  * 待机时有小动作：光标静止一会儿后自主张望、偶尔歪头、偶尔二连眨或眨单眼，
@@ -17,6 +17,7 @@
  */
 import { useEffect, useRef, type RefObject } from 'react';
 import { gsap } from 'gsap';
+import { createMascotFur } from './mascotFur';
 import { createOrbitRibbons, type OrbitRibbons } from './mascotOrbitRibbons';
 import {
   BLINK_DURATION,
@@ -47,6 +48,7 @@ import {
   EYE_VERTEX_SHADER,
   applyEyeShape,
   createEyeUniforms,
+  updateEyeSocket,
   type EyeUniforms,
 } from './mascotEyeShader';
 import {
@@ -79,14 +81,15 @@ import {
   WebGLRenderer,
   HemisphereLight,
   DirectionalLight,
-  AmbientLight,
   BackSide,
   Group,
   MeshPhysicalMaterial,
+  MeshStandardMaterial,
   ShaderMaterial,
+  UniformsLib,
+  UniformsUtils,
   Color,
   Mesh,
-  InstancedMesh,
   SphereGeometry,
   CylinderGeometry,
   TorusGeometry,
@@ -100,21 +103,20 @@ import {
   Vector2,
   Raycaster,
   MathUtils,
-  Matrix4,
-  DataTexture,
-  RGBAFormat,
-  UnsignedByteType,
-  RepeatWrapping,
-  LinearFilter,
 } from 'three';
 
 /* ── 可调参数 ── */
-const SPHERE_RADIUS = 1;
+// 官网 createPuff 以含绒毛的半径为 1。这里按应用相机的取景等比缩放。
+const FUR_RADIUS = 1.22;
+const SPHERE_RADIUS = 0.812 * FUR_RADIUS;
+const CORE_SHADE = 0.64;
+const KEY_LIGHT_INTENSITY = 2.25;
+const RIM_LIGHT_INTENSITY = 2;
 const EYE_MAX_ANGLE = 0.42; // 眼睛跟随鼠标的最大偏转（弧度）
 /** 眼睛在球面上的基准位置，表情里的 offsetX / offsetY 叠加在它之上。 */
-const EYE_BASE_X = 0.225;
-const EYE_BASE_Y = 0.04;
-const EYE_SURFACE_LIFT = 0.045;
+const EYE_BASE_X = 0.193 * FUR_RADIUS;
+const EYE_BASE_Y = 0.014 * FUR_RADIUS;
+const EYE_BASE_Z = 0.937 * FUR_RADIUS;
 const HEAD_MAX_ANGLE = 0.16; // 身体比眼神慢半拍跟随，保留转头的重量感
 const FOLLOW_LERP = 0.12; // 跟随平滑系数（沿用旧手感，换算成帧率无关的速率后使用）
 const FOLLOW_RATE = rateFromLerp(FOLLOW_LERP);
@@ -135,13 +137,6 @@ const STATUS_TRANSITION_ACTIVE_MS = 320;
 const THINKING_POINTER_PRIORITY_MS = 900;
 const THINKING_GAZE_MIN_INTERVAL = 0.8;
 const THINKING_GAZE_MAX_INTERVAL = 1.4;
-const FUR_SHELL_COUNT_LARGE = 44;
-const FUR_SHELL_COUNT_COMPACT = 26;
-const FUR_COMPACT_MAX_PX = 132;
-const FUR_LENGTH = 0.2;
-const FUR_NOISE_SIZE = 256;
-const FUR_NOISE_SCALE = 3.2;
-const FUR_DRAG_BEND = 0.78;
 const FUR_DRAG_SPRING = 92;
 const FUR_DRAG_DAMPING = 10.5;
 const FUR_DRAG_REST_THRESHOLD = 0.002;
@@ -213,20 +208,16 @@ const CLIP_ACCENTS: Partial<Record<MascotClipId, {
   sleepy: { color: 0x7887b0, emissiveScale: 0, rimBoost: -0.04 },
 };
 
-const DEFAULT_RIM_COLOR = 0xa8b3ff;
+// site/scene.js 的摄影棚灯光和两款毛球，眼睛用 site/mascot.js 的釉面色。
+const DEFAULT_RIM_COLOR = 0x799eff;
+const INK = 0x171925;
+const PORCELAIN = 0xffffff;
 
 const MASCOT_PALETTE: Record<MascotTheme, {
   body: number;
   eyes: number;
   blush: number;
   emissive: number;
-  roughness: number;
-  metalness: number;
-  clearcoat: number;
-  clearcoatRoughness: number;
-  opacity: number;
-  rimLightIntensity: number;
-  furRimStrength: number;
   hoverEmissiveIntensity: number;
   hoverKeyLightIntensity: number;
   shadow: number;
@@ -235,159 +226,30 @@ const MASCOT_PALETTE: Record<MascotTheme, {
   statusRimBoost: number;
 }> = {
   dark: {
-    body: 0xedeff5,
-    eyes: 0x1a1a1f,
+    body: PORCELAIN,
+    eyes: 0x080910,
     blush: 0xff7fa2,
     emissive: 0x8a93ff,
-    roughness: 0.6,
-    metalness: 0,
-    clearcoat: 0.04,
-    clearcoatRoughness: 0.48,
-    opacity: 1,
-    rimLightIntensity: 0.45,
-    furRimStrength: 0.24,
-    hoverEmissiveIntensity: 0.28,
-    hoverKeyLightIntensity: 1.85,
+    hoverEmissiveIntensity: 0.2,
+    hoverKeyLightIntensity: 2.7,
     shadow: 0x05060b,
     shadowOpacity: 0.26,
     statusEmissiveIntensity: 0.14,
     statusRimBoost: 0.22,
   },
   light: {
-    body: 0x7e889b,
-    eyes: 0xf9fbff,
+    body: INK,
+    eyes: PORCELAIN,
     blush: 0xff7496,
     emissive: 0xa4b2cb,
-    roughness: 0.56,
-    metalness: 0.04,
-    clearcoat: 0.08,
-    clearcoatRoughness: 0.58,
-    opacity: 1,
-    rimLightIntensity: 0.62,
-    furRimStrength: 0.34,
-    hoverEmissiveIntensity: 0.14,
-    hoverKeyLightIntensity: 1.68,
+    hoverEmissiveIntensity: 0.055,
+    hoverKeyLightIntensity: 2.55,
     shadow: 0x455064,
     shadowOpacity: 0.22,
-    statusEmissiveIntensity: 0.12,
+    statusEmissiveIntensity: 0.045,
     statusRimBoost: 0.18,
   },
 };
-
-function createFurNoiseTexture() {
-  const data = new Uint8Array(FUR_NOISE_SIZE * FUR_NOISE_SIZE * 4);
-  const randomAt = (x: number, y: number, seed: number) => {
-    let value = Math.imul(x + 1, 374761393)
-      ^ Math.imul(y + 1, 668265263)
-      ^ seed;
-    value = Math.imul(value ^ (value >>> 13), 1274126177);
-    return ((value ^ (value >>> 16)) >>> 0) / 0xffffffff;
-  };
-
-  for (let y = 0; y < FUR_NOISE_SIZE; y += 1) {
-    for (let x = 0; x < FUR_NOISE_SIZE; x += 1) {
-      const offset = (y * FUR_NOISE_SIZE + x) * 4;
-      const strandSeed = randomAt(x, y, 0x51f15e);
-      const strandLength = strandSeed > 0.42
-        ? 0.58 + Math.pow(randomAt(x, y, 0x7f4a7c), 0.58) * 0.42
-        : 0;
-      const colorVariation = randomAt(x, y, 0x9e3779);
-      data[offset] = Math.round(strandLength * 255);
-      data[offset + 1] = Math.round(colorVariation * 255);
-      data[offset + 2] = 255;
-      data[offset + 3] = 255;
-    }
-  }
-
-  const texture = new DataTexture(
-    data,
-    FUR_NOISE_SIZE,
-    FUR_NOISE_SIZE,
-    RGBAFormat,
-    UnsignedByteType,
-  );
-  texture.wrapS = RepeatWrapping;
-  texture.wrapT = RepeatWrapping;
-  texture.minFilter = LinearFilter;
-  texture.magFilter = LinearFilter;
-  texture.needsUpdate = true;
-  return texture;
-}
-
-const FUR_VERTEX_SHADER = `
-uniform float uFurLength;
-uniform vec2 uDragForce;
-uniform float uTime;
-uniform float uMotionScale;
-
-varying vec2 vFurUv;
-varying vec3 vFurNormal;
-varying float vFurLayer;
-
-void main() {
-  float shellScale = 1.0;
-  vec4 shellPosition = vec4(position, 1.0);
-
-  #ifdef USE_INSTANCING
-    shellScale = length(instanceMatrix[0].xyz);
-  #endif
-
-  vFurLayer = clamp((shellScale - 1.0) / uFurLength, 0.0, 1.0);
-  vec3 furDirection = normalize(normal + vec3(0.06, -0.16, 0.0));
-  float strandHeight = length(position) * uFurLength * vFurLayer;
-  float breezePhase = uTime * 1.45 + position.y * 4.2 + position.x * 3.1;
-  vec3 breeze = vec3(sin(breezePhase), cos(breezePhase * 0.85) * 0.6, 0.0)
-    * (0.011 * uMotionScale * vFurLayer * vFurLayer);
-  vec3 dragDirection = vec3(-uDragForce.x, uDragForce.y, 0.0);
-  vec3 dragBend = dragDirection * strandHeight * vFurLayer * ${FUR_DRAG_BEND.toFixed(2)};
-  shellPosition = vec4(position + furDirection * strandHeight + dragBend + breeze, 1.0);
-  vFurUv = uv;
-  vFurNormal = normalize(normalMatrix * normal);
-  gl_Position = projectionMatrix * modelViewMatrix * shellPosition;
-}
-`;
-
-const FUR_FRAGMENT_SHADER = `
-uniform sampler2D uFurNoise;
-uniform vec3 uFurColor;
-uniform vec3 uGlowColor;
-uniform vec3 uRimColor;
-uniform float uRimStrength;
-uniform float uNoiseScale;
-uniform float uSmoothness;
-uniform float uOpacity;
-uniform float uGlow;
-
-varying vec2 vFurUv;
-varying vec3 vFurNormal;
-varying float vFurLayer;
-
-void main() {
-  vec4 noiseSample = texture2D(uFurNoise, vFurUv * uNoiseScale);
-  float strandLength = max(noiseSample.r, 0.02);
-  float strandPosition = vFurLayer / strandLength;
-  if (strandPosition >= 1.0) discard;
-
-  float alpha = pow(1.0 - strandPosition, uSmoothness) * uOpacity;
-  if (alpha < 0.02) discard;
-
-  vec3 normal = normalize(vFurNormal);
-  vec3 lightDirection = normalize(vec3(-0.48, 0.72, 1.0));
-  float diffuse = max(dot(normal, lightDirection), 0.0);
-  float skyFill = 0.5 + 0.5 * normal.y;
-  float rim = pow(1.0 - clamp(abs(normal.z), 0.0, 1.0), 2.1);
-  float velvetTip = rim * (0.35 + 0.65 * vFurLayer);
-  float variation = mix(0.94, 1.03, noiseSample.g);
-  float rootShade = mix(0.68, 1.04, smoothstep(0.0, 0.88, strandPosition));
-  vec3 color = uFurColor * (0.64 + 0.28 * diffuse + 0.12 * skyFill) * variation * rootShade;
-  color += uRimColor * velvetTip * uRimStrength;
-  color += uGlowColor * uGlow * (0.2 + 0.42 * rim);
-
-  gl_FragColor = vec4(color, alpha);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}
-`;
 
 const SOFT_RADIAL_VERTEX_SHADER = `
 varying vec2 vUv;
@@ -530,21 +392,13 @@ export default function Mascot({
     let appliedTheme = themeRef.current;
     const initialPalette = MASCOT_PALETTE[appliedTheme];
 
-    /* ── 灯光：半球光给出柔和的上亮下暗过渡，方向光给出高光 ── */
-    const hemiLight = new HemisphereLight(0xffffff, 0x202028, 1.05);
-    scene.add(hemiLight);
-
-    const keyLight = new DirectionalLight(0xffffff, 1.4);
-    keyLight.position.set(-1.4, 2.2, 2.5);
-    scene.add(keyLight);
-
-    // 浅色主题用冷色侧光勾出珍珠烟灰轮廓；暗色主题下强度为 0。
-    const rimLight = new DirectionalLight(DEFAULT_RIM_COLOR, initialPalette.rimLightIntensity);
-    rimLight.position.set(2.4, 0.8, 3);
-    scene.add(rimLight);
-
-    const ambient = new AmbientLight(0xffffff, 0.18);
-    scene.add(ambient);
+    // 和官网一样用左上方主光照亮毛束，右后方的冷光勾出发梢。
+    const hemiLight = new HemisphereLight(0xffffff, 0x8b99c8, 1.8);
+    const keyLight = new DirectionalLight(0xfffbf5, KEY_LIGHT_INTENSITY);
+    const rimLight = new DirectionalLight(DEFAULT_RIM_COLOR, RIM_LIGHT_INTENSITY);
+    keyLight.position.set(-4, 6, 4);
+    rimLight.position.set(5, 2, -4);
+    scene.add(hemiLight, keyLight, rimLight);
 
     /* ── 头部组（整体可轻微转动）── */
     const head = new Group();
@@ -650,13 +504,10 @@ export default function Mascot({
     };
 
     /* ── 球体内核：负责实体明暗、射线命中和加载形态 ── */
-    const sphereMat = new MeshPhysicalMaterial({
-      color: initialPalette.body,
-      roughness: initialPalette.roughness,
-      metalness: initialPalette.metalness,
-      clearcoat: initialPalette.clearcoat,
-      clearcoatRoughness: initialPalette.clearcoatRoughness,
-      specularIntensity: 0.62,
+    const sphereMat = new MeshStandardMaterial({
+      color: new Color(initialPalette.body).multiplyScalar(CORE_SHADE),
+      roughness: 1,
+      toneMapped: false,
       emissive: new Color(initialPalette.emissive),
       emissiveIntensity: 0, // 悬浮时提升
       // 不透明且写深度：生成态不再淡出球体，这样绕到球背面的彩带才会被正确遮挡。
@@ -671,56 +522,14 @@ export default function Mascot({
     sphere.renderOrder = 1;
     head.add(sphere);
 
-    /* ── 短绒：参考 shells 技术，按容器尺寸自适应壳层数，降低 100px 挂件填充开销 ── */
-    const furNoise = createFurNoiseTexture();
-    const furGeometry = new SphereGeometry(SPHERE_RADIUS, 36, 24);
-    const furUniforms = {
-      uFurNoise: { value: furNoise },
-      uFurColor: { value: new Color(initialPalette.body) },
-      uGlowColor: { value: new Color(initialPalette.emissive) },
-      uRimColor: { value: new Color(DEFAULT_RIM_COLOR) },
-      uRimStrength: { value: initialPalette.furRimStrength },
-      uFurLength: { value: FUR_LENGTH },
-      uDragForce: { value: new Vector2(0, 0) },
-      uTime: { value: 0 },
-      uMotionScale: { value: 1 },
-      uNoiseScale: { value: FUR_NOISE_SCALE },
-      uSmoothness: { value: 0.96 },
-      uOpacity: { value: 1 },
-      uGlow: { value: 0 },
-    };
-    const furMat = new ShaderMaterial({
-      uniforms: furUniforms,
-      vertexShader: FUR_VERTEX_SHADER,
-      fragmentShader: FUR_FRAGMENT_SHADER,
-      transparent: true,
-      depthWrite: false,
-    });
-    const fur = new InstancedMesh(furGeometry, furMat, FUR_SHELL_COUNT_LARGE);
-    const furMatrix = new Matrix4();
-    let appliedFurShellCount = 0;
-    const applyFurShellDensity = (w: number, h: number) => {
-      const targetCount = Math.max(w, h) <= FUR_COMPACT_MAX_PX
-        ? FUR_SHELL_COUNT_COMPACT
-        : FUR_SHELL_COUNT_LARGE;
-      if (targetCount === appliedFurShellCount) return;
-      appliedFurShellCount = targetCount;
-      fur.count = targetCount;
-      for (let index = 0; index < targetCount; index += 1) {
-        const layer = (index + 1) / targetCount;
-        const scale = 1 + FUR_LENGTH * layer;
-        furMatrix.makeScale(scale, scale, scale);
-        fur.setMatrixAt(index, furMatrix);
-      }
-      fur.instanceMatrix.needsUpdate = true;
-      fur.computeBoundingSphere();
-    };
-    applyFurShellDensity(width, height);
-    fur.renderOrder = 2;
-    head.add(fur);
+    const fur = createMascotFur(
+      initialPalette.body, FUR_RADIUS, Math.max(width, height), renderer.getPixelRatio(),
+    );
+    const furUniforms = fur.uniforms;
+    fur.mesh.renderOrder = 2;
+    head.add(fur.mesh);
 
-    // 绒毛不写深度，背面彩带原先会从内核与毛尖之间透出来。
-    // 在绒毛绘制之后补后半球深度，将交接处推到毛尖附近；前方彩带和眼睛不受影响。
+    // 毛束之间仍有空隙，补一层后半球深度，挡住绕到背面的彩带。
     const ribbonOcclusionMat = new MeshBasicMaterial({
       colorWrite: false,
       depthWrite: true,
@@ -728,7 +537,7 @@ export default function Mascot({
       side: BackSide,
     });
     const ribbonOccluder = new Mesh(sphere.geometry, ribbonOcclusionMat);
-    ribbonOccluder.scale.setScalar(1 + FUR_LENGTH * 0.85);
+    ribbonOccluder.scale.setScalar(1.17 / SPHERE_RADIUS);
     ribbonOccluder.renderOrder = 2.5;
     ribbonOccluder.visible = false;
     head.add(ribbonOccluder);
@@ -769,7 +578,7 @@ export default function Mascot({
     });
     for (const sign of [-1, 1]) {
       const cheek = new Mesh(blushGeo, blushMat);
-      cheek.position.set(sign * 0.34, EYE_BASE_Y - 0.19, SPHERE_RADIUS * 1.008);
+      cheek.position.set(sign * 0.34, EYE_BASE_Y - 0.19, FUR_RADIUS * 0.97);
       cheek.rotation.y = sign * 0.32;
       cheek.renderOrder = 3.5;
       eyeGroup.add(cheek);
@@ -786,20 +595,18 @@ export default function Mascot({
     for (const sign of [-1, 1]) {
       const uniforms = createEyeUniforms(eyeColor);
       const eyeMat = new ShaderMaterial({
-        uniforms,
+        lights: true,
+        toneMapped: false,
+        uniforms: { ...UniformsUtils.clone(UniformsLib.lights), ...uniforms },
         vertexShader: EYE_VERTEX_SHADER,
         fragmentShader: EYE_FRAGMENT_SHADER,
         transparent: true,
         depthWrite: false,
       });
       const eye = new Mesh(eyeGeo, eyeMat);
-      const baseEyeX = sign * EYE_BASE_X;
-      eye.position.set(
-        baseEyeX,
-        EYE_BASE_Y,
-        Math.sqrt(SPHERE_RADIUS * SPHERE_RADIUS - baseEyeX * baseEyeX) + EYE_SURFACE_LIFT,
-      );
-      eye.rotation.y = Math.asin(baseEyeX / SPHERE_RADIUS) * 0.92;
+      eye.scale.setScalar(0.88);
+      eye.position.set(sign * EYE_BASE_X, EYE_BASE_Y, EYE_BASE_Z);
+      eye.rotation.y = sign * 0.18;
       eye.renderOrder = 4;
       eyeGroup.add(eye);
       eyes.push(eye);
@@ -1091,7 +898,7 @@ export default function Mascot({
           dragForceVelocity.set(0, 0);
         }
       }
-      furUniforms.uDragForce.value.copy(dragForce);
+      furUniforms.uDragForce.value.copy(dragForce).clampLength(0, 1);
       furUniforms.uTime.value = t;
       furUniforms.uMotionScale.value = motionEnabled ? 1 : 0;
 
@@ -1143,21 +950,14 @@ export default function Mascot({
         appliedTheme = nextTheme;
         updateHatPalette();
         const palette = MASCOT_PALETTE[appliedTheme];
-        sphereMat.color.setHex(palette.body);
+        sphereMat.color.setHex(palette.body).multiplyScalar(CORE_SHADE);
         sphereMat.emissive.setHex(palette.emissive);
-        sphereMat.roughness = palette.roughness;
-        sphereMat.metalness = palette.metalness;
-        sphereMat.clearcoat = palette.clearcoat;
-        sphereMat.clearcoatRoughness = palette.clearcoatRoughness;
-        sphereMat.needsUpdate = true;
         furUniforms.uFurColor.value.setHex(palette.body);
-        furUniforms.uRimStrength.value = palette.furRimStrength;
         eyeColor.setHex(palette.eyes); // 两只眼共用这一个 Color 实例
         blushUniforms.uColor.value.setHex(palette.blush);
         shadowUniforms.uColor.value.setHex(palette.shadow);
         // 每帧会在主题基准上叠加离地高度带来的阴影淡化。
         shadowUniforms.uOpacity.value = palette.shadowOpacity;
-        rimLight.intensity = palette.rimLightIntensity;
       }
 
       // 鼠标刚移动时仍优先跟随用户，静止够久才交给自主张望。
@@ -1181,6 +981,9 @@ export default function Mascot({
         gazeAnimating = false;
       }
       eyeGroup.rotation.set(-gazeSprings.y.value * EYE_MAX_ANGLE, gazeSprings.x.value * EYE_MAX_ANGLE, 0);
+      // 眼睛会独立于头部转动。把毛束换到眼睛组的局部坐标，眼窝才会跟着视线移动。
+      eyeGroup.updateMatrix();
+      furUniforms.uHeadToFace.value.setFromMatrix4(eyeGroup.matrix).transpose();
 
       // 歪头：待机时每隔几秒歪一下再回正。
       // 思考态的歪头交给 thinking 表情自带的 tilt，避免两处叠加把头歪过头。
@@ -1251,14 +1054,13 @@ export default function Mascot({
         const eyeBlink = blinkEye < 0 || blinkEye === index ? blink : 1;
         scratchEye.open *= eyeBlink * (motionEnabled ? performancePose.eyeOpen : 1);
         applyEyeShape(eyeUniformsList[index], scratchEye);
-        const eyeX = sign * EYE_BASE_X + scratchEye.offsetX;
         eye.position.set(
-          eyeX,
+          sign * EYE_BASE_X + scratchEye.offsetX,
           EYE_BASE_Y + scratchEye.offsetY,
-          Math.sqrt(Math.max(SPHERE_RADIUS * SPHERE_RADIUS - eyeX * eyeX, 0.25)) + EYE_SURFACE_LIFT,
+          EYE_BASE_Z,
         );
-        eye.rotation.y = Math.asin(MathUtils.clamp(eyeX / SPHERE_RADIUS, -0.5, 0.5)) * 0.92;
         eye.rotation.z = scratchEye.rotationZ;
+        updateEyeSocket(furUniforms.uSockets.value[index], eye, eyeUniformsList[index]);
       }
       readBodyPose(expressionCurrent, scratchBody);
 
@@ -1292,7 +1094,6 @@ export default function Mascot({
       const colorStep = motionEnabled ? 1 - Math.exp(-COLOR_APPROACH_RATE * deltaSeconds) : 1;
       sphereMat.emissive.lerp(targetEmissiveColor, colorStep);
       rimLight.color.lerp(targetRimColor, colorStep);
-      furUniforms.uRimColor.value.copy(rimLight.color);
       const targetEmissive = isHovering
         ? activePalette.hoverEmissiveIntensity
         : hasStatusColor
@@ -1306,13 +1107,6 @@ export default function Mascot({
       const rimBoost = hasStatusColor
         ? activePalette.statusRimBoost
         : clipAccent ? clipAccent.rimBoost : 0;
-      const targetFurRim = Math.max(
-        activePalette.furRimStrength + rimBoost * 0.5 + (isHovering ? 0.1 : 0),
-        0.08,
-      );
-      furUniforms.uRimStrength.value = motionEnabled
-        ? exponentialApproach(furUniforms.uRimStrength.value, targetFurRim, LIGHT_APPROACH_RATE, deltaSeconds)
-        : targetFurRim;
       const targetBlush = visualStatus === 'success' || clipState.clipId === 'excited'
         ? 0.46
         : clipState.clipId === 'remind' || clipState.clipId === 'wake'
@@ -1323,11 +1117,11 @@ export default function Mascot({
       blushUniforms.uOpacity.value = motionEnabled
         ? exponentialApproach(blushUniforms.uOpacity.value, targetBlush, BLUSH_APPROACH_RATE, deltaSeconds)
         : targetBlush;
-      const targetRimIntensity = Math.max(activePalette.rimLightIntensity + rimBoost, 0.12);
+      const targetRimIntensity = RIM_LIGHT_INTENSITY + rimBoost + (isHovering ? 0.1 : 0);
       rimLight.intensity = motionEnabled
         ? exponentialApproach(rimLight.intensity, targetRimIntensity, LIGHT_APPROACH_RATE, deltaSeconds)
         : targetRimIntensity;
-      const targetKeyIntensity = isHovering ? activePalette.hoverKeyLightIntensity : 1.4;
+      const targetKeyIntensity = isHovering ? activePalette.hoverKeyLightIntensity : KEY_LIGHT_INTENSITY;
       keyLight.intensity = motionEnabled
         ? exponentialApproach(keyLight.intensity, targetKeyIntensity, LIGHT_APPROACH_RATE, deltaSeconds)
         : targetKeyIntensity;
@@ -1418,7 +1212,7 @@ export default function Mascot({
       const h = container.clientHeight || 1;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      applyFurShellDensity(w, h);
+      fur.resize(Math.max(w, h));
       renderer.setSize(w, h);
       markStaticDirty();
     });
@@ -1434,10 +1228,8 @@ export default function Mascot({
       renderer.domElement.removeEventListener('click', handleCanvasClick);
       sphere.geometry.dispose();
       sphereMat.dispose();
-      furGeometry.dispose();
-      furMat.dispose();
+      fur.dispose();
       ribbonOcclusionMat.dispose();
-      furNoise.dispose();
       shadowGeo.dispose();
       shadowMat.dispose();
       blushGeo.dispose();

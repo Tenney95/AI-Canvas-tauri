@@ -22,11 +22,48 @@ const DEFAULT_RIGHT = 20;
 const CANVAS_BOTTOM = 160;
 const DRAG_THRESHOLD = 5;
 const DRAG_FORCE_VELOCITY = 700;
+const DRAG_SAMPLE_TIMEOUT_MS = 80;
 
 export interface MascotDragForce {
   x: number;
   y: number;
   active: boolean;
+}
+
+/** 预览和悬浮助手共用这股风，预览不读写助手的停靠位置。 */
+export function useMascotDragForce() {
+  const forceRef = useRef<MascotDragForce>({ x: 0, y: 0, active: false });
+  const lastMoveAt = useRef(0);
+
+  const clearDragForce = useCallback(() => {
+    const force = forceRef.current;
+    force.x = 0;
+    force.y = 0;
+    force.active = false;
+  }, []);
+
+  const handleDrag = useCallback((
+    _event: MouseEvent | TouchEvent | PointerEvent,
+    { velocity }: PanInfo,
+  ) => {
+    // 一起缩放两个分量，快速斜拖时也能保留原来的方向。
+    const scale = Math.max(DRAG_FORCE_VELOCITY, Math.hypot(velocity.x, velocity.y));
+    const force = forceRef.current;
+    force.x = velocity.x / scale;
+    force.y = velocity.y / scale;
+    force.active = true;
+    lastMoveAt.current = performance.now();
+  }, []);
+
+  const getDragForce = useCallback(() => {
+    // 按住不动时 Motion 不再发 onDrag，让毛发弹簧自行回落。
+    if (forceRef.current.active && performance.now() - lastMoveAt.current > DRAG_SAMPLE_TIMEOUT_MS) {
+      clearDragForce();
+    }
+    return forceRef.current;
+  }, [clearDragForce]);
+
+  return { handleDrag, getDragForce, clearDragForce };
 }
 
 function getMovementBounds() {
@@ -69,7 +106,7 @@ export function useMascotDrag(visible = true) {
   const relativePositionRef = useRef(initialPosition);
   const hasCustomPositionRef = useRef(Boolean(normalizePosition(storedPosition)));
   const dragStartRef = useRef({ x: 0, y: 0 });
-  const dragForceRef = useRef<MascotDragForce>({ x: 0, y: 0, active: false });
+  const { handleDrag, getDragForce, clearDragForce } = useMascotDragForce();
   const suppressClickUntilRef = useRef(0);
   const pointerGestureRef = useRef<{
     pointerId: number;
@@ -159,30 +196,15 @@ export function useMascotDrag(visible = true) {
 
   const handleDragStart = useCallback(() => {
     dragStartRef.current = { x: x.get(), y: y.get() };
-    dragForceRef.current = { x: 0, y: 0, active: true };
+    clearDragForce();
     suppressClickUntilRef.current = Date.now() + 1000;
-  }, [x, y]);
-
-  const handleDrag = useCallback((
-    _event: MouseEvent | TouchEvent | PointerEvent,
-    info: PanInfo,
-  ) => {
-    dragForceRef.current = {
-      x: clamp(info.velocity.x / DRAG_FORCE_VELOCITY, -1, 1),
-      y: clamp(info.velocity.y / DRAG_FORCE_VELOCITY, -1, 1),
-      active: true,
-    };
-  }, []);
+  }, [clearDragForce, x, y]);
 
   const handleDragEnd = useCallback((
     _event: MouseEvent | TouchEvent | PointerEvent,
     info: PanInfo,
   ) => {
-    dragForceRef.current = {
-      x: clamp(info.velocity.x / DRAG_FORCE_VELOCITY, -1, 1),
-      y: clamp(info.velocity.y / DRAG_FORCE_VELOCITY, -1, 1),
-      active: false,
-    };
+    clearDragForce();
     const distance = Math.hypot(info.offset.x, info.offset.y);
     if (distance < DRAG_THRESHOLD) {
       x.set(dragStartRef.current.x);
@@ -202,7 +224,7 @@ export function useMascotDrag(visible = true) {
     const store = useAppStore.getState();
     store.updateConfig({ mascotPosition: position });
     void store.saveConfig({ silent: true });
-  }, [x, y]);
+  }, [clearDragForce, x, y]);
 
   const consumeDragClick = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     if (event.detail === 0 || Date.now() > suppressClickUntilRef.current) return false;
@@ -210,8 +232,6 @@ export function useMascotDrag(visible = true) {
     event.preventDefault();
     return true;
   }, []);
-
-  const getDragForce = useCallback(() => dragForceRef.current, []);
 
   return {
     dragConstraints,
