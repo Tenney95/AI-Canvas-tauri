@@ -1,1 +1,1 @@
-AI Canvas v0.12.3 - 主流外部 CLI 执行器、交互动效与目录工程分页
+AI Canvas v0.12.4 - 视频剪辑音频导入与分割、多 Agent 画布协作与 Windows 系统代理跟随

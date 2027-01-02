@@ -13,7 +13,7 @@
 **[公式サイト](https://aicanvasai.top/) · [オンライン体験](https://tenney95.github.io/AI-Canvas-tauri/#shotWrap) · [デスクトップ版](https://github.com/Tenney95/AI-Canvas-tauri/releases/latest) · [マニュアル（中国語）](https://tenney95.github.io/AI-Canvas-tauri/manual.html) · [作品を共有](https://github.com/Tenney95/AI-Canvas-tauri/discussions) · [Afdian で支援](https://ifdian.net/a/AI-Canvas) · [開発に参加](#共同開発者)**
 
 [![GitHub Stars](https://img.shields.io/github/stars/Tenney95/AI-Canvas-tauri?style=flat&label=Star%20on%20GitHub)](https://github.com/Tenney95/AI-Canvas-tauri/stargazers)
-![Version](https://img.shields.io/badge/version-0.12.3-6366f1)
+![Version](https://img.shields.io/badge/version-0.12.4-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)

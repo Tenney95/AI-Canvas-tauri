@@ -11,7 +11,7 @@
 **[官网](https://aicanvasai.top/) · [在线体验](https://tenney95.github.io/AI-Canvas-tauri/#shotWrap) · [下载桌面版](https://github.com/Tenney95/AI-Canvas-tauri/releases/latest) · [操作手册](https://tenney95.github.io/AI-Canvas-tauri/manual.html) · [分享作品与交流](https://github.com/Tenney95/AI-Canvas-tauri/discussions) · [爱发电支持](https://ifdian.net/a/AI-Canvas) · [参与开发](#代码贡献)**
 
 [![GitHub Stars](https://img.shields.io/github/stars/Tenney95/AI-Canvas-tauri?style=flat&label=Star%20on%20GitHub)](https://github.com/Tenney95/AI-Canvas-tauri/stargazers)
-![Version](https://img.shields.io/badge/version-0.12.3-6366f1)
+![Version](https://img.shields.io/badge/version-0.12.4-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)

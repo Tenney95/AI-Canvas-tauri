@@ -11,7 +11,7 @@ Start with a character sketch. Connect it to several image nodes to try differen
 **[Website](https://aicanvasai.top/) · [Live demo](https://tenney95.github.io/AI-Canvas-tauri/#shotWrap) · [Download desktop app](https://github.com/Tenney95/AI-Canvas-tauri/releases/latest) · [Manual (Chinese)](https://tenney95.github.io/AI-Canvas-tauri/manual.html) · [Share your work](https://github.com/Tenney95/AI-Canvas-tauri/discussions) · [Support on Afdian](https://ifdian.net/a/AI-Canvas) · [Contribute](#contributors)**
 
 [![GitHub Stars](https://img.shields.io/github/stars/Tenney95/AI-Canvas-tauri?style=flat&label=Star%20on%20GitHub)](https://github.com/Tenney95/AI-Canvas-tauri/stargazers)
-![Version](https://img.shields.io/badge/version-0.12.3-6366f1)
+![Version](https://img.shields.io/badge/version-0.12.4-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)
