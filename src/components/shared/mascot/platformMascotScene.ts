@@ -212,7 +212,7 @@ export function createPlatformModel({ platform, pose, isLead, dark, accent, gold
     if (attentive) body.rotation.x = -0.04;
   }
 
-  function smile(cx: number, y: number, z: number, mat = pupil) {
+  function smile(cx: number, y: number, z: number, mat: Material = pupil) {
     const dip = pose === 'error' || pose === 'revising' ? 0.05 : -0.052;
     line(mat, [[cx - 0.096, y, z], [cx, y + dip, z + 0.01], [cx + 0.096, y, z]], 0.026);
   }

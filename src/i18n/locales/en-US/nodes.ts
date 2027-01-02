@@ -1622,7 +1622,6 @@ const nodes = {
   "请在桌面版打开离线网页": "Open offline sites in the desktop app.",
   "请输入不含凭据的公开 HTTPS 网址": "Enter a public HTTPS URL without credentials.",
   // ── 画布多 Agent 协作节点 ──
-  "智能体": "Agent",
   "多 Agent 协作 · 外部 CLI": "Multi-agent workflow · External CLI",
   "{count} 字": "{count} chars",
   "等待上游交接…": "Waiting for upstream handoff…",
@@ -1631,7 +1630,6 @@ const nodes = {
   "点击切换平台与模型": "Click to change platform and model",
   "复制输出": "Copy output",
   "关闭审稿模式": "Disable review mode",
-  "就绪": "Ready",
   "配置智能体": "Configure agent",
   "取消主 Agent": "Remove Lead Agent mark",
   "设为审稿节点": "Set as reviewer",

@@ -519,7 +519,7 @@ async function executeCanvasAgentPlan(
 
     let verdict: CanvasAgentVerdict | undefined;
     let summary: string;
-    let nextRunStatus: CanvasAgentRunStatus = 'idle';
+    let nextRunStatus: CanvasAgentRunStatus;
 
     if (agent.isReviewer) {
       const parsed = parseReviewerVerdict(text);
@@ -539,7 +539,7 @@ async function executeCanvasAgentPlan(
         id: `hist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: Date.now(),
         round,
-        direction: 'out',
+        direction: 'out' as const,
         ...(verdict ? { verdict } : {}),
         summary,
         outputExcerpt: text.trim().slice(0, 220),
