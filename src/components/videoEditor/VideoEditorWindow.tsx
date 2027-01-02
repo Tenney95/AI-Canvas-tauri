@@ -200,9 +200,19 @@ export default function VideoEditorWindow() {
   const tracks = useMemo(() => record?.tracks ?? [], [record]);
   const videoTrack = getVideoTrack(tracks);
   const clips = useMemo(() => videoTrack?.clips ?? [], [videoTrack]);
-  // 素材面板要显示所有视频轨的片段（主轨 + 叠加轨），否则导入多轨会看上去消失
+  const audioClipIds = useMemo(
+    () => new Set(
+      tracks
+        .filter((track) => track.kind === 'audio')
+        .flatMap((track) => track.clips.map((clip) => clip.id)),
+    ),
+    [tracks],
+  );
+  // 素材面板要显示所有视频轨与音频轨片段，否则导入叠加轨或音轨会看上去消失
   const allClips = useMemo(
-    () => tracks.filter((track) => track.kind === 'video').flatMap((track) => track.clips),
+    () => tracks
+      .filter((track) => track.kind === 'video' || track.kind === 'audio')
+      .flatMap((track) => track.clips),
     [tracks],
   );
   const sourceClips = useMemo(() => allClips.filter((clip) => clip.kind !== 'text'), [allClips]);
@@ -230,14 +240,14 @@ export default function VideoEditorWindow() {
     if (nextTracks !== previous.tracks) persistTracks(nextTracks);
   }, [persistTracks]);
 
-  // 节点上没带 videoDuration 的片段出点初始为 0，探测到真实时长后回填。
-  // 叠加轨必须保持自由时间位置，不能借用主轨的顺排更新函数。
+  // 节点上没带 videoDuration 的片段（含音频）出点初始为 0，探测到真实时长后回填。
+  // 叠加轨与音频轨必须保持自由时间位置，不能借用主轨的顺排更新函数。
   const handleSourceProbed = useCallback((url: string, probe: { duration: number }) => {
     if (probe.duration <= 0) return;
     updateTracks((currentTracks) => {
       let changed = false;
       const nextTracks = currentTracks.map((track) => {
-        if (track.kind !== 'video') return track;
+        if (track.kind !== 'video' && track.kind !== 'audio') return track;
         let trackChanged = false;
         const nextClips = track.clips.map((clip) => {
           if (clip.sourceOut > 0 || resolveClipUrl(clip) !== url) return clip;
@@ -248,14 +258,14 @@ export default function VideoEditorWindow() {
         if (!trackChanged) return track;
         return {
           ...track,
-          clips: track.overlay ? nextClips : relayoutSequential(nextClips),
+          clips: track.kind === 'audio' || track.overlay ? nextClips : relayoutSequential(nextClips),
         };
       });
       return changed ? nextTracks : currentTracks;
     });
   }, [updateTracks]);
 
-  const { getSource } = useVideoEditorSources(sourceClips, handleSourceProbed);
+  const { getSource } = useVideoEditorSources(sourceClips, handleSourceProbed, audioClipIds);
 
   const timelineDuration = computeTimelineDuration(tracks);
   const activeClip = findClipAtTime(clips, playhead)?.clip ?? clips[0] ?? null;
@@ -332,7 +342,7 @@ export default function VideoEditorWindow() {
         setProjectImages(images);
         const seenAssetPaths = new Set<string>();
         setLibraryAssets([...projectFiles, ...globalFiles, ...folderFiles].filter((asset) => {
-          if (asset.category !== 'image' && asset.category !== 'video') return false;
+          if (asset.category !== 'image' && asset.category !== 'video' && asset.category !== 'audio') return false;
           if (!asset.path || seenAssetPaths.has(asset.path)) return false;
           seenAssetPaths.add(asset.path);
           return true;
@@ -413,6 +423,42 @@ export default function VideoEditorWindow() {
   }, [updateTracks]);
 
   const handleSplit = useCallback(() => {
+    const selectedId = selectedClipIds[0];
+    if (selectedId) {
+      const targetTrack = tracksRef.current.find((track) => track.clips.some((clip) => clip.id === selectedId));
+      if (targetTrack && (targetTrack.kind === 'audio' || targetTrack.overlay)) {
+        if (targetTrack.locked) {
+          setNotice(t('轨道已锁定，无法分割片段'));
+          return;
+        }
+        const target = targetTrack.clips.find((clip) => clip.id === selectedId);
+        const offset = target ? playhead - target.timelineStart : -1;
+        const duration = target ? Math.max(0, target.sourceOut - target.sourceIn) : 0;
+        if (!target || offset < 0.05 || duration - offset < 0.05) {
+          setNotice(t('当前播放头不在可分割的位置'));
+          return;
+        }
+        const splitSourceTime = target.sourceIn + offset;
+        const head: VideoEditorClip = { ...target, sourceOut: splitSourceTime };
+        const tail: VideoEditorClip = {
+          ...target,
+          id: `${target.id}-b${Date.now().toString(36)}`,
+          timelineStart: playhead,
+          sourceIn: splitSourceTime,
+        };
+        setNotice(null);
+        commitChange();
+        updateTracks((current) => current.map((track) => {
+          if (track.id !== targetTrack.id) return track;
+          const idx = track.clips.findIndex((clip) => clip.id === selectedId);
+          if (idx < 0) return track;
+          const nextClips = [...track.clips];
+          nextClips.splice(idx, 1, head, tail);
+          return { ...track, clips: nextClips };
+        }));
+        return;
+      }
+    }
     if (!videoTrack) return;
     if (videoTrack.locked) {
       setNotice(t('轨道已锁定，无法分割片段'));
@@ -428,7 +474,7 @@ export default function VideoEditorWindow() {
     updateTracks((current) => current.map((track) => (
       track.id === videoTrack.id ? { ...track, clips: split } : track
     )));
-  }, [commitChange, playhead, t, updateTracks, videoTrack]);
+  }, [commitChange, playhead, selectedClipIds, t, updateTracks, videoTrack]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedClipIds.length === 0) return;
@@ -564,6 +610,40 @@ export default function VideoEditorWindow() {
     setSelectedClipIds([id]);
   }, [commitChange, updateTracks]);
 
+  const handleAddAudioSource = useCallback((source: {
+    fileName: string;
+    filePath?: string;
+    sourceUrl?: string;
+    assetId?: string;
+  }) => {
+    const id = `audio-${Date.now().toString(36)}`;
+    const clip: VideoEditorClip = {
+      id,
+      kind: 'video',
+      fileName: source.fileName,
+      filePath: source.filePath,
+      sourceUrl: source.sourceUrl,
+      assetId: source.assetId,
+      timelineStart: Math.max(0, playhead),
+      sourceIn: 0,
+      sourceOut: 0,
+    };
+    commitChange();
+    updateTracks((current) => {
+      const targetTrack = current.find((track) => track.kind === 'audio' && !track.locked);
+      if (targetTrack) {
+        return current.map((track) => (
+          track.id === targetTrack.id
+            ? { ...track, clips: [...track.clips, clip] }
+            : track
+        ));
+      }
+      const nextTrack = createTrack('audio', current);
+      return [...current, { ...nextTrack, clips: [clip] }];
+    });
+    setSelectedClipIds([id]);
+  }, [commitChange, playhead, updateTracks]);
+
   const handleAddLibraryAsset = useCallback((asset: AssetFileEntry) => {
     setNotice(null);
     if (asset.category === 'image') {
@@ -576,13 +656,22 @@ export default function VideoEditorWindow() {
       });
       return;
     }
+    if (asset.category === 'audio') {
+      handleAddAudioSource({
+        fileName: asset.name,
+        filePath: asset.path,
+        sourceUrl: asset.assetUrl,
+        assetId: asset.assetId,
+      });
+      return;
+    }
     handleAddVideoSource({
       fileName: asset.name,
       filePath: asset.path,
       sourceUrl: asset.assetUrl,
       assetId: asset.assetId,
     });
-  }, [handleAddSticker, handleAddVideoSource]);
+  }, [handleAddAudioSource, handleAddSticker, handleAddVideoSource]);
 
   const handleAddLocalMedia = useCallback(async () => {
     if (!record || addingMedia) return;
@@ -590,18 +679,25 @@ export default function VideoEditorWindow() {
     setNotice(null);
     try {
       const uploaded = await uploadSourceFileToProject(
-        '.mp4,.mov,.m4v,.webm,.avi,.mkv,.png,.jpg,.jpeg,.webp,.gif',
+        '.mp4,.mov,.m4v,.webm,.avi,.mkv,.png,.jpg,.jpeg,.webp,.gif,.mp3,.wav,.ogg,.aac,.flac,.wma,.m4a,.opus,.weba',
         record.projectId,
         undefined, { assertCurrent: () => assertWindowProjectCurrent(record.projectId) },
       );
       if (!uploaded) return;
       const isImage = /\.(?:png|jpe?g|webp|gif)$/i.test(uploaded.fileName);
+      const isAudio = /\.(?:mp3|wav|ogg|aac|flac|wma|m4a|opus|weba)$/i.test(uploaded.fileName);
       if (isImage) {
         handleAddSticker({
           nodeId: `local-${Date.now().toString(36)}`,
           label: uploaded.fileName,
           sourceUrl: uploaded.dataUrl,
           filePath: uploaded.filePath,
+        });
+      } else if (isAudio) {
+        handleAddAudioSource({
+          fileName: uploaded.fileName,
+          filePath: uploaded.filePath,
+          sourceUrl: uploaded.dataUrl,
         });
       } else {
         handleAddVideoSource({
@@ -615,7 +711,7 @@ export default function VideoEditorWindow() {
     } finally {
       setAddingMedia(false);
     }
-  }, [addingMedia, handleAddSticker, handleAddVideoSource, record, t]);
+  }, [addingMedia, handleAddAudioSource, handleAddSticker, handleAddVideoSource, record, t]);
 
   const handlePatchText = useCallback((patch: Partial<VideoEditorTextStyle>) => {
     patchSelectedClip((clip) => {
@@ -673,12 +769,12 @@ export default function VideoEditorWindow() {
           const nextClips = track.clips.filter((c) => c.id !== clipId);
           return {
             ...track,
-            clips: track.overlay ? nextClips : relayoutSequential(nextClips),
+            clips: track.kind === 'audio' || track.overlay ? nextClips : relayoutSequential(nextClips),
           };
         }
         if (track.id === targetTrackId) {
-          if (track.overlay) {
-            // 叠加轨：自由放置，position 是时间轴时间
+          if (track.kind === 'audio' || track.overlay) {
+            // 叠加轨与音频轨：自由放置，position 是时间轴时间
             return {
               ...track,
               clips: [...track.clips, { ...clip, timelineStart: Math.max(0, position) }],
@@ -729,15 +825,15 @@ export default function VideoEditorWindow() {
       if (clipIndex < 0) return currentTracks;
       const clip = sourceTrack.clips[clipIndex];
 
-      // 创建新的叠加轨
-      const newTrack = createTrack('video', currentTracks);
+      // 创建新的同类型自由轨道（音频片段落音频轨，视频/图片落叠加轨）
+      const newTrack = createTrack(sourceTrack.kind === 'audio' ? 'audio' : 'video', currentTracks);
 
       const nextTracks = currentTracks.map((track) => {
         if (track.id === sourceTrackId) {
           const nextClips = track.clips.filter((c) => c.id !== clipId);
           return {
             ...track,
-            clips: track.overlay ? nextClips : relayoutSequential(nextClips),
+            clips: track.kind === 'audio' || track.overlay ? nextClips : relayoutSequential(nextClips),
           };
         }
         return track;
@@ -750,7 +846,21 @@ export default function VideoEditorWindow() {
     });
   }, [updateTracks]);
 
-  const canSplit = !!videoTrack && !videoTrack.locked && !!findClipAtTime(clips, playhead);
+  const canSplit = useMemo(() => {
+    const selectedId = selectedClipIds[0];
+    if (selectedId) {
+      const targetTrack = tracks.find((track) => track.clips.some((clip) => clip.id === selectedId));
+      if (targetTrack && (targetTrack.kind === 'audio' || targetTrack.overlay)) {
+        if (targetTrack.locked) return false;
+        const target = targetTrack.clips.find((clip) => clip.id === selectedId);
+        if (!target) return false;
+        const offset = playhead - target.timelineStart;
+        const duration = Math.max(0, target.sourceOut - target.sourceIn);
+        return offset >= 0.05 && duration - offset >= 0.05;
+      }
+    }
+    return !!videoTrack && !videoTrack.locked && !!findClipAtTime(clips, playhead);
+  }, [clips, playhead, selectedClipIds, tracks, videoTrack]);
 
   // 快捷键：空格播放、S 分割、Del 删除、Ctrl+D 复制、Ctrl+Z/Y 撤销重做、←→ 逐帧
   useEffect(() => {
@@ -861,8 +971,14 @@ export default function VideoEditorWindow() {
         const renderSources = new Map<string, ClipRenderSource>();
         let retainedImageBitmapBytes = 0;
         try {
+          const videoTrackUrls = new Set(
+            tracks
+              .filter((track) => !track.hidden && track.kind === 'video')
+              .flatMap((track) => track.clips.filter((clip) => clip.kind === 'video').map((clip) => resolveClipUrl(clip))),
+          );
           await withStage('准备合成', async () => {
             for (const [url, input] of inputsByUrl) {
+              if (!videoTrackUrls.has(url)) continue;
               const source = await createClipRenderSource(input);
               if (source) renderSources.set(url, source);
             }
@@ -1305,6 +1421,7 @@ export default function VideoEditorWindow() {
           <div className="video-editor-body">
             <VideoEditorMediaPanel
               clips={sourceClips}
+              audioClipIds={audioClipIds}
               getSource={getSource}
               selectedClipId={selectedClipIds[0] ?? null}
               libraryAssets={libraryAssets}

@@ -75,7 +75,7 @@ const videoEditor = {
   '素材库': 'Asset library',
   '{count} 个可用素材': '{count} available asset(s)',
   '本机文件': 'Local files',
-  '视频或图片': 'video or image',
+  '视频、图片或音频': 'video, image, or audio',
   '画布图片节点': 'Canvas image nodes',
   '{count} 张图片': '{count} image(s)',
   '返回': 'Back',
@@ -101,6 +101,7 @@ const videoEditor = {
   '有 {count} 个片段读取失败：{detail}': '{count} clip(s) failed to load: {detail}',
   '图片 · {time}s': 'Image · {time}s',
   '视频 · {time}s': 'Video · {time}s',
+  '音频 · {time}s': 'Audio · {time}s',
 
   // ── Preview（预览） ──
   '素材无法预览': 'Media cannot be previewed',

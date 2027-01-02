@@ -13,10 +13,11 @@ import type { SourceState } from './useVideoEditorSources';
 import { useT } from '../../i18n';
 import ViewportImage from '../shared/ViewportImage';
 
-type MediaFilter = 'all' | 'video' | 'image';
+type MediaFilter = 'all' | 'video' | 'image' | 'audio';
 
 interface VideoEditorMediaPanelProps {
   clips: VideoEditorClip[];
+  audioClipIds?: ReadonlySet<string>;
   getSource: (clip: VideoEditorClip) => SourceState | undefined;
   selectedClipId: string | null;
   libraryAssets: AssetFileEntry[];
@@ -32,6 +33,7 @@ interface VideoEditorMediaPanelProps {
 
 function VideoEditorMediaPanel({
   clips,
+  audioClipIds,
   getSource,
   selectedClipId,
   libraryAssets,
@@ -77,18 +79,22 @@ function VideoEditorMediaPanel({
     };
   }, [addMenu]);
 
+  const isAudioClip = (clip: VideoEditorClip) => audioClipIds?.has(clip.id) ?? false;
   const undecodable = clips.filter((clip) => {
     const source = getSource(clip);
-    return clip.kind === 'video' && source?.probe && !source.probe.decodable;
+    return !isAudioClip(clip) && clip.kind === 'video' && source?.probe && !source.probe.decodable;
   });
   const failed = clips.filter((clip) => getSource(clip)?.error);
   const visibleClips = useMemo(() => {
     const normalized = mediaQuery.trim().toLocaleLowerCase();
-    return clips.filter((clip) => (
-      (mediaFilter === 'all' || clip.kind === mediaFilter)
-      && (!normalized || clip.fileName.toLocaleLowerCase().includes(normalized))
-    ));
-  }, [clips, mediaFilter, mediaQuery]);
+    return clips.filter((clip) => {
+      const clipKind = (audioClipIds?.has(clip.id) ?? false) ? 'audio' : clip.kind;
+      return (
+        (mediaFilter === 'all' || clipKind === mediaFilter)
+        && (!normalized || clip.fileName.toLocaleLowerCase().includes(normalized))
+      );
+    });
+  }, [audioClipIds, clips, mediaFilter, mediaQuery]);
   // 贴图来源并入「图片」分类：与工程素材共用同一个搜索框
   const stickerImages = useMemo(() => {
     const normalized = mediaQuery.trim().toLocaleLowerCase();
@@ -133,7 +139,7 @@ function VideoEditorMediaPanel({
                     }}
                   >
                     <Icon icon={addingMedia ? 'lucide:loader-circle' : 'lucide:hard-drive-upload'} width={16} height={16} />
-                    <span><strong>{addingMedia ? t('正在导入…') : t('本机文件')}</strong><em>{t('视频或图片')}</em></span>
+                    <span><strong>{addingMedia ? t('正在导入…') : t('本机文件')}</strong><em>{t('视频、图片或音频')}</em></span>
                   </button>
                   <button type="button" onClick={() => setAddMenu('canvas')}>
                     <Icon icon="lucide:workflow" width={16} height={16} />
@@ -168,9 +174,20 @@ function VideoEditorMediaPanel({
                         <span className="video-editor-media-picker-thumb">
                           {asset.category === 'image' && asset.assetUrl
                             ? <ViewportImage src={asset.assetUrl} alt="" loading="lazy" />
-                            : <Icon icon={asset.category === 'image' ? 'lucide:image' : 'lucide:film'} width={16} height={16} />}
+                            : <Icon
+                                icon={asset.category === 'image'
+                                  ? 'lucide:image'
+                                  : asset.category === 'audio'
+                                    ? 'lucide:audio-lines'
+                                    : 'lucide:film'}
+                                width={16}
+                                height={16}
+                              />}
                         </span>
-                        <span><strong>{asset.name}</strong><em>{asset.category === 'image' ? t('图片') : t('视频')}</em></span>
+                        <span>
+                          <strong>{asset.name}</strong>
+                          <em>{asset.category === 'image' ? t('图片') : asset.category === 'audio' ? t('音频') : t('视频')}</em>
+                        </span>
                         <Icon icon="lucide:plus" width={14} height={14} />
                       </button>
                     )) : filteredImages.map((image) => (
@@ -203,6 +220,7 @@ function VideoEditorMediaPanel({
             ['all', t('全部')],
             ['video', t('视频')],
             ['image', t('图片')],
+            ['audio', t('音频')],
           ] as const).map(([filter, label]) => (
             <button
               type="button"
@@ -286,7 +304,8 @@ function VideoEditorMediaPanel({
         {visibleClips.map((clip) => {
           const sourceIndex = clips.findIndex((candidate) => candidate.id === clip.id);
           const source = getSource(clip);
-          const poster = clip.kind === 'image' ? clip.sourceUrl : source?.thumbnails[0];
+          const isAudio = isAudioClip(clip);
+          const poster = isAudio ? undefined : (clip.kind === 'image' ? clip.sourceUrl : source?.thumbnails[0]);
           return (
             <button
               key={clip.id}
@@ -303,14 +322,14 @@ function VideoEditorMediaPanel({
               <div className="video-editor-media-thumb">
                 {poster
                   ? <ViewportImage src={poster} alt="" draggable={false} />
-                  : <Icon icon={clip.kind === 'image' ? 'lucide:image' : 'lucide:film'} width={18} height={18} />}
+                  : <Icon icon={isAudio ? 'lucide:audio-lines' : clip.kind === 'image' ? 'lucide:image' : 'lucide:film'} width={18} height={18} />}
               </div>
               <div className="video-editor-media-info">
                 <span className="video-editor-media-name" title={clip.fileName}>
                   {sourceIndex + 1}. {clip.fileName}
                 </span>
                 <span className="video-editor-media-sub">
-                  {t(clip.kind === 'image' ? '图片 · {time}s' : '视频 · {time}s', { time: getClipDuration(clip).toFixed(1) })}
+                  {t(isAudio ? '音频 · {time}s' : clip.kind === 'image' ? '图片 · {time}s' : '视频 · {time}s', { time: getClipDuration(clip).toFixed(1) })}
                 </span>
               </div>
             </button>

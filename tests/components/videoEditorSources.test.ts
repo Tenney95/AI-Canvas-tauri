@@ -52,13 +52,13 @@ describe('video editor source loading', () => {
   let root: ReturnType<typeof renderer.createRoot>;
   let finishThumbnails: (thumbnails: string[]) => void;
 
-  function Preview({ clips }: { clips: VideoEditorClip[] }) {
-    const { sources, loading } = useVideoEditorSources(clips, onProbed);
+  function Preview({ clips, audioClipIds }: { clips: VideoEditorClip[]; audioClipIds?: ReadonlySet<string> }) {
+    const { sources, loading } = useVideoEditorSources(clips, onProbed, audioClipIds);
     return createElement('output', null, JSON.stringify({ sources, loading }));
   }
-  async function render(clips: VideoEditorClip[] | null) {
+  async function render(clips: VideoEditorClip[] | null, audioClipIds?: ReadonlySet<string>) {
     await act(async () => {
-      renderer.updateContainer(clips ? createElement(Preview, { clips }) : null, root, null);
+      renderer.updateContainer(clips ? createElement(Preview, { clips, audioClipIds }) : null, root, null);
     });
   }
   beforeEach(() => {
@@ -113,5 +113,24 @@ describe('video editor source loading', () => {
     await act(async () => { finishThumbnails(['unmounted']); });
     expect(media.extractWaveform).not.toHaveBeenCalled();
     expect(dispose).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips video thumbnail extraction for audio-track clips while still probing duration and waveform', async () => {
+    const audio: VideoEditorClip = {
+      id: 'bgm-1', kind: 'video', fileName: 'score.mp3', sourceUrl: 'asset://score.mp3',
+      timelineStart: 0, sourceIn: 0, sourceOut: 0,
+    };
+    media.probeVideoSource.mockResolvedValueOnce({ duration: 92.18, width: 0, height: 0, decodable: false, videoCodec: 'png', audioCodec: 'mp3' });
+    await render([audio], new Set(['bgm-1']));
+    expect(onProbed).toHaveBeenCalledWith('asset://score.mp3', expect.objectContaining({ duration: 92.18 }));
+    expect(media.extractThumbnails).not.toHaveBeenCalled();
+    expect(media.extractWaveform).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(text(container))).toMatchObject({
+      loading: false,
+      sources: {
+        'asset://score.mp3': { thumbnails: [], waveform: [0.5] },
+      },
+    });
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 });

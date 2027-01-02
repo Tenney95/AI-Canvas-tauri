@@ -56,15 +56,24 @@ export function useVideoEditorSources(
   clips: VideoEditorClip[],
   /** 探测出真实时长后回调，供调用方回填片段出点 */
   onProbed?: (url: string, probe: VideoEditorSourceProbe) => void,
+  /** 归属音频轨的片段 ID，纯音频来源跳过视频抽帧 */
+  audioClipIds?: ReadonlySet<string>,
 ) {
   const wanted = useMemo(() => {
-    const urls = new Map<string, VideoEditorClip['kind']>();
+    const urls = new Map<string, { kind: VideoEditorClip['kind']; audioOnly: boolean }>();
     for (const clip of clips) {
       const url = resolveClipUrl(clip);
-      if (url && !urls.has(url)) urls.set(url, clip.kind);
+      if (!url) continue;
+      const isAudio = audioClipIds?.has(clip.id) ?? false;
+      const existing = urls.get(url);
+      if (!existing) {
+        urls.set(url, { kind: clip.kind, audioOnly: isAudio });
+      } else if (!isAudio && existing.audioOnly) {
+        urls.set(url, { kind: clip.kind, audioOnly: false });
+      }
     }
     return urls;
-  }, [clips]);
+  }, [audioClipIds, clips]);
   const [cached, setSources] = useState<Record<string, SourceState>>({});
   const sources = useMemo(() => pruneVideoEditorSources(cached, wanted.keys()), [cached, wanted]);
   if (sources !== cached) setSources(sources);
@@ -94,7 +103,7 @@ export function useVideoEditorSources(
       job?.cancel?.();
     }
 
-    for (const [url, kind] of wanted) {
+    for (const [url, { kind, audioOnly }] of wanted) {
       if (jobs.has(url)) continue;
       const job: SourceJob = {};
       jobs.set(url, job);
@@ -118,13 +127,15 @@ export function useVideoEditorSources(
           publish({ url, probe, thumbnails: [], loading: true });
           onProbedRef.current?.(url, probe);
 
-          const thumbnails = await extractThumbnails(input, {
-            count: THUMBNAIL_COUNT,
-            height: THUMBNAIL_HEIGHT,
-            duration: probe.duration,
-          });
+          const thumbnails = !audioOnly && probe.videoCodec !== null
+            ? await extractThumbnails(input, {
+              count: THUMBNAIL_COUNT,
+              height: THUMBNAIL_HEIGHT,
+              duration: probe.duration,
+            })
+            : [];
           if (!active()) return;
-          publish({ url, probe, thumbnails, loading: true });
+          if (thumbnails.length > 0) publish({ url, probe, thumbnails, loading: true });
 
           // 先让时间轴显示画面，再补上计算较慢的波形。
           const waveform = probe.audioCodec
