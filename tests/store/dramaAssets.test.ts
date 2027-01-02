@@ -459,6 +459,73 @@ describe('项目创作资产主图身份同步', () => {
     expect(useAppStore.getState().saveCurrentProjectSilent).toHaveBeenCalledOnce();
   });
 
+  it('原生图片节点缺少 assetId 但同路径时，打开画布同步不改写 updatedAt 且不重复保存', () => {
+    const fixedTime = 1700000000000;
+    const charPath = '① 角色定妆/田桂兰.jpg';
+    const charFile = '/project/① 角色定妆/田桂兰.jpg';
+    const charUrl = 'asset://localhost/project/char.jpg';
+    const scenePath = '② 场景母图/SC01.png';
+    const sceneFile = '/project/② 场景母图/SC01.png';
+    const sceneUrl = 'asset://localhost/project/scene.png';
+    useAppStore.setState({
+      saveCurrentProjectSilent: vi.fn().mockResolvedValue('project-1'),
+      dramaAssets: {
+        ...emptyDramaAssetLibrary(),
+        characters: [sampleCharacter({
+          id: 'char-001', name: '田桂兰', imageNodeId: 'node-char-001',
+          imageUrl: charUrl, relativePath: charPath, filePath: charFile, assetId: 'persisted-char-asset-id',
+          updatedAt: fixedTime, primaryReferenceImageId: 'ref-char-1',
+          referenceImages: [{
+            id: 'ref-char-1', kind: 'primary', prompt: '', sourceNodeId: 'node-char-001',
+            imageUrl: charUrl, relativePath: charPath, filePath: charFile, assetId: 'persisted-char-asset-id',
+            createdAt: fixedTime, updatedAt: fixedTime,
+          }],
+        })],
+        scenes: [{
+          kind: 'scene', id: 'scene-001', key: 'sc01', name: 'SC01', summary: '', visualNotes: '',
+          source: 'manual', importance: 'main', confirmed: true, createdAt: fixedTime, updatedAt: fixedTime,
+          imageNodeId: 'node-scene-001', imageUrl: sceneUrl, relativePath: scenePath, filePath: sceneFile,
+          assetId: 'persisted-scene-asset-id', primaryReferenceImageId: 'ref-scene-1',
+          referenceImages: [{
+            id: 'ref-scene-1', label: 'SC01', prompt: '', sourceNodeId: 'node-scene-001',
+            imageUrl: sceneUrl, relativePath: scenePath, filePath: sceneFile, assetId: 'persisted-scene-asset-id',
+            createdAt: fixedTime, updatedAt: fixedTime,
+          }],
+        }],
+      },
+      nodes: [
+        { id: 'node-char-001', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+          type: 'ai-image', label: '田桂兰', status: 'success',
+          imageUrl: charUrl, relativePath: charPath, filePath: charFile,
+          dramaAssetId: 'char-001', dramaAssetKind: 'character',
+        } },
+        { id: 'node-scene-001', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+          type: 'ai-image', label: 'SC01', status: 'success',
+          imageUrl: sceneUrl, relativePath: scenePath, filePath: sceneFile,
+          dramaAssetId: 'scene-001', dramaAssetKind: 'scene',
+        } },
+      ],
+    });
+    const before = useAppStore.getState().dramaAssets;
+    useAppStore.getState().syncAllDramaAssetImagesFromNodes();
+    expect(useAppStore.getState().dramaAssets).toBe(before);
+    expect(useAppStore.getState().dramaAssets.characters[0].updatedAt).toBe(fixedTime);
+    expect(useAppStore.getState().dramaAssets.scenes[0].updatedAt).toBe(fixedTime);
+    expect(useAppStore.getState().saveCurrentProjectSilent).not.toHaveBeenCalled();
+
+    // 同一节点重新出图换了新文件时仍会正常同步并更新
+    useAppStore.setState({
+      nodes: useAppStore.getState().nodes.map((n) => n.id === 'node-char-001' ? {
+        ...n, data: { ...n.data, imageUrl: 'asset://localhost/project/char-v2.jpg',
+          relativePath: '① 角色定妆/田桂兰_1.jpg', filePath: '/project/① 角色定妆/田桂兰_1.jpg' },
+      } : n),
+    });
+    useAppStore.getState().syncAllDramaAssetImagesFromNodes();
+    expect(useAppStore.getState().dramaAssets.characters[0].relativePath).toBe('① 角色定妆/田桂兰_1.jpg');
+    expect(useAppStore.getState().dramaAssets.characters[0].assetId).toBeUndefined();
+    expect(useAppStore.getState().saveCurrentProjectSilent).toHaveBeenCalledOnce();
+  });
+
   it('新增次参考不改变导入主图，替换当前参考或编辑主视觉同步完整身份', async () => {
     const first = { id: 'first', kind: 'primary' as const, imageUrl: 'asset://localhost/first.png', assetId: 'first-index',
       relativePath: 'first.png', filePath: '/project/first.png', prompt: '', createdAt: 1, updatedAt: 1 };

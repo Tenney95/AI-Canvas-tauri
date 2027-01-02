@@ -246,6 +246,10 @@ describe('新画布异步任务提交边界', () => {
       expect(diagnostic()).toEqual({ kind: 'task_mismatch' });
       await show(new Error('原媒体输入或画布已变化'));
       expect(diagnostic()).toEqual({ kind: 'canvas_changed' });
+      const inputChanged = new Error('原媒体节点或参考素材已变化，结果已保留');
+      inputChanged.name = 'NativeMediaInputChanged';
+      await show(inputChanged);
+      expect(diagnostic()).toEqual({ kind: 'canvas_changed' });
       await show(new Error('private-token'));
       expect(diagnostic()).toEqual({ kind: 'query_incomplete' });
       await expect(resumeNativeMediaFromNode('video', operationId)).rejects.toThrow('private-token');

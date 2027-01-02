@@ -790,7 +790,8 @@ export function videoDiagnostic(error: unknown, hasLocalVideo = false): NonNulla
   const diagnostic = describeMediaFailure(error);
   if (diagnostic) return diagnostic;
   for (let depth = 0; depth < 8 && error instanceof Error; depth++, error = error.cause) {
-    if (error instanceof CanvasResultStaleError || /原媒体输入或画布已变化|原视频节点或本机成片已变化|节点工作流或输出类型已变化|画布已变化/.test(error.message)) {
+    if (error instanceof CanvasResultStaleError || error.name === 'NativeMediaInputChanged'
+      || /原媒体输入或画布已变化|原媒体节点或参考素材已变化|原视频节点或本机成片已变化|节点工作流或输出类型已变化|画布已变化/.test(error.message)) {
       return { kind: 'canvas_changed' };
     }
     if (/原任务.*ID (?:不一致|无法核对|不能安全用于查询)|原任务集合无效|未确认原任务 ID|返回了其他任务|任务 ID (?:无效|或连接地址不匹配)|查询身份已变化|缺少可验证的查询身份|任务不存在或不属于此密钥/.test(error.message)) {
@@ -1077,12 +1078,11 @@ export async function resumeNativeMediaFromNode(nodeId: string, operationId: str
         await projectNativeMediaMessages().catch(() => undefined);
       }
     } else {
-      const savingComfyVideo = original.record.category === 'video' && original.record.providerConfigId === 'comfyui'
-        && original.state === 'delivery_pending';
-      if (savingComfyVideo && useAppStore.getState().nodes.find((item) => item.id === nodeId)?.data !== node.data) {
+      const savingVideo = original.record.category === 'video' && original.state === 'delivery_pending';
+      if (savingVideo && useAppStore.getState().nodes.find((item) => item.id === nodeId)?.data !== node.data) {
         throw new Error('原视频节点已变化，成片已保留');
       }
-      store.updateNodeDataTransient(nodeId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: savingComfyVideo ? 'saving' : 'querying' });
+      store.updateNodeDataTransient(nodeId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: savingVideo ? 'saving' : 'querying' });
       const { resumeNativeVolcengineTask } = await import('../nativeMedia/nativeVolcengineRecovery');
       signal.throwIfAborted();
       await resumeNativeVolcengineTask(operationId, signal, { allowUnstartedStage: false,

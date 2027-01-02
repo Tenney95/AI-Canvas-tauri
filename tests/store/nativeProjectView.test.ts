@@ -952,6 +952,29 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     expect(await readNativeOutputHistory(canvasA)).toEqual([]);
   });
 
+  it('普通服务商已保存本机视频可经 adopt-saved-video 回填，且保护已有成片与非视频集合', async () => {
+    const { store, context, receipt } = await fixture('ai-video');
+    const file = { category: 'video' as const, relativePath: mediaPath, bytes: 10, sha256: 'a'.repeat(64) };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    // 模拟重启后输入/资产变化导致指纹不匹配，自动交付仍拒绝但显式采用允许回填并标记 originalInputUnavailable
+    store.setState(({ nodes }) => ({ nodes: nodes.map((node) => ({ ...node, data: { ...node.data, prompt: '等待期间改过提示词' } })) }));
+    await expect(store.getState().commitNativeMediaResult(retained, mediaPath, context))
+      .rejects.toMatchObject({ name: 'NativeMediaInputChanged' });
+    // 已切换为其他成片时拒绝覆盖
+    const changedNodes = store.getState().nodes;
+    store.setState({ nodes: changedNodes.map((node) => ({ ...node, data: { ...node.data, status: 'success', videoUrl: 'other-choice.mp4' } })) });
+    await expect(store.getState().commitNativeMediaResult(retained, mediaPath, context, undefined, 'adopt-saved-video'))
+      .rejects.toThrow('原视频节点或本机成片已变化');
+    // 节点仍空时显式采用成功回填，并标记 originalInputUnavailable
+    store.setState({ nodes: changedNodes });
+    await store.getState().commitNativeMediaResult(retained, mediaPath, context, undefined, 'adopt-saved-video');
+    expect(store.getState().nodes[0]).toMatchObject({ id: receipt.nodeId, data: {
+      prompt: '等待期间改过提示词', status: 'success', videoUrl: mediaUrl, relativePath: mediaPath,
+    } });
+    expect(await listNativeMediaTasks(projectId)).toMatchObject([{ operationId: receipt.operationId, status: 'delivered' }]);
+    expect(await readNativeOutputHistory(canvasA)).toMatchObject([{ entry: { prompt: '', params: { originalInputUnavailable: true } } }]);
+  });
+
   it('点击采用后等待画布保存期间又编辑节点时，原图仍保留待回填', async () => {
     const { store, context, receipt } = await fixture('ai-image');
     const sha256 = 'd'.repeat(64);

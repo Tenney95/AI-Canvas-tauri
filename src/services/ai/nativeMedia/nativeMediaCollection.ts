@@ -17,6 +17,15 @@ export function isSavedComfyVideo(record: NativeMediaTaskRecord): boolean {
       : record.submissionKind === 'sync' && !!record.localResult);
 }
 
+/** 已取得完整本机成片的非 ComfyUI 画布视频回执，可在用户或显式续取时安全回填原节点。 */
+export function isSavedProviderVideo(record: NativeMediaTaskRecord): boolean {
+  return record.providerConfigId !== 'comfyui' && record.category === 'video' && record.status === 'submitted'
+    && !record.targetNodeType && !record.syncDownload && record.origin?.deliveryMode !== 'chat'
+    && (record.localResults
+      ? record.localResults.length > 0 && record.localResults.every((file) => file.category === 'video')
+      : record.submissionKind === 'sync' && !!record.localResult);
+}
+
 export function validateNativeMediaLocalOutputs(value: readonly NativeMediaLocalOutput[]): void {
   if (!Array.isArray(value) || !value.length || value.length > MAX_NATIVE_MEDIA_OUTPUTS) throw new Error('原媒体产物集合不完整或超过上限');
   for (const file of value) {

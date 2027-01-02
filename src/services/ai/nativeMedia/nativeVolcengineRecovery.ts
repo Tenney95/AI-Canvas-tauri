@@ -14,7 +14,7 @@ import { resolveNativeProtocolConnection } from './nativeProtocolConnection';
 import { nativeQueryCredentialProof, resolveNativeQueryContract, resolveNativeRecoveryProtocol } from './nativeProtocolRecovery';
 import { getProviderDefinition } from '../providerCatalogService';
 import { nativeProtocolTaskDigest, nativeProtocolQueryDigest, resolveNativeProtocolContext } from './nativeModelProtocolTask';
-import { isSavedComfyVideo, nativeMediaLocalOutputs } from './nativeMediaCollection';
+import { isSavedComfyVideo, isSavedProviderVideo, nativeMediaLocalOutputs } from './nativeMediaCollection';
 import { readNativeMediaLocalResult } from './nativeMediaLocalResult';
 import { persistNativeMediaResult } from './nativeMediaResultPersistence';
 import { retainNativeMediaOutputs } from '../../indexedDb/nativeMediaCollectionRepository';
@@ -102,7 +102,8 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     if (record.origin?.deliveryMode === 'chat') {
       const { commitNativeMediaMessageDelivery } = await import('../../indexedDb/nativeMediaDelivery');
       await commitNativeMediaMessageDelivery(record, files[0].relativePath, { signal: externalSignal });
-    } else await useAppStore.getState().commitNativeMediaResult(record, files[0].relativePath, context, externalSignal);
+    } else await useAppStore.getState().commitNativeMediaResult(record, files[0].relativePath, context, externalSignal,
+      isSavedProviderVideo(record) ? 'adopt-saved-video' : undefined);
     const { projectNativeMediaMessages } = await import('./nativeMediaMessages');
     await projectNativeMediaMessages(); return;
   }

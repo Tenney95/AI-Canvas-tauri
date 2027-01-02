@@ -175,7 +175,9 @@ export function createNativeMediaActions(
       signal?.throwIfAborted();
       const scheme = record.fingerprintScheme;
       const adopting = mode !== undefined;
-      const adoptVideo = mode === 'adopt-saved-comfy-video';
+      const adoptComfyVideo = mode === 'adopt-saved-comfy-video';
+      const adoptProviderVideo = mode === 'adopt-saved-video';
+      const adoptVideo = adoptComfyVideo || adoptProviderVideo;
       const initial = get();
       const clickedNode = adopting ? initial.nodes.find((node) => node.id === record.nodeId) : undefined;
       const clickedMaterial = clickedNode && nativeCanvasMediaInputMaterial(clickedNode, initial, scheme);
@@ -184,10 +186,11 @@ export function createNativeMediaActions(
         || expected.kind !== 'canvas' || expected.canvasId !== record.canvasId || expected.projectId !== record.ownerProjectId
         || !isProjectExpectedContextCurrent(expected, get(), { checkCanvasRevision: false })) throw new Error('原画布已切换，媒体结果已保留');
       if (adopting) {
-        const { isSavedComfyVideo, nativeMediaLocalOutputs } = await import('../../services/ai/nativeMedia/nativeMediaCollection');
+        const { isSavedComfyVideo, isSavedProviderVideo, nativeMediaLocalOutputs } = await import('../../services/ai/nativeMedia/nativeMediaCollection');
         const files = nativeMediaLocalOutputs(record);
         if (adoptVideo) {
-          if (!isSavedComfyVideo(record) || clickedNode?.type !== 'ai-video' || clickedNode.data.type !== 'ai-video'
+          const validSavedVideo = adoptComfyVideo ? isSavedComfyVideo(record) : isSavedProviderVideo(record);
+          if (!validSavedVideo || clickedNode?.type !== 'ai-video' || clickedNode.data.type !== 'ai-video'
             || clickedNode.data.role === 'source' || files[0]?.relativePath !== relativePath
             || clickedNode.data.status === 'success' && (clickedNode.data.videoUrl || clickedNode.data.output || clickedNode.data.filePath)
               && (clickedNode.data.artifactId !== `native-media-${record.operationId}` || clickedNode.data.relativePath !== relativePath)) {
@@ -330,7 +333,7 @@ export function createNativeMediaActions(
         const { commitNativeMediaDelivery } = await import('../../services/indexedDb/nativeMediaDelivery');
         assertCurrent();
         await commitNativeMediaDelivery({ record, expectedCanvasRevision: canvas.revision, expectedAssetsRevision,
-          ...(adopting ? { adoptSaved: { kind: adoptVideo ? 'comfy-video' as const : 'image' as const, originalInputUnavailable: !matches } } : {}),
+          ...(adopting ? { adoptSaved: { kind: adoptComfyVideo ? 'comfy-video' as const : adoptProviderVideo ? 'video' as const : 'image' as const, originalInputUnavailable: !matches } } : {}),
           document: { nodes, edges: canvas.edges, groups: canvas.groups } }, { signal: controller.signal, onCommitted: (committed) => {
             unsubscribe(); unsubscribe = () => {};
             // 幂等回执不能把前置保存已推进的版本倒退，也不重复投影或记历史。

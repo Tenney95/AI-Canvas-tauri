@@ -306,7 +306,11 @@ export function sameImageIdentity(
   first: { assetId?: string; relativePath?: string; filePath?: string },
   second: { assetId?: string; relativePath?: string; filePath?: string },
 ): boolean {
-  return first.assetId === second.assetId && first.relativePath === second.relativePath && first.filePath === second.filePath;
+  if (first.relativePath !== second.relativePath || first.filePath !== second.filePath) return false;
+  if (first.assetId === second.assetId) return true;
+  // 原生媒体节点落库时会移除 assetId（以 relativePath + nativeRootImage 标识），
+  // 而创作资产落库时会由 serializeAssetReference 补回索引 assetId；同一路径文件不应视为变化。
+  return Boolean(first.relativePath) && (!first.assetId || !second.assetId);
 }
 
 export function upsertCharacterReference(

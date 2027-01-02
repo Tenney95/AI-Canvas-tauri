@@ -12,7 +12,7 @@ import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { nativeImageBatchResults, nativeImageBatchSettled } from '../ai/nativeMedia/nativeImageBatch';
 import { assertNativeImageBatchCanvas } from '../ai/nativeMedia/nativeImageBatchCanvas';
 import { assertNativeMediaCollectionCanvas } from '../ai/nativeMedia/nativeMediaCollectionCanvas';
-import { isSavedComfyVideo } from '../ai/nativeMedia/nativeMediaCollection';
+import { isSavedComfyVideo, isSavedProviderVideo } from '../ai/nativeMedia/nativeMediaCollection';
 import { writeNativeOutputHistory } from './nativeOutputHistory';
 import { nativeGeneratedImageOwnershipAtDelivery } from './nativeGeneratedImageOwnership';
 import { readMusicTrackMetadata } from '../nativeAudioContent';
@@ -119,7 +119,7 @@ export async function commitNativeMediaMessageDelivery(record: NativeMediaTaskRe
  * 相同请求可只读复核已提交结果，不再次写画布；任务 lease 或内容不同一律拒绝。
  */
 export async function commitNativeMediaDelivery(input: { record: NativeMediaTaskRecord; expectedCanvasRevision: number;
-  expectedAssetsRevision: number; document: CanvasBody; adoptSaved?: { kind: 'image' | 'comfy-video'; originalInputUnavailable: boolean } },
+  expectedAssetsRevision: number; document: CanvasBody; adoptSaved?: { kind: 'image' | 'comfy-video' | 'video'; originalInputUnavailable: boolean } },
   options: NativeMediaDeliveryOptions = {}): Promise<NativeMediaDeliveryResult> {
   const fixed = structuredClone(input), original = validateNativeMediaTaskRecord(fixed.record);
   if (!hasSubmittedResult(original) || !Number.isSafeInteger(fixed.expectedCanvasRevision)
@@ -144,7 +144,9 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
         return { record: current, canvasRevision: current.committedCanvasRevision, changeRevision: revision.changeRevision, alreadyCommitted: true };
       }
       if (current.status !== 'submitted' || current.revision !== original.revision) return fail();
-      if (fixed.adoptSaved && ((fixed.adoptSaved.kind === 'image' ? current.category !== 'image' : !isSavedComfyVideo(current))
+      const adoptAllowed = !fixed.adoptSaved || (fixed.adoptSaved.kind === 'image' ? current.category === 'image'
+        : fixed.adoptSaved.kind === 'comfy-video' ? isSavedComfyVideo(current) : isSavedProviderVideo(current));
+      if (fixed.adoptSaved && (!adoptAllowed
         || current.origin?.deliveryMode === 'chat'
         || current.nodeId !== original.nodeId || current.inputFingerprint !== original.inputFingerprint
         || !configValuesEqual(current.localResult, original.localResult)
@@ -172,7 +174,7 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
       if (current.apimartImageBatch && resultRelativePath !== nativeImageBatchResults(current)[0]?.relativePath) return fail('图片批次主图不属于原候选集合');
       if (current.localResults && resultRelativePath !== current.localResults[0].relativePath) return fail('媒体主结果不属于原完整产物集合');
       const originalNode = findDeliveryNode(canvas.nodes, current.nodeId);
-      if (fixed.adoptSaved?.kind === 'comfy-video' && originalNode?.data?.role === 'source') return fail();
+      if ((fixed.adoptSaved?.kind === 'comfy-video' || fixed.adoptSaved?.kind === 'video') && originalNode?.data?.role === 'source') return fail();
       const mediaKey = current.category === 'video' ? 'videoUrl' : current.category === 'image' ? 'imageUrl' : 'audioUrl';
       const targetType = current.targetNodeType ?? `ai-${current.category}`;
       if (originalNode?.data?.type !== targetType || target?.data?.type !== targetType
