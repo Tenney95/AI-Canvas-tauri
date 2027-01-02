@@ -269,8 +269,19 @@ describe('镜头制作准备', () => {
     expect(prepareAgentToolCall({ callId: 'bad', toolId: tool.id, input: { nodeId: 'sheet', rowIds: ['r1'], kind: 'arbitrary' } }, context()).ok).toBe(false);
     expect((await tool.execute({ ...context(), baseRevision: -1 }, { nodeId: 'sheet', rowIds: ['r1'], kind: 'video' })).status).toBe('error');
     expect((await tool.execute(context(), { nodeId: 'sheet', rowIds: ['r1'], kind: 'voiceover' })).status).toBe('success');
+    const videoRes = await tool.execute(context(), { nodeId: 'sheet', rowIds: ['r1'], kind: 'video' });
+    expect(videoRes.status).toBe('success');
+    const videoNodeId = JSON.parse(videoRes.modelContent).results[0].nodeId as string;
+    const videoNode = useAppStore.getState().nodes.find((item) => item.id === videoNodeId)!;
+    expect(videoNode.data.prompt).toContain('林夏站在月台');
+    expect(videoNode.data.prompt).toContain('@{frame:参考画面}');
+    expect(videoNode.data.prompt).not.toContain('@{sheet/shot/');
+    expect(videoNode.data.shotlistProductionSource).toMatchObject({ nodeId: 'sheet', rowId: 'r1', kind: 'video', promptMode: 'snapshot' });
     const read = await getAgentTool('shotlist_read')!.execute(context(), { nodeId: 'sheet' });
-    expect(JSON.parse(read.modelContent).rows[0].productionNodes[0]).toMatchObject({ kind: 'voiceover', status: 'idle' });
+    expect(JSON.parse(read.modelContent).rows[0].productionNodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'voiceover', status: 'idle' }),
+      expect.objectContaining({ nodeId: videoNodeId, kind: 'video', status: 'idle' }),
+    ]));
     expect(read.modelContent).not.toContain('PRIVATE_');
   });
 });

@@ -44,3 +44,9 @@ it('重挂载或后续报错保持当前消息，只有运行入口清除后才�
   driver.node.data = { status: 'loading', error: undefined };
   expect(render()).toBe('');
 });
+
+it('错误栏提供独立复制按钮以方便复制完整报错文本', () => {
+  const html = render();
+  expect(html).toContain('node-error__copy');
+  expect(html).toContain('aria-label="复制错误信息"');
+});

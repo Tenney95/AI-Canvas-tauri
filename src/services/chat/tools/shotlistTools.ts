@@ -77,7 +77,7 @@ export function registerShotlistAgentTools(): Array<() => void> {
     }),
     registerAgentTool<{ nodeId: string; rowIds: string[]; kind: ShotlistProductionKind }>({
       id: 'shotlist_prepare_production', title: '准备镜头制作节点', effect: 'canvas_write',
-      description: '已选择分镜表制作流程时，为指定镜头创建 voiceover 配音、video 视频或 director 导演台节点，不调用模型、不启动程序；单纯生成视频无需先建表。新视频 prompt 保存精确镜头 mention，并连分镜表→视频；生成时读取该镜最新景别、运镜、内容、对白、音效/音乐、备注与真实素材引用，节点附加要求可写在胶囊外。生成时长向上取整并自动跟随该镜；手动改视频时长后保留手动值，融合文字也使用实际视频时长。配音只放对白并标记语音用途；制作成果不反接分镜表。导演台附带镜头说明。每镜同类已有节点复用，不覆盖人工修改或自动迁移旧复制正文的提示词。返回真实节点 ID；之后按生成规则选择模型和音色，成功视频自动关联生成视频列；也可用 canvas_bind_shotlist_frame 手动绑定就绪视频到该列，不覆盖参考画面。',
+      description: '已选择分镜表制作流程时，为指定镜头创建 voiceover 配音、video 视频或 director 导演台节点，不调用模型、不启动程序；单纯生成视频无需先建表。新视频 prompt 直接写入该镜可编辑正文与真实参考画面引用（快照模式，不使用折叠镜头 @ 胶囊），并连分镜表→视频，保留镜头来源关联；生成时长向上取整并自动跟随该镜，手动改视频时长后保留手动值，后续可直接改写节点正文而不丢失时长跟随与成片回填关联。配音只放对白并标记语音用途；制作成果不反接分镜表。导演台附带镜头说明。每镜同类已有节点复用，不覆盖人工修改或自动迁移旧胶囊提示词。返回真实节点 ID；之后按生成规则选择模型和音色，成功视频自动关联生成视频列；也可用 canvas_bind_shotlist_frame 手动绑定就绪视频到该列，不覆盖参考画面。',
       inputSchema: { type: 'object', required: ['nodeId', 'rowIds', 'kind'], additionalProperties: false, properties: {
         nodeId: idSchema, rowIds: { type: 'array', minItems: 1, maxItems: MAX_SHOTLIST_PRODUCTION_BATCH, items: idSchema },
         kind: { type: 'string', enum: ['voiceover', 'video', 'director'] },
@@ -86,7 +86,7 @@ export function registerShotlistAgentTools(): Array<() => void> {
       execute: (context, input) => executeSafely(async () => {
         if (context.signal.aborted) throw new Error('任务已取消');
         return success('已准备制作节点，请核对内容后生成', { nodeId: input.nodeId,
-          results: prepareShotlistProduction(context, input.nodeId, input.rowIds, input.kind),
+          results: prepareShotlistProduction(context, input.nodeId, input.rowIds, input.kind, { videoPromptMode: 'snapshot' }),
           revision: useAppStore.getState().getCurrentRevision() });
       }),
     }),

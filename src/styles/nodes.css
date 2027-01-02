@@ -612,7 +612,7 @@
   left: 10px;
   z-index: 20;
   display: grid;
-  grid-template-columns: 13px minmax(0, 1fr);
+  grid-template-columns: 13px minmax(0, 1fr) auto;
   align-items: start;
   gap: 6px;
   max-width: calc(100% - 20px);
@@ -648,6 +648,36 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.node-error__copy {
+  position: sticky;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: -2px -2px 0 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.node-error__copy:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 24%, transparent);
+}
+
+.node-error__copy.is-copied {
+  opacity: 1;
+  color: var(--success, #16a34a);
 }
 
 .node-error::-webkit-scrollbar {
