@@ -30,6 +30,7 @@ import {
   describeProviderModelFields,
   describeProviderModelMerge,
   getProviderConfigDraft,
+  mergeProviderImageHosting,
   mergeProviderModels,
   peekProviderConfigDraft,
   type ProviderConfigDraft,
@@ -501,7 +502,7 @@ export function registerProviderConfigAgentTools(): Array<() => void> {
         '异步 pollRequest 必须通过 path、query 或 body 动态引用 submitResponse 的任务 ID；不得照抄文档中的固定示例任务号。媒体字段若是 image_url:{url:...} 等嵌套对象，必须保留对象包装。',
         'docs、developer 等文档站地址不能作为 baseUrl；必须使用用户实际调用模型的 API 网关地址。',
         '当文档示例使用 loading、example 等占位主机时，通过 baseUrl 提供文档或用户明确声明的实际接口地址。',
-        '所有模型必须属于同一个 Base URL。远端仅允许无凭据的 HTTPS 默认端口地址；本机 HTTP 仅允许字面 localhost、127.0.0.1 或 [::1]，可带端口，不允许局域网或公网 HTTP。本机 HTTP 请求示例必须显式提供 baseUrl，提交和查询示例均须与它同源。不得传入 API Key、Token、Authorization 值或其他真实凭据。',
+        '所有模型必须属于同一个 Base URL。支持无凭据的 HTTP 或 HTTPS 地址（含自定义端口、本机与局域网自建服务）。如果该连接提供独立图片上传接口（如 {{baseUrl}}/uploads/images），可通过可选的 imageHosting 属性一并配置上传地址、文件字段、返回链接路径与鉴权方式。不得传入 API Key、Token、Authorization 值或其他真实凭据。',
         '该工具只生成临时草稿，不写入设置；普通对话必须在同一任务中使用，MCP 可在同一全局模型设置控制会话中继续调用 provider_config_apply；不要求打开项目。',
       ].join(''),
       inputSchema: {
@@ -516,6 +517,53 @@ export function registerProviderConfigAgentTools(): Array<() => void> {
             type: 'string',
             enum: CHAT_API_PROTOCOLS,
             description: '文本/对话接口协议；缺省为 openai-compatible。图片、视频、音频仍使用各模型执行协议。',
+          },
+          imageHosting: {
+            type: 'object',
+            additionalProperties: false,
+            description: '可选的连接级自定义图床配置，用于将本地参考图上传换取 URL（支持完整 HTTP/HTTPS 地址或 {{baseUrl}}/uploads/images）；不得传入密钥或 credentialRef。',
+            properties: {
+              enabled: { type: 'boolean', description: '是否启用自定义图床；缺省为 true。' },
+              uploadUrl: { type: 'string', minLength: 1, maxLength: 2048, description: '上传接口地址，如 http://host:port/uploads/images 或 {{baseUrl}}/uploads/images。' },
+              fileField: { type: 'string', minLength: 1, maxLength: 128, description: 'Multipart 文件表单字段名，缺省为 file。' },
+              responseUrlPath: { type: 'string', maxLength: 512, description: 'JSON 返回链接路径，如 data.url 或 url；responseFormat=text 时可留空。' },
+              responseFormat: { type: 'string', enum: ['json', 'text'], description: '图床响应格式；缺省为 json。' },
+              auth: { type: 'string', enum: ['none', 'bearer', 'header', 'form', 'basic'], description: '图床鉴权方式；缺省为 none。' },
+              authField: { type: 'string', minLength: 1, maxLength: 128, description: 'auth=header 时的请求头名称，或 auth=form 时的表单字段名。' },
+              credentialSource: { type: 'string', enum: ['separate', 'connection'], description: '图床密钥来源：separate（独立密钥）或 connection（沿用当前连接 API Key，仅同源）。' },
+              fileNameField: { type: 'string', minLength: 1, maxLength: 128 },
+              formFields: {
+                type: 'array',
+                maxItems: 20,
+                items: {
+                  type: 'object',
+                  required: ['name', 'value'],
+                  additionalProperties: false,
+                  properties: {
+                    name: { type: 'string', minLength: 1, maxLength: 128 },
+                    value: { type: 'string', maxLength: 2048 },
+                  },
+                },
+              },
+              successPath: { type: 'string', minLength: 1, maxLength: 512 },
+              successValue: { type: 'string', maxLength: 128 },
+              maxFileBytes: { type: 'integer', minimum: 1 },
+              maxFileBytesByKind: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  image: { type: 'integer', minimum: 1 },
+                  video: { type: 'integer', minimum: 1 },
+                  audio: { type: 'integer', minimum: 1 },
+                },
+              },
+              allowedExtensions: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 20,
+                items: { type: 'string', minLength: 1, maxLength: 10 },
+              },
+            },
           },
           models: {
             type: 'array',
@@ -532,7 +580,7 @@ export function registerProviderConfigAgentTools(): Array<() => void> {
                 templateId: {
                   type: 'string',
                   enum: VIDEO_TEMPLATE_IDS,
-                  description: '可选的 Seedance 或 MiniMax H3 内置模板。使用模板时仍必须在连接级提供实际 baseUrl：远端 HTTPS 默认端口，或 localhost、127.0.0.1、[::1] 的本机 HTTP 地址（可带端口）；显式能力和协议字段优先。',
+                  description: '可选的 Seedance 或 MiniMax H3 内置模板。使用模板时仍必须在连接级提供实际 baseUrl（支持无凭据的 HTTP 或 HTTPS 地址，可带自定义端口）；显式能力和协议字段优先。',
                 },
                 protocolSource: {
                   type: 'string',
@@ -766,6 +814,12 @@ export function registerProviderConfigAgentTools(): Array<() => void> {
                 label: '聊天协议',
                 value: CHAT_API_PROTOCOL_LABELS[resolveChatApiProtocol(draft.config.chatApiProtocol)],
               },
+              ...(draft.config.imageHosting ? [{
+                label: '自定义图床',
+                value: draft.config.imageHosting.enabled
+                  ? `${draft.config.imageHosting.uploadUrl}（字段 ${draft.config.imageHosting.fileField}，返回 ${draft.config.imageHosting.responseFormat === 'text' ? '纯文本' : draft.config.imageHosting.responseUrlPath}，鉴权 ${draft.config.imageHosting.auth}）`
+                  : '已停用',
+              }] : []),
               { label: '合并结果', value: describeProviderModelMerge(plan.merge) },
               { label: '验证状态', value: '已通过本地协议校验；尚未保存，未验证实际调用' },
             ],
@@ -815,12 +869,14 @@ export function registerProviderConfigAgentTools(): Array<() => void> {
           // 并入已有连接时保留用户自己起的连接名，只往里加模型
           const connectionName = existing?.name || draft.connectionName;
           const draftCatalog = (draft.config.catalogModels ?? []).map((model) => ({ ...model, provider: connectionId }));
+          const nextImageHosting = mergeProviderImageHosting(existing?.imageHosting, draft.config.imageHosting);
           const nextProvider: ApiProviderConfig = {
             ...draft.config,
             ...existing,
             name: connectionName,
             apiKey: existing?.apiKey ?? '',
             chatApiProtocol: resolveChatApiProtocol(draft.config.chatApiProtocol),
+            ...(nextImageHosting ? { imageHosting: nextImageHosting } : {}),
             selectedModels: merge.merged,
             catalogModels: mergeProviderModels(existing?.catalogModels, draftCatalog, draft.modelUpdateFields).merged,
             visibleModelCategories: existing ? existing.visibleModelCategories : draft.config.visibleModelCategories,

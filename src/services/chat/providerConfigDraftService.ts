@@ -9,6 +9,8 @@ import type {
   ImageReferenceRequestMode,
   ProviderModelSelection,
 } from '../../types';
+import type { ImageHostingConfig } from '../../types/imageHosting';
+import { validateImageHosting } from '../imageHostingService';
 import { GENERAL_MODEL_CATEGORY_LABELS } from '../../types';
 import type {
   ModelExecutionProfile,
@@ -21,7 +23,6 @@ import type {
 } from '../../types/aiTypes';
 import {
   analyzeModelProtocolExamples,
-  isLiteralLoopbackHttpUrl,
   type ModelProtocolExamples,
 } from '../ai/modelProtocolImport';
 import {
@@ -124,12 +125,16 @@ export interface ProviderConfigModelExamples extends Partial<ModelProtocolExampl
   imageCapability?: ImageModelCapability;
 }
 
+export type ProviderConfigImageHostingInput = Partial<Omit<ImageHostingConfig, 'credentialRef'>>;
+
 export interface ProviderConfigDraftInput {
   connectionId?: string;
   connectionName: string;
   baseUrl?: string;
   /** 文本/对话请求协议；旧调用缺省为 OpenAI 兼容。 */
   chatApiProtocol?: ChatApiProtocol;
+  /** 可选的连接级自定义图床配置（不含密钥或 credentialRef）。 */
+  imageHosting?: ProviderConfigImageHostingInput;
   models: ProviderConfigModelExamples[];
 }
 
@@ -205,20 +210,24 @@ function looksLikeCredentialLiteral(value: string, parentKey?: string): boolean 
 }
 
 function containsCredentialField(value: unknown): boolean {
-  const pending: unknown[] = [value];
+  const pending: Array<{ item: unknown; inImageHosting: boolean }> = [{ item: value, inImageHosting: false }];
   const visited = new WeakSet<object>();
   while (pending.length > 0) {
-    const current = pending.pop();
+    const entry = pending.pop()!;
+    const current = entry.item;
     if (!current || typeof current !== 'object') continue;
     if (visited.has(current)) continue;
     visited.add(current);
     if (Array.isArray(current)) {
-      for (const item of current) pending.push(item);
+      for (const item of current) pending.push({ item, inImageHosting: false });
       continue;
     }
     for (const [key, child] of Object.entries(current)) {
-      if (isCredentialFieldName(key)) return true;
-      pending.push(child);
+      const normalizedKey = normalizeCredentialFieldName(key);
+      // 仅允许 imageHosting.credentialSource 枚举（'separate' | 'connection'），仍拦截 credentialRef 与其他凭据键。
+      const allowedImageHostingMeta = entry.inImageHosting && normalizedKey === 'credentialsource';
+      if (!allowedImageHostingMeta && isCredentialFieldName(key)) return true;
+      pending.push({ item: child, inImageHosting: key === 'imageHosting' });
     }
   }
   return false;
@@ -670,7 +679,6 @@ function resolveDraftModelProtocol(
     category: examples.category,
     modelId: explicitModelId,
     baseUrl: declaredBaseUrl,
-    allowLocalHttpBaseUrl: true,
   });
   const displayName = examples.name?.trim() || explicitModelId || result.modelId;
   const diagnostic = result.warnings[0] ? `：${result.warnings[0]}` : '';
@@ -710,21 +718,16 @@ function normalizeConnectionId(value?: string): string {
 }
 
 /**
- * Agent 侧的 Base URL 规范化：先走和设置页同一套清理（补协议、去尾斜杠、
- * 剥掉助手常从文档里照抄的 /chat/completions 之类端点后缀），再做这里独有的
- * 安全校验——助手的输入来自它读到的网页，比用户手输的更不可信，
- * 所以远端仍只允许 HTTPS 默认端口。本机模型可使用三个字面回环主机的
- * HTTP 地址及端口；在 URL 规范化前检查主机，避免缩写或数字 IP 被转换后混入。
+ * Agent 侧的 Base URL 规范化：走和设置页同一套清理（补协议、去尾斜杠、
+ * 剥掉助手常从文档里照抄的 /chat/completions 之类端点后缀），
+ * 允许无凭据的 HTTP / HTTPS 任意端口地址（含本机、局域网与自建网关），
+ * 仍禁止内嵌账号密码与文档站域名。
  */
 function normalizeBaseUrl(value: string, chatApiProtocol: ChatApiProtocol): string {
-  const allowsLocalHttp = isLiteralLoopbackHttpUrl(value);
   const url = new URL(normalizeUrlInput(value, chatApiProtocol) || value);
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && allowsLocalHttp))
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:')
     || url.username || url.password) {
-    throw new Error('厂商 Base URL 必须是无凭据的 HTTPS 地址；本机 HTTP 仅允许 localhost、127.0.0.1 或 [::1]（可带端口）');
-  }
-  if (url.protocol === 'https:' && url.port && url.port !== '443') {
-    throw new Error('厂商 Base URL 只允许使用 HTTPS 默认端口');
+    throw new Error('厂商 Base URL 必须是无凭据的 HTTP 或 HTTPS 地址');
   }
   const firstHostLabel = url.hostname.toLowerCase().split('.')[0];
   if (DOCUMENTATION_HOST_LABELS.has(firstHostLabel)) {
@@ -993,13 +996,92 @@ function stableStringify(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
+function normalizeDraftImageHosting(
+  raw: ProviderConfigImageHostingInput | undefined,
+  baseUrl: string,
+): ImageHostingConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new Error('imageHosting 必须是普通 JSON 对象');
+  if (Object.hasOwn(raw, 'credentialRef')) {
+    throw new Error('imageHosting 不允许传入凭据引用 credentialRef');
+  }
+  const enabled = raw.enabled ?? true;
+  if (typeof enabled !== 'boolean') throw new Error('imageHosting.enabled 必须是布尔值');
+  const responseFormat = raw.responseFormat;
+  const auth = raw.auth ?? 'none';
+  const fileField = typeof raw.fileField === 'string' ? raw.fileField.trim() : 'file';
+  const uploadUrl = typeof raw.uploadUrl === 'string' ? raw.uploadUrl.trim() : '';
+  const responseUrlPath = responseFormat === 'text'
+    ? ''
+    : (typeof raw.responseUrlPath === 'string' ? raw.responseUrlPath.trim() : 'data.url');
+  if (!enabled) {
+    return {
+      enabled: false,
+      uploadUrl,
+      fileField: fileField || 'file',
+      responseUrlPath,
+      auth,
+    };
+  }
+  const formFields = raw.formFields?.map((field) => {
+    if (!isRecord(field) || typeof field.name !== 'string' || typeof field.value !== 'string') {
+      throw new Error('imageHosting.formFields 每项必须包含字符串 name 和 value');
+    }
+    if (looksLikeCredentialLiteral(field.value, field.name)) {
+      throw new Error(`imageHosting.formFields.${field.name} 不得包含真实密钥或凭据`);
+    }
+    return { name: field.name.trim(), value: field.value };
+  });
+  const successPath = typeof raw.successPath === 'string' && raw.successPath.trim()
+    ? raw.successPath.trim()
+    : undefined;
+  const normalized: ImageHostingConfig = {
+    enabled: true,
+    uploadUrl,
+    fileField,
+    responseUrlPath,
+    auth,
+    ...(auth === 'header' || auth === 'form'
+      ? { authField: typeof raw.authField === 'string' ? raw.authField.trim() : '' }
+      : {}),
+    ...(auth !== 'none' && raw.credentialSource ? { credentialSource: raw.credentialSource } : {}),
+    ...(responseFormat ? { responseFormat } : {}),
+    ...(typeof raw.fileNameField === 'string' && raw.fileNameField.trim()
+      ? { fileNameField: raw.fileNameField.trim() }
+      : {}),
+    ...(formFields && formFields.length > 0 ? { formFields } : {}),
+    ...(successPath ? { successPath, successValue: raw.successValue ?? 'true' } : {}),
+    ...(raw.maxFileBytes !== undefined ? { maxFileBytes: raw.maxFileBytes } : {}),
+    ...(raw.maxFileBytesByKind !== undefined ? { maxFileBytesByKind: structuredClone(raw.maxFileBytesByKind) } : {}),
+    ...(raw.allowedExtensions !== undefined ? { allowedExtensions: [...raw.allowedExtensions] } : {}),
+  };
+  // MCP 草稿不写入真实密钥；使用占位标记做结构、同源与字段合法性校验，真实密钥由用户在设置页补填。
+  validateImageHosting(normalized, true, { baseUrl, apiKey: 'draft-key-pending-user-input' });
+  return normalized;
+}
+
+export function mergeProviderImageHosting(
+  existing: ImageHostingConfig | undefined,
+  draftImageHosting: ImageHostingConfig | undefined,
+): ImageHostingConfig | undefined {
+  if (!draftImageHosting) return existing;
+  const merged: ImageHostingConfig = structuredClone(draftImageHosting);
+  if (!merged.enabled || merged.auth === 'none' || merged.credentialSource === 'connection') {
+    delete merged.credentialRef;
+  } else if (existing?.credentialRef) {
+    merged.credentialRef = existing.credentialRef;
+  }
+  return merged;
+}
+
 function targetSnapshot(provider: ApiProviderConfig | undefined): string {
-  // 显式白名单：apiKey、apiKeyRef 和目录刷新时间不进入基线。
+  // 显式白名单：apiKey、apiKeyRef、图床凭据引用和目录刷新时间不进入基线。
   return stableStringify(provider ? {
     name: provider.name,
     baseUrl: provider.baseUrl,
     chatApiProtocol: resolveChatApiProtocol(provider.chatApiProtocol),
     catalogId: provider.catalogId,
+    imageHosting: provider.imageHosting ? { ...provider.imageHosting, credentialRef: undefined } : undefined,
     selectedModels: provider.selectedModels,
     catalogModels: provider.catalogModels,
     visibleModelCategories: provider.visibleModelCategories,
@@ -1157,10 +1239,16 @@ export function summarizeProviderConfigDraft(draft: ProviderConfigDraft): string
     'generation-json-image-data-urls': 'data URL 数组',
     'edits-multipart': 'Multipart 图片文件',
   };
+  const imageHostingSummary = draft.config.imageHosting
+    ? draft.config.imageHosting.enabled
+      ? `自定义图床：${draft.config.imageHosting.uploadUrl}（字段 ${draft.config.imageHosting.fileField}，返回 ${draft.config.imageHosting.responseFormat === 'text' ? '纯文本' : draft.config.imageHosting.responseUrlPath}，鉴权 ${draft.config.imageHosting.auth}）`
+      : '自定义图床：已停用'
+    : undefined;
   return [
     `连接：${draft.connectionName}`,
     `地址：${draft.baseUrl}`,
     `聊天协议：${CHAT_API_PROTOCOL_LABELS[resolveChatApiProtocol(draft.config.chatApiProtocol)]}`,
+    ...(imageHostingSummary ? [imageHostingSummary] : []),
     `模型：${models.map((model) => (
       `${model.name}（${GENERAL_MODEL_CATEGORY_LABELS[model.category]}${model.inputModalities?.includes('image')
         ? '，可读图'
@@ -1203,6 +1291,7 @@ export function createProviderConfigDraft(
   if (analyzed.some((item) => item.baseUrl !== baseUrl)) {
     throw new Error('同一个厂商配置中的模型必须使用同一个 Base URL');
   }
+  const imageHosting = normalizeDraftImageHosting(input.imageHosting, baseUrl);
   const modelIds = new Set<string>();
   for (const { selection } of analyzed) {
     if (modelIds.has(selection.id)) throw new Error(`模型 ID 重复：${selection.id}`);
@@ -1227,6 +1316,7 @@ export function createProviderConfigDraft(
       baseUrl,
       chatApiProtocol,
       catalogId: 'custom-openai',
+      ...(imageHosting ? { imageHosting } : {}),
       selectedModels,
       catalogModels: selectedModels.map((model) => ({ ...model })),
       visibleModelCategories,

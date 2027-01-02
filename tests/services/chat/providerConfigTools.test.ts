@@ -147,13 +147,12 @@ afterEach(() => {
 });
 
 describe('provider config agent tools', () => {
-  it('describes reference transport and the literal loopback exception without relaxing document reading', () => {
+  it('describes reference transport and flexible HTTP/HTTPS base URLs without relaxing document reading', () => {
     const description = getAgentTool('provider_config_preview')!.description;
     expect(description).toContain('优先使用 AI Canvas 已接入的厂商专用上传');
     expect(description).toContain('如果接口只接受公网 URL');
     expect(description).toContain('{{inlineReferences}} 是已内联的 Data URL 数组');
-    expect(description).toContain('localhost、127.0.0.1 或 [::1]');
-    expect(description).toContain('不允许局域网或公网 HTTP');
+    expect(description).toContain('支持无凭据的 HTTP 或 HTTPS 地址');
     expect(getAgentTool('provider_docs_read')!.description).toContain('HTTPS');
   });
 
@@ -161,7 +160,10 @@ describe('provider config agent tools', () => {
     'http://localhost:8000/v1',
     'http://127.0.0.1:8188/v1',
     'http://[::1]:11434/v1',
-  ])('previews and saves a local HTTP provider without a network call: %s', async (baseUrl) => {
+    'http://100.96.154.117:30011',
+    'http://192.168.1.2:8000/v1',
+    'https://gateway.example.com:8443/v1',
+  ])('previews and saves an HTTP/HTTPS provider without a network call: %s', async (baseUrl) => {
     const input = declarativePreviewInput();
     input.baseUrl = baseUrl;
     const mcpContext: AgentToolContext = {
@@ -214,12 +216,10 @@ describe('provider config agent tools', () => {
   });
 
   it.each([
-    'http://192.168.1.2:8000/v1',
-    'http://127.1:8000/v1',
-    'http://2130706433:8000/v1',
-    'http://localhost.evil.example:8000/v1',
+    'ftp://gateway.example.com/v1',
     'http://user:pass@localhost:8000/v1',
-  ])('rejects unsafe HTTP previews without saving a connection: %s', async (baseUrl) => {
+    'https://user:pass@gateway.example.com/v1',
+  ])('rejects non-HTTP(S) or credential-bearing previews without saving a connection: %s', async (baseUrl) => {
     const input = declarativePreviewInput();
     input.baseUrl = baseUrl;
     const previousProviders = structuredClone(useAppStore.getState().config.providers);
@@ -227,7 +227,7 @@ describe('provider config agent tools', () => {
     const result = await getAgentTool('provider_config_preview')!.execute(context, input);
 
     expect(result).toMatchObject({ status: 'error', errorCode: 'PROVIDER_CONFIG_DRAFT_REJECTED' });
-    expect(result.modelContent).toContain('本机 HTTP 仅允许');
+    expect(result.modelContent).toContain('必须是无凭据的 HTTP 或 HTTPS 地址');
     expect(useAppStore.getState().config.providers).toEqual(previousProviders);
     expect(fileMocks.saveConfig).not.toHaveBeenCalled();
   });
@@ -1286,5 +1286,62 @@ describe('模型勾选卡片', () => {
     const empty = await tool.execute(context, { models, selectedIds: [] });
     expect(empty.status).toBe('error');
     expect(empty.summary).toContain('没有选择任何模型');
+  });
+
+  it('previews, displays, saves, and merges custom connection imageHosting via MCP', async () => {
+    const mcpContext: AgentToolContext = {
+      ...context,
+      conversationId: `mcp-control-${context.projectId}`,
+      mode: 'autonomous',
+    };
+    const input = declarativePreviewInput();
+    input.connectionName = 'H3 Studio';
+    input.baseUrl = 'http://100.96.154.117:30011';
+    input.imageHosting = {
+      enabled: true,
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'none',
+    };
+
+    const prepared = prepareAgentToolCall({
+      callId: 'h3-image-hosting-preview', toolId: 'provider_config_preview', input,
+    }, mcpContext);
+    expect(prepared.ok).toBe(true);
+
+    const preview = await getAgentTool('provider_config_preview')!.execute(mcpContext, input);
+    expect(preview.status).toBe('success');
+    expect(preview.modelContent).toContain('自定义图床：http://100.96.154.117:30011/uploads/images');
+
+    const draftId = readDraftId(preview.modelContent);
+    const display = getAgentTool('provider_config_apply')!.buildInputDisplay?.({ draftId }, mcpContext);
+    expect(display?.fields?.some((field) => field.label === '自定义图床'
+      && field.value.includes('http://100.96.154.117:30011/uploads/images'))).toBe(true);
+
+    const saved = await getAgentTool('provider_config_apply')!.execute(mcpContext, { draftId });
+    expect(saved.status).toBe('success');
+    const savedConn = Object.values(useAppStore.getState().config.providers)
+      .find((provider) => provider.baseUrl === 'http://100.96.154.117:30011');
+    expect(savedConn?.imageHosting).toEqual({
+      enabled: true,
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'none',
+    });
+
+    // 再次并入同一连接且未传 imageHosting 时，应保留原有图床配置
+    const followUp = declarativePreviewInput();
+    followUp.connectionName = 'H3 Studio';
+    followUp.baseUrl = 'http://100.96.154.117:30011';
+    const preview2 = await getAgentTool('provider_config_preview')!.execute(mcpContext, followUp);
+    expect(preview2.status).toBe('success');
+    const draftId2 = readDraftId(preview2.modelContent);
+    const saved2 = await getAgentTool('provider_config_apply')!.execute(mcpContext, { draftId: draftId2 });
+    expect(saved2.status).toBe('success');
+    const mergedConn = Object.values(useAppStore.getState().config.providers)
+      .find((provider) => provider.baseUrl === 'http://100.96.154.117:30011');
+    expect(mergedConn?.imageHosting).toEqual(savedConn?.imageHosting);
   });
 });

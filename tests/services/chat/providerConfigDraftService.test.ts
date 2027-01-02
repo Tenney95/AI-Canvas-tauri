@@ -6,6 +6,7 @@ import {
   clearProviderConfigDraftsForTests,
   createProviderConfigDraft,
   getProviderConfigDraft,
+  mergeProviderImageHosting,
   mergeProviderModels,
   type ProviderConfigDraftInput,
 } from '../../../src/services/chat/providerConfigDraftService';
@@ -932,7 +933,7 @@ fetch("https://docs.newapi.pro/v1beta/models/string:generateContent/", {
       .toThrow('不能使用文档站地址');
   });
 
-  it('cleans up the declared base URL without loosening its security checks', () => {
+  it('cleans up the declared base URL and accepts HTTP/HTTPS with custom ports', () => {
     // 助手常把文档里的完整端点当成 Base URL 抄回来
     const pastedEndpoint = structuredClone(createInput()) as ReturnType<typeof createInput>
       & { baseUrl?: string };
@@ -940,15 +941,15 @@ fetch("https://docs.newapi.pro/v1beta/models/string:generateContent/", {
     expect(createProviderConfigDraft('task-pasted-endpoint', pastedEndpoint).baseUrl)
       .toBe('https://gateway.example.com/v1');
 
-    const insecure = structuredClone(createInput()) as typeof pastedEndpoint;
-    insecure.baseUrl = 'http://gateway.example.com/v1';
-    expect(() => createProviderConfigDraft('task-insecure', insecure))
-      .toThrow('必须是无凭据的 HTTPS 地址');
+    const httpRemote = structuredClone(createInput()) as typeof pastedEndpoint;
+    httpRemote.baseUrl = 'http://gateway.example.com/v1';
+    expect(createProviderConfigDraft('task-http-remote', httpRemote).baseUrl)
+      .toBe('http://gateway.example.com/v1');
 
-    const oddPort = structuredClone(createInput()) as typeof pastedEndpoint;
-    oddPort.baseUrl = 'https://gateway.example.com:8443/v1';
-    expect(() => createProviderConfigDraft('task-odd-port', oddPort))
-      .toThrow('只允许使用 HTTPS 默认端口');
+    const customHttpsPort = structuredClone(createInput()) as typeof pastedEndpoint;
+    customHttpsPort.baseUrl = 'https://gateway.example.com:8443/v1';
+    expect(createProviderConfigDraft('task-custom-https-port', customHttpsPort).baseUrl)
+      .toBe('https://gateway.example.com:8443/v1');
   });
 
   it.each([
@@ -957,13 +958,17 @@ fetch("https://docs.newapi.pro/v1beta/models/string:generateContent/", {
     ['http://127.0.0.1:8188/v1/', 'http://127.0.0.1:8188/v1'],
     ['http://[::1]:11434/v1', 'http://[::1]:11434/v1'],
     ['HTTP://LOCALHOST:8000/v1?unused=value#section', 'http://localhost:8000/v1'],
+    ['http://100.96.154.117:30011/', 'http://100.96.154.117:30011'],
+    ['http://192.168.1.2:8000/v1', 'http://192.168.1.2:8000/v1'],
+    ['https://localhost:8000/v1', 'https://localhost:8000/v1'],
+    ['https://gateway.example.com:8443/v1', 'https://gateway.example.com:8443/v1'],
     ['https://gateway.example.com:443/v1?unused=value#section', 'https://gateway.example.com/v1'],
-  ])('allows the documented local HTTP boundary and normalizes %s', (baseUrl, expected) => {
+  ])('allows HTTP/HTTPS base URLs with custom ports and normalizes %s', (baseUrl, expected) => {
     const input = declarativeInput();
     input.baseUrl = baseUrl;
     const originalProtocol = structuredClone(input.models[0].executionProtocol);
 
-    const draft = createProviderConfigDraft('task-local-http', input);
+    const draft = createProviderConfigDraft('task-flexible-url', input);
 
     expect(draft.baseUrl).toBe(expected);
     expect(draft.config.baseUrl).toBe(expected);
@@ -973,42 +978,26 @@ fetch("https://docs.newapi.pro/v1beta/models/string:generateContent/", {
   });
 
   it.each([
-    'http://192.168.1.2:8000/v1',
-    'http://10.0.0.1/v1',
-    'http://gateway.example.com/v1',
-    'http://localhost.evil.example:8000/v1',
-    'http://localhost.:8000/v1',
-    'http://sub.localhost:8000/v1',
-    'http://127.1:8000/v1',
-    'http://127.0.0.2:8000/v1',
-    'http://2130706433:8000/v1',
-    'http://0x7f000001:8000/v1',
-    'http://0177.0.0.1:8000/v1',
-    'http://%6cocalhost:8000/v1',
-    'http://[0:0:0:0:0:0:0:1]:8000/v1',
+    'ftp://gateway.example.com/v1',
+    'file:///tmp/api',
     'http://user:pass@localhost:8000/v1',
+    'http://user:pass@100.96.154.117:30011',
     'https://user:pass@gateway.example.com/v1',
-  ])('rejects non-literal loopback or credential-bearing base URL %s', (baseUrl) => {
+  ])('rejects non-HTTP(S) or credential-bearing base URL %s', (baseUrl) => {
     const input = declarativeInput();
     input.baseUrl = baseUrl;
 
-    expect(() => createProviderConfigDraft('task-unsafe-local-http', input))
-      .toThrow('必须是无凭据的 HTTPS 地址');
-  });
-
-  it('does not allow non-default HTTPS ports even on a loopback host', () => {
-    const input = declarativeInput();
-    input.baseUrl = 'https://localhost:8000/v1';
-
-    expect(() => createProviderConfigDraft('task-local-https-port', input))
-      .toThrow('只允许使用 HTTPS 默认端口');
+    expect(() => createProviderConfigDraft('task-unsafe-base-url', input))
+      .toThrow('必须是无凭据的 HTTP 或 HTTPS 地址');
   });
 
   it.each([
     'http://localhost:8000/custom-api',
     'http://127.0.0.1:8188/custom-api',
     'http://[::1]:11434/custom-api',
-  ])('uses the explicitly declared local HTTP prefix when importing request examples: %s', (baseUrl) => {
+    'http://100.96.154.117:30011/custom-api',
+    'https://gateway.example.com:8443/custom-api',
+  ])('uses the explicitly declared HTTP/HTTPS prefix when importing request examples: %s', (baseUrl) => {
     const input: ProviderConfigDraftInput = {
       ...createInput(),
       baseUrl,
@@ -1018,7 +1007,7 @@ fetch("https://docs.newapi.pro/v1beta/models/string:generateContent/", {
       'https://gateway.example.com/v1', baseUrl,
     );
 
-    const draft = createProviderConfigDraft('task-local-example', input);
+    const draft = createProviderConfigDraft('task-http-example', input);
 
     expect(draft.baseUrl).toBe(baseUrl);
     expect(draft.config.selectedModels?.[0].executionProfile?.protocol?.submit.path)
@@ -1027,51 +1016,30 @@ fetch("https://docs.newapi.pro/v1beta/models/string:generateContent/", {
       .toMatchObject({ model: '{{model}}', prompt: '{{prompt}}' });
   });
 
-  it('requires an explicit base URL before importing HTTP request examples', () => {
+  it('infers an HTTP base URL directly from HTTP request examples when baseUrl is omitted', () => {
     const input = createInput();
+    input.models = [input.models[0]];
     input.models[0].submitRequest = IMAGE_REQUEST.replace(
-      'https://gateway.example.com/v1', 'http://localhost:8000/v1',
+      'https://gateway.example.com/v1', 'http://100.96.154.117:30011/v1',
     );
 
-    expect(() => createProviderConfigDraft('task-local-missing-base', input))
-      .toThrow('本机 HTTP 请求示例必须显式提供');
+    const draft = createProviderConfigDraft('task-inferred-http', input);
+    expect(draft.baseUrl).toBe('http://100.96.154.117:30011/v1');
   });
 
-  it.each([
-    'http://127.1:8000/v1',
-    'http://2130706433:8000/v1',
-    'http://localhost.evil.example:8000/v1',
-    'http://user:pass@localhost:8000/v1',
-    'http://localhost:8001/v1',
-    'http://127.0.0.1:8000/v1',
-    'https://localhost/v1',
-  ])('checks the original request authority against the explicit HTTP base URL: %s', (requestBaseUrl) => {
+  it('rejects credential-bearing URLs inside request examples', () => {
     const input: ProviderConfigDraftInput = {
       ...createInput(), baseUrl: 'http://localhost:8000/v1', models: [createInput().models[0]],
     };
     input.models[0].submitRequest = IMAGE_REQUEST.replace(
-      'https://gateway.example.com/v1', requestBaseUrl,
+      'https://gateway.example.com/v1', 'http://user:pass@localhost:8000/v1',
     );
 
-    expect(() => createProviderConfigDraft('task-local-origin-mismatch', input))
-      .toThrow('本机 HTTP 请求示例必须使用与 baseUrl 同源的字面回环地址');
+    expect(() => createProviderConfigDraft('task-example-creds', input))
+      .toThrow('请求示例地址不能包含账号或密码凭据');
   });
 
-  it.each(['127.1', '2130706433', '0x7f000001', '0177.0.0.1'])(
-    'rejects a request host %s before URL parsing can turn it into the allowed 127.0.0.1 origin', (host) => {
-      const input: ProviderConfigDraftInput = {
-        ...createInput(), baseUrl: 'http://127.0.0.1:8000/v1', models: [createInput().models[0]],
-      };
-      input.models[0].submitRequest = IMAGE_REQUEST.replace(
-        'https://gateway.example.com/v1', `http://${host}:8000/v1`,
-      );
-
-      expect(() => createProviderConfigDraft('task-local-numeric-alias', input))
-        .toThrow('本机 HTTP 请求示例必须使用与 baseUrl 同源的字面回环地址');
-    },
-  );
-
-  it('rejects a cross-origin polling request when importing a local HTTP task', () => {
+  it('rejects a cross-origin polling request when importing an HTTP task', () => {
     const baseUrl = 'http://localhost:8000/v1';
     const video = createInput().models[1];
     const input: ProviderConfigDraftInput = {
@@ -1085,7 +1053,7 @@ fetch("https://docs.newapi.pro/v1beta/models/string:generateContent/", {
     };
 
     expect(() => createProviderConfigDraft('task-local-poll-origin-mismatch', input))
-      .toThrow('本机 HTTP 请求示例必须使用与 baseUrl 同源的字面回环地址');
+      .toThrow('检测到多个不同域名或端口');
   });
 
   it('stores the native chat protocol and routes text models through the connection adapter', () => {
@@ -1495,5 +1463,112 @@ describe('Seedance built-in provider templates', () => {
       baseUrl: 'https://api.minimax.io',
       models: [{ modelId: 'MiniMax-H3-Context-IR' }],
     })).toThrow('examples 模式必须提供 submitRequest');
+  });
+
+  it('validates and stores optional connection-level imageHosting without credentials', () => {
+    const input = declarativeInput();
+    input.baseUrl = 'http://100.96.154.117:30011';
+    input.imageHosting = {
+      enabled: true,
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'none',
+    };
+    const draft = createProviderConfigDraft('task-image-hosting', input);
+    expect(draft.config.imageHosting).toEqual({
+      enabled: true,
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'none',
+    });
+    expect(draft.summary).toContain('自定义图床：http://100.96.154.117:30011/uploads/images');
+
+    const sameOriginKeyInput = declarativeInput();
+    sameOriginKeyInput.baseUrl = 'https://gateway.example.com/v1';
+    sameOriginKeyInput.imageHosting = {
+      uploadUrl: '{{baseUrl}}/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'url',
+      auth: 'bearer',
+      credentialSource: 'connection',
+    };
+    const sameOriginDraft = createProviderConfigDraft('task-image-hosting-conn-key', sameOriginKeyInput);
+    expect(sameOriginDraft.config.imageHosting).toMatchObject({
+      enabled: true,
+      uploadUrl: '{{baseUrl}}/uploads/images',
+      auth: 'bearer',
+      credentialSource: 'connection',
+    });
+
+    const crossOriginKeyInput = declarativeInput();
+    crossOriginKeyInput.imageHosting = {
+      uploadUrl: 'https://other-host.example.com/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'url',
+      auth: 'bearer',
+      credentialSource: 'connection',
+    };
+    expect(() => createProviderConfigDraft('task-image-hosting-cross', crossOriginKeyInput))
+      .toThrow('同源地址');
+
+    const secretFieldInput = declarativeInput();
+    secretFieldInput.imageHosting = {
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'none',
+      formFields: [{ name: 'purpose', value: 'sk-live-secret-1234567890' }],
+    };
+    expect(() => createProviderConfigDraft('task-image-hosting-secret', secretFieldInput))
+      .toThrow('不得包含真实密钥或凭据');
+
+    const forgedRefInput = declarativeInput() as ProviderConfigDraftInput & {
+      imageHosting: Record<string, unknown>;
+    };
+    forgedRefInput.imageHosting = {
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      credentialRef: 'secret:image-host/forged',
+    };
+    expect(() => createProviderConfigDraft('task-image-hosting-ref', forgedRefInput))
+      .toThrow('不得包含 API Key 或其他凭据字段');
+  });
+
+  it('merges connection imageHosting while preserving or clearing credentialRef safely', () => {
+    const existing = {
+      enabled: true,
+      uploadUrl: 'https://img.example.com/upload',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'bearer' as const,
+      credentialSource: 'separate' as const,
+      credentialRef: 'secret:image-host/existing-1',
+    };
+    expect(mergeProviderImageHosting(existing, undefined)).toBe(existing);
+    expect(mergeProviderImageHosting(existing, {
+      enabled: true,
+      uploadUrl: 'https://img.example.com/v2/upload',
+      fileField: 'file',
+      responseUrlPath: 'url',
+      auth: 'bearer',
+      credentialSource: 'separate',
+    })).toMatchObject({
+      uploadUrl: 'https://img.example.com/v2/upload',
+      credentialRef: 'secret:image-host/existing-1',
+    });
+    expect(mergeProviderImageHosting(existing, {
+      enabled: true,
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'none',
+    })).toEqual({
+      enabled: true,
+      uploadUrl: 'http://100.96.154.117:30011/uploads/images',
+      fileField: 'file',
+      responseUrlPath: 'data.url',
+      auth: 'none',
+    });
   });
 });

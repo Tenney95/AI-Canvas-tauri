@@ -44,8 +44,6 @@ export interface ModelProtocolImportOptions {
   category?: GeneralModelCategory;
   modelId?: string;
   baseUrl?: string;
-  /** 仅受限的本机配置入口开启；HTTP 示例仍需显式、同源的字面回环 baseUrl。 */
-  allowLocalHttpBaseUrl?: boolean;
 }
 
 export interface ModelProtocolExamples {
@@ -647,24 +645,13 @@ function inferBaseUrl(urls: URL[]): BaseUrlResolution | undefined {
   return { baseUrl: `${urls[0].origin}${prefix}`, prefix };
 }
 
-export function isLiteralLoopbackHttpUrl(value: string): boolean {
-  const authority = /^http:\/\/([^/?#]*)/i.exec(value.trim())?.[1];
-  return authority !== undefined
-    && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(authority);
-}
-
-function resolveExplicitBaseUrl(
-  rawBaseUrl: string | undefined,
-  allowLocalHttpBaseUrl = false,
-): BaseUrlResolution | undefined {
+function resolveExplicitBaseUrl(rawBaseUrl: string | undefined): BaseUrlResolution | undefined {
   const candidate = rawBaseUrl?.trim();
   if (!candidate) return undefined;
   try {
     const url = new URL(candidate);
-    const allowsLocalHttp = allowLocalHttpBaseUrl && isLiteralLoopbackHttpUrl(candidate);
-    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && allowsLocalHttp))
-      || url.username || url.password
-      || (url.protocol === 'https:' && url.port && url.port !== '443')) {
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:')
+      || url.username || url.password) {
       return undefined;
     }
     const pathname = url.pathname.replace(/\/+$/, '');
@@ -1252,30 +1239,22 @@ export function analyzeModelProtocolDocument(
     ...requests.map((request) => request.format),
     ...(requests.some((request) => request.response !== undefined) ? ['json' as const] : []),
   ]);
-  if (options.allowLocalHttpBaseUrl && (
-    /^http:/i.test(options.baseUrl ?? '')
-    || (!options.baseUrl && requests.some((request) => /^http:/i.test(request.url)))
-  )) {
-    if (!options.baseUrl || !isLiteralLoopbackHttpUrl(options.baseUrl)) {
-      throw new Error('本机 HTTP 请求示例必须显式提供字面回环 baseUrl（localhost、127.0.0.1 或 [::1]，可带端口）');
-    }
-    const baseOrigin = new URL(options.baseUrl).origin;
-    if (requests.some((request) => !isLiteralLoopbackHttpUrl(request.url)
-      || new URL(request.url).origin !== baseOrigin)) {
-      throw new Error('本机 HTTP 请求示例必须使用与 baseUrl 同源的字面回环地址，不能使用 IP 缩写、其他主机或端口');
-    }
-  }
   const urls = requests.map(parseUrl);
-  const explicitBaseResolution = resolveExplicitBaseUrl(options.baseUrl, options.allowLocalHttpBaseUrl);
+  if (urls.some((url) => url.username || url.password)) {
+    throw new Error('请求示例地址不能包含账号或密码凭据');
+  }
+  const hasMultipleOrigins = urls.length > 1 && urls.some((url) => url.origin !== urls[0].origin);
+  const explicitBaseResolution = resolveExplicitBaseUrl(options.baseUrl);
   const usesPlaceholderOrigin = urls.some((url) => url.hostname.toLowerCase() === 'loading');
-  const baseResolution = explicitBaseResolution
-    ?? (usesPlaceholderOrigin ? undefined : inferBaseUrl(urls));
+  const baseResolution = hasMultipleOrigins
+    ? undefined
+    : explicitBaseResolution ?? (usesPlaceholderOrigin ? undefined : inferBaseUrl(urls));
   if (options.baseUrl && !explicitBaseResolution) {
-    warnings.push('显式 Base URL 无效，必须是无凭据的标准 HTTPS 地址。');
+    warnings.push('显式 Base URL 无效，必须是无凭据的 HTTP 或 HTTPS 地址。');
+  } else if (hasMultipleOrigins) {
+    warnings.push('检测到多个不同域名或端口，请确认提交和查询接口是否属于同一连接。');
   } else if (!baseResolution && usesPlaceholderOrigin) {
     warnings.push('请求示例使用 https://loading 占位地址，需要提供实际 Base URL。');
-  } else if (!baseResolution) {
-    warnings.push('检测到多个不同域名，请确认提交和查询接口是否属于同一连接。');
   }
 
   const submitRequest = requests[0];
