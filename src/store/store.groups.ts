@@ -31,6 +31,13 @@ import { localMediaUrlToPath } from '../utils/mediaUrl';
 import { resolveUniqueDestPath, joinPath, notifyProjectDiskChanged } from '../services/fs/core';
 import { persistMissingNodeTextFiles } from '../services/nodeTextFilePersistence';
 import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation, registerCanvasDerivation, type CanvasDerivationGuard } from '../services/canvasDerivationGuard';
+import {
+  relocateOwnedDramaAssets,
+  relocateOwnedShotlistNodes,
+  stripOwnedDramaAssetsContent,
+  stripOwnedDramaAssetsLibrary,
+  stripOwnedShotlistNodeData,
+} from './groups/namedImageReferences';
 import { persistMediaRelocation, pendingMediaRelocations, completeMediaRelocation,
   isNativeClipboardImageArtifact, isOrdinaryNamedImageAssetId, listNamedImagePlacements, mediaFileAllocationKey, prepareNamedImagePlacement,
   relocateMediaReferences, relocateOwnedMediaReferences, type MediaRelocation } from '../services/indexedDb/mediaRelocations';
@@ -48,7 +55,7 @@ import {
 export interface GroupSlice {
   groups: NodeGroup[];
   layoutEpisodeGroups: (selectedOnly?: boolean, columns?: number) => string[];
-  groupSelectedNodes: () => void;
+  groupSelectedNodes: (options?: { name?: string }) => string | null;
   ungroupSelectedNodes: () => void;
   enableSingleFileGrouping: (nodeId: string, confirmedPath: string, mode?: 'direct-root') => Promise<boolean>;
   renameGroup: (id: string, name: string) => void;
@@ -94,7 +101,34 @@ export const COLLAPSED_GROUP_SIZE = { width: 220, height: 152 };
 
 // 自动保存每 2 秒可能触发一次，重入会让同一个文件被搬两次
 let syncingGroupFiles = false;
+let autoAdoptingGroupFiles = false;
+let scheduledGroupWork = 0;
 let queuedGroupSync: (() => Promise<void>) | null = null;
+const groupIdleWaiters = new Set<() => void>();
+const isGroupSyncBusy = () => syncingGroupFiles || autoAdoptingGroupFiles || scheduledGroupWork > 0 || queuedGroupSync !== null;
+function notifyGroupSyncIdle() {
+  if (isGroupSyncBusy()) return;
+  for (const resolve of [...groupIdleWaiters]) {
+    groupIdleWaiters.delete(resolve);
+    resolve();
+  }
+}
+
+/** 等待当前挂起或进行中的分组单文件纳管/搬移完成，避免 MCP 连续工具调用撞上活体移动围栏。 */
+export function waitForGroupSyncIdle(signal?: AbortSignal): Promise<void> {
+  if (!isGroupSyncBusy() || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      groupIdleWaiters.delete(finish);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    groupIdleWaiters.add(finish);
+    signal?.addEventListener('abort', finish, { once: true });
+    if (!isGroupSyncBusy()) finish();
+  });
+}
+
 const retiredFolders = new Map<string, Set<string>>();
 function retireFolders(projectId: string | null, names: string[]) {
   if (projectId) retiredFolders.set(projectId, new Set([...(retiredFolders.get(projectId) ?? []), ...names]));
@@ -104,7 +138,7 @@ function retireFolders(projectId: string | null, names: string[]) {
 function groupFilesSignature(state: Pick<AppState, 'nodes' | 'groups'>): string {
   return JSON.stringify([
     state.groups.map((group) => [group.id, sanitizeFolderName(group.name)]),
-    state.nodes.map((node) => [node.id, node.type, node.parentId, node.data.filePath,
+    state.nodes.map((node) => [node.id, node.type, node.parentId, node.data.filePath, Boolean(node.data.nativeRootImage),
       node.data.storyboardOverrides?.map((cell) => cell?.filePath), node.data.directorCaptureFilePaths]),
   ]);
 }
@@ -128,7 +162,7 @@ function isAbsoluteImagePath(path: string): boolean {
 }
 
 function isNativeLocalSourceImage(data: BaseNodeData): boolean {
-  return data.type === 'ai-image' && data.role === 'source' && data.status === 'success'
+  return (data.type === 'ai-image' || data.type === 'source-image') && data.role === 'source' && data.status === 'success'
     && typeof data.filePath === 'string' && isAbsoluteImagePath(data.filePath);
 }
 
@@ -176,19 +210,29 @@ async function moveNamedImage(node: AppState['nodes'][number], folder: string | 
     .map((path) => mediaFileAllocationKey(root + '/' + path)));
   const hasPath = (object: unknown) => hasNamedImagePath(object, targetPaths, root);
   const live = get();
-  if (hasPath(live.messages) || live.nodes.some((other) => other.id !== node.id && hasPath(other.data))
+  const strippedPersistedContent = stripOwnedDramaAssetsContent(aggregate.content, node.id, rootRef);
+  const strippedLiveDrama = stripOwnedDramaAssetsLibrary(live.dramaAssets, node.id, rootRef);
+  if (hasPath(live.messages)
+    || live.nodes.some((other) => other.id !== node.id && hasPath(stripOwnedShotlistNodeData(other.data, node.id, rootRef)))
     || live.history.some((entry) => entry.nodes.some((other) => {
       // Undo can resurrect a deleted bare reference. The actual generated
       // owner can follow its verified alias; other historic nodes pin it.
       const oldProof = readNativeRootMediaProof(other.data.nativeRootImage);
-      return !(other.id === node.id && other.data.artifactId === artifactId
-        && oldProof?.sha256 === proof.sha256 && oldProof.bytes === proof.bytes) && hasPath(other.data);
+      if (other.id === node.id) {
+        return !(other.data.artifactId === artifactId
+          && oldProof?.sha256 === proof.sha256 && oldProof.bytes === proof.bytes) && hasPath(other.data);
+      }
+      return hasPath(stripOwnedShotlistNodeData(other.data, node.id, rootRef));
     }))
     || aggregate.canvases.some((item) => item.nodes.some((entry) => {
-      const candidate = entry as { id?: string } | null;
-      return (item.id !== context.canvasId || candidate?.id !== node.id) && hasPath(entry);
+      const candidate = entry as { id?: string; data?: unknown } | null;
+      if (item.id === context.canvasId && candidate?.id === node.id) return false;
+      const checked = item.id === context.canvasId && candidate
+        ? { ...candidate, data: stripOwnedShotlistNodeData(candidate.data, node.id, rootRef) }
+        : entry;
+      return hasPath(checked);
     }))
-    || hasPath([aggregate.content, aggregate.episodeContents, capture.exchange, editors,
+    || hasPath([strippedPersistedContent, strippedLiveDrama, aggregate.episodeContents, capture.exchange, editors,
       assets.filter((asset) => asset.rootRef === rootRef)])) return namedMoveBlocked;
   // Observe the exact completed artifact; protect any other task receipt or
   // live input snapshot. The allocated file is also checked natively by hash.
@@ -211,6 +255,31 @@ async function moveNamedImage(node: AppState['nodes'][number], folder: string | 
     && !await exists(joinPath(projectDir, preferred)) ? preferred
     : (folder ? folder + '/' : '') + (await resolveUniqueDestPath(folderPath, name, true)).split(/[\\/]/).at(-1);
   if (!isNativePlacedImagePath(target) || !fresh()) return namedMoveBlocked;
+  const persistedDramaAssets = (aggregate.content as { dramaAssets?: unknown } | undefined)?.dramaAssets;
+  const persistedHasDramaRef = Boolean(persistedDramaAssets && hasPath(persistedDramaAssets));
+  const buildProjection = (state: AppState, nextMedia: { relativePath: string; filePath: string; url: string }) => {
+    const ownerUpdated = state.nodes.map((item) => item.id === node.id ? { ...item, data: { ...item.data,
+      ...nativeRootImageRenamePatch(item.data, nextMedia) } } : item);
+    const shotlistNodes = relocateOwnedShotlistNodes(ownerUpdated, node.id, rootRef, hasPath, nextMedia);
+    let historyChanged = false;
+    const history = state.history.map((entry) => {
+      const updated = relocateOwnedShotlistNodes(entry.nodes, node.id, rootRef, hasPath, nextMedia);
+      if (!updated.changed) return entry;
+      historyChanged = true;
+      return { ...entry, nodes: updated.nodes };
+    });
+    const drama = relocateOwnedDramaAssets(state.dramaAssets, node.id, rootRef, hasPath, nextMedia);
+    return {
+      nodes: shotlistNodes.nodes,
+      history,
+      historyChanged,
+      dramaAssets: drama.dramaAssets,
+      dramaChanged: drama.changed,
+    };
+  };
+  if (persistedHasDramaRef && !buildProjection(live, { relativePath: target, filePath: joinPath(projectDir, target), url: '' }).dramaChanged) {
+    return namedMoveBlocked;
+  }
   const assertCurrent = () => {
     if (!fresh() || isNodeMediaCopySource(physical.filePath)) throw new Error('生成图片引用已变化');
   };
@@ -240,14 +309,18 @@ async function moveNamedImage(node: AppState['nodes'][number], folder: string | 
         }
         const current = get(), liveContext = current.projectExecutionContext;
         if (liveContext?.kind !== 'canvas' || liveContext.projectId !== owner) throw new Error('生成图片所属画布已变化');
-        const nodes = current.nodes.map((item) => item.id === node.id ? { ...item, data: { ...item.data,
-          ...nativeRootImageRenamePatch(item.data, { relativePath: target, filePath, url }) } } : item);
-        const updateLive = () => publish(() => set({ nodes,
-          projectExecutionContext: { ...liveContext, runtimeEpoch: crypto.randomUUID() } }));
+        const projected = buildProjection(current, { relativePath: target, filePath, url });
+        if (persistedHasDramaRef && !projected.dramaChanged) throw new Error('项目资产库引用已变化');
+        const updateLive = () => publish(() => set({
+          nodes: projected.nodes,
+          ...(projected.historyChanged ? { history: projected.history } : {}),
+          ...(projected.dramaChanged ? { dramaAssets: projected.dramaAssets } : {}),
+          projectExecutionContext: { ...liveContext, runtimeEpoch: crypto.randomUUID() },
+        }));
         try {
-          await saveNamedImageMoveProjection(get, permit, nodes, () => {
+          await saveNamedImageMoveProjection(get, permit, projected.nodes, () => {
             if (!fresh()) throw new Error('生成图片引用已变化');
-          });
+          }, projected.dramaChanged ? projected.dramaAssets : undefined);
         } catch {
           try {
             await invoke('relocate_native_named_image', { projectId: owner, action: 'move', nonce: permit.nonce, source: target, target: physical.relativePath, ...proof });
@@ -275,7 +348,7 @@ async function moveNamedImage(node: AppState['nodes'][number], folder: string | 
 
 async function relocateGroupedFiles(projectId: string, projectDir: string, guard: CanvasDerivationGuard,
   set: Parameters<StateCreator<AppState>>[0], get: () => AppState,
-  pending: MediaRelocation[], scanFiles: boolean): Promise<boolean> {
+  pending: MediaRelocation[], scanFiles: boolean): Promise<{ finished: boolean; complete: boolean }> {
   const native = guard.expectedContext?.modelGeneration === 1;
   const fresh = () => isCanvasDerivationFresh(guard, get());
   let expectedSignature = groupFilesSignature(get());
@@ -287,6 +360,7 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
     }
     return fresh();
   };
+  const aborted = { finished: false, complete: false };
   const key = (value: string) => value.replace(/\\/g, '/');
   let indexedNodes: AppState['nodes'] | undefined;
   let indexedGroups: AppState['groups'] | undefined;
@@ -323,21 +397,21 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
     await completeMediaRelocation(move);
     return inputsFresh();
   };
-  if (!inputsFresh()) return false;
+  if (!inputsFresh()) return aborted;
   if (native) {
     // 旧日志缺少新库的引用范围证明。撤去待清理项，保留源与副本，由当前画布按新规则重新归档。
     for (const move of pending) {
-      if (!inputsFresh()) return false;
+      if (!inputsFresh()) return aborted;
       await completeMediaRelocation(move);
     }
   } else if (pending.length) {
     set((state) => pending.reduce((current, move) => move.ownerId
       ? relocateOwnedMediaReferences(current, move, move.ownerId) : relocateMediaReferences(current, [move]), state));
     expectedSignature = groupFilesSignature(get());
-    if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return false;
-    for (const move of pending) if (!await finish(move)) return false;
+    if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return aborted;
+    for (const move of pending) if (!await finish(move)) return aborted;
   }
-  if (!scanFiles) return inputsFresh();
+  if (!scanFiles) return { finished: inputsFresh(), complete: inputsFresh() };
   index();
   const nodeIds = [...nodeById.values()].filter((node) => node.type !== 'group').map((node) => node.id);
   const root = stripVerbatimPrefix(projectDir).replace(/\\/g, '/').replace(/\/+$/, '');
@@ -346,10 +420,10 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
   for (const nodeId of nodeIds) {
     index();
     const initial = nodeById.get(nodeId);
-    if (!initial || !fresh()) return false;
+    if (!initial || !fresh()) return aborted;
     const slots = [null, ...(initial.data.storyboardOverrides ?? []).map((_, index) => index)];
     for (const slot of slots) {
-      if (!fresh()) return false;
+      if (!fresh()) return aborted;
       index();
       const node = nodeById.get(nodeId);
       if (!node) break;
@@ -359,13 +433,13 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
         const placed = await moveNamedImage(node, folder, projectDir, guard, get, set, inputsFresh);
         if (placed === namedMoveNeedsReload) {
           get().showToast(t('生成图片已保留。位置尚未确认，请重新打开项目恢复文件引用。'), 'error');
-          return false;
+          return aborted;
         }
         if (placed === namedMovePublished) {
           queuedGroupSync = get().syncGroupFiles;
-          return false; // exact new runtime epoch needs a new derivation
+          return aborted; // exact new runtime epoch needs a new derivation
         }
-        if (!inputsFresh()) return false;
+        if (!inputsFresh()) return aborted;
         if (placed === namedMoveBlocked || placed === namedMoveActive) {
           complete = false; // a later explicit sync may find the file no longer pinned
           get().showToast(t(placed === namedMoveActive
@@ -377,7 +451,7 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
           set((state) => ({ nodes: state.nodes.map((item) => item.id === nodeId
             ? { ...item, data: { ...item.data, ...nativeRootImageRenamePatch(item.data, placed) } } : item) }));
           expectedSignature = groupFilesSignature(get());
-          if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return false;
+          if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return aborted;
         }
         continue;
       }
@@ -404,41 +478,53 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
         || (currentFolder === folder && !shared)) continue;
       if (native) {
         // 只有上方核验了归属和跨画布引用的原图可以落盘搬移。
-        // 其他文件只改画布分组，保留路径和素材身份，不能退回旧项目的复制流程。
-        if (slot === null && isNativeLocalSourceImage(node.data)) keptUnverifiedImage = true;
+        // 对尚未纳管的单文件原图（含 MCP 导入的 source-image），先尝试安全纳管并在下一轮搬移；
+        // 其他无法确认归属的文件只改画布分组，不退回旧项目的复制流程。
+        if (slot === null && canEnableSingleFileGrouping(node.data)) {
+          const adopted = await get().enableSingleFileGrouping(node.id, path, folder ? 'direct-root' : undefined);
+          if (adopted) {
+            queuedGroupSync = get().syncGroupFiles;
+            return aborted;
+          }
+          complete = false;
+          keptUnverifiedImage = true;
+        } else if (slot === null && isNativeLocalSourceImage(node.data)) {
+          complete = false;
+          keptUnverifiedImage = true;
+        }
         continue;
       }
       const moved = await moveFile(path, projectDir, folder, shared, inputsFresh);
-      if (!inputsFresh()) return false;
+      if (!inputsFresh()) return aborted;
       if (!moved) { complete = false; continue; }
       const oldAssetUrl = await getAssetUrlFromPath(path);
-      if (!inputsFresh()) return false;
+      if (!inputsFresh()) return aborted;
       const move: MediaRelocation = { oldPath: path, newPath: moved.filePath, assetUrl: moved.assetUrl,
         relativePath: moved.relativePath, projectId, ownerId: shared ? nodeId : undefined, oldAssetUrl };
       await persistMediaRelocation(move, shared ? nodeId : undefined);
-      if (!inputsFresh()) return false; // 已落盘的迁移留待下次打开项目恢复。
+      if (!inputsFresh()) return aborted; // 已落盘的迁移留待下次打开项目恢复。
       set((state) => shared ? relocateOwnedMediaReferences(state, move, nodeId) : relocateMediaReferences(state, [move]));
       expectedSignature = groupFilesSignature(get());
-      if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return false;
-      if (!await finish(move)) return false;
+      if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return aborted;
+      if (!await finish(move)) return aborted;
     }
   }
-  if (keptUnverifiedImage && inputsFresh()) {
+  const finished = inputsFresh();
+  if (keptUnverifiedImage && finished) {
     get().showToast(t('画布分组已更新。无法确认旧图片可独立搬移，文件保留在原位置，没有创建副本。'));
   }
-  return complete && inputsFresh();
+  return { finished, complete: complete && finished };
 }
 
 export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set, get) => {
   let syncedSignature: { projectId: string; signature: string } | undefined;
-  let autoAdopting = false;
   const idleWork: Array<() => void> = [];
   const drainIdle = () => {
-    if (autoAdopting || syncingGroupFiles) return;
-    while (idleWork.length && !autoAdopting && !syncingGroupFiles) idleWork.shift()?.();
+    if (autoAdoptingGroupFiles || syncingGroupFiles) return;
+    while (idleWork.length && !autoAdoptingGroupFiles && !syncingGroupFiles) idleWork.shift()?.();
   };
   const deferDirectGroupAction = (action: () => void) => {
-    if (!autoAdopting && !syncingGroupFiles) return false;
+    if (!autoAdoptingGroupFiles && !syncingGroupFiles) return false;
     const { currentProjectId, selectedNodeIds, projectExecutionContext } = get();
     if (projectExecutionContext?.kind !== 'canvas' || projectExecutionContext.modelGeneration !== 1) return false;
     const selected = [...selectedNodeIds];
@@ -457,10 +543,19 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     const ids = new Set(nodeIds);
     const candidates = state.nodes.flatMap((node) => ids.has(node.id) && canEnableSingleFileGrouping(node.data)
       ? [{ id: node.id, path: node.data.filePath!, parent: node.parentId }] : []);
-    if (!candidates.length) { queueMicrotask(() => void get().syncGroupFiles()); return; }
+    scheduledGroupWork += 1;
+    if (!candidates.length) {
+      queueMicrotask(() => {
+        void get().syncGroupFiles().finally(() => {
+          scheduledGroupWork = Math.max(0, scheduledGroupWork - 1);
+          notifyGroupSyncIdle();
+        });
+      });
+      return;
+    }
     const job = () => {
-      if (autoAdopting || syncingGroupFiles) { idleWork.push(job); return; }
-      autoAdopting = true;
+      if (autoAdoptingGroupFiles || syncingGroupFiles) { idleWork.push(job); return; }
+      autoAdoptingGroupFiles = true;
       void (async () => {
         let epoch = origin.runtimeEpoch;
         try {
@@ -475,7 +570,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
             }
           }
         } finally {
-          autoAdopting = false;
+          autoAdoptingGroupFiles = false;
           const queued = queuedGroupSync;
           queuedGroupSync = null;
           try {
@@ -483,7 +578,11 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
             const stillOriginalCanvas = liveContext?.kind === 'canvas' && liveContext.canvasId === origin.canvasId
               && liveContext.projectId === origin.projectId;
             if (queued || stillOriginalCanvas) await (queued ?? get().syncGroupFiles)();
-          } finally { drainIdle(); }
+          } finally {
+            drainIdle();
+            scheduledGroupWork = Math.max(0, scheduledGroupWork - 1);
+            notifyGroupSyncIdle();
+          }
         }
       })().catch(() => {
         if (get().currentProjectId === origin.canvasId) {
@@ -509,12 +608,12 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     return result.groupIds;
   },
 
-  groupSelectedNodes: () => {
-    if (deferDirectGroupAction(() => get().groupSelectedNodes())) return;
+  groupSelectedNodes: (options) => {
+    if (deferDirectGroupAction(() => { get().groupSelectedNodes(options); })) return null;
     const { selectedNodeIds, groups, nodes } = get();
     if (selectedNodeIds.length === 0) {
       get().showToast('请先选中节点', 'error');
-      return;
+      return null;
     }
 
     // Auto-detect ungroup scenario:
@@ -525,12 +624,18 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     );
     if (shouldUngroup) {
       get().ungroupSelectedNodes();
-      return;
+      return null;
     }
 
     if (selectedNodeIds.length < 2) {
       get().showToast('请至少选中 2 个节点', 'error');
-      return;
+      return null;
+    }
+
+    const requestedName = options?.name?.trim();
+    if (requestedName && groups.some((g) => sanitizeFolderName(g.name) === sanitizeFolderName(requestedName))) {
+      get().showToast('分组名称已存在', 'error');
+      return null;
     }
 
     const candidateIds = selectedNodeIds;
@@ -579,8 +684,10 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     const color = GROUP_COLOR_PALETTE.find((c) => !usedColors.has(c)) || GROUP_COLOR_PALETTE[0];
 
     // 分组名同时也是本地文件夹名，重名会撞同一个文件夹，所以创建时就去重
-    let groupName = '分组';
-    for (let i = 2; groups.some((g) => g.name === groupName); i++) groupName = `分组 ${i}`;
+    let groupName = requestedName || '分组';
+    if (!requestedName) {
+      for (let i = 2; groups.some((g) => sanitizeFolderName(g.name) === sanitizeFolderName(groupName)); i++) groupName = `分组 ${i}`;
+    }
 
     const groupId = `group-${generateId()}`;
     const newGroup: NodeGroup = {
@@ -617,6 +724,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     runDirectImageIntent(candidateIds);
 
     get().showToast(t('已创建「{name}」（{count} 个节点）', { name: newGroup.name, count: candidateIds.length }));
+    return groupId;
   },
 
   enableSingleFileGrouping: async (nodeId, confirmedPath, mode) => {
@@ -650,9 +758,10 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
       const expected = new Set([mediaFileAllocationKey(fullPath)]);
       const holds = (object: unknown) => hasNamedImagePath(object, expected, root);
       const persisted = canvas.nodes.find((entry) => (entry as { id?: string } | null)?.id === nodeId) as { data?: BaseNodeData } | undefined;
-      if (!persisted?.data || !holds(persisted.data) || persisted.data.artifactId) return false;
-      const assetId = target.data.assetId ?? persisted.data.assetId;
-      if (assetId && (!isOrdinaryNamedImageAssetId(assetId) || persisted.data.assetId !== assetId
+      if (persisted && (!persisted.data || !holds(persisted.data) || persisted.data.artifactId)) return false;
+      const assetId = target.data.assetId ?? persisted?.data?.assetId;
+      if (assetId && (!isOrdinaryNamedImageAssetId(assetId)
+        || (persisted && persisted.data?.assetId !== assetId)
         || target.data.assetId && target.data.assetId !== assetId)) return false;
       const indexed = assetId ? await readRawAssetIndex(assetId) : undefined;
       if (!current() || assetId && (!indexed || indexed.source !== 'project' || indexed.status !== 'online'
@@ -672,14 +781,22 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
           typeof value === 'string' && Boolean(localMediaUrlToPath(value)) && !holds(value));
       };
       if (linkedOther(target.data)
-        || initial.nodes.some((node) => node.id !== nodeId && holds(node.data))
-        || initial.history.some((entry) => entry.nodes.some((node) => holds(node.data)
-          && (node.id !== nodeId || !ownExact(node.data) || linkedOther(node.data))))
+        || initial.nodes.some((node) => node.id !== nodeId && holds(stripOwnedShotlistNodeData(node.data, nodeId, rootRef)))
+        || initial.history.some((entry) => entry.nodes.some((node) =>
+          node.id === nodeId
+            ? holds(node.data) && (!ownExact(node.data) || linkedOther(node.data))
+            : holds(stripOwnedShotlistNodeData(node.data, nodeId, rootRef))))
         || aggregate.canvases.some((item) => item.nodes.some((entry) => {
-          const node = entry as { id?: string } | null;
-          return (item.id !== context.canvasId || node?.id !== nodeId) && holds(entry);
+          const node = entry as { id?: string; data?: unknown } | null;
+          if (item.id === context.canvasId && node?.id === nodeId) return false;
+          const checked = item.id === context.canvasId && node
+            ? { ...node, data: stripOwnedShotlistNodeData(node.data, nodeId, rootRef) }
+            : entry;
+          return holds(checked);
         }))
-        || holds([initial.messages, aggregate.content, aggregate.episodeContents, capture.exchange, editors,
+        || holds([initial.messages, stripOwnedDramaAssetsContent(aggregate.content, nodeId, rootRef),
+          stripOwnedDramaAssetsLibrary(initial.dramaAssets, nodeId, rootRef),
+          aggregate.episodeContents, capture.exchange, editors,
           assets.filter((asset) => asset.rootRef === rootRef)])
         || tasks.some((task) => holds(task.imageReference) || nativeMediaLocalOutputs(task).some((output) => holds(output.relativePath)))) return false;
       const rows = await inspectFiles(directory, [relativePath]);
@@ -862,13 +979,17 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     const projectId = get().currentProjectId;
     retireFolders(projectId, [oldName]);
     // 逐文件提交引用迁移，完成后只清理空目录。
+    scheduledGroupWork += 1;
     void ensureGroupFolder(projectId, name).then(() => {
       if (get().currentProjectId === projectId) return get().syncGroupFiles();
+    }).finally(() => {
+      scheduledGroupWork = Math.max(0, scheduledGroupWork - 1);
+      notifyGroupSyncIdle();
     });
   },
 
   syncGroupFiles: async () => {
-    if (syncingGroupFiles || autoAdopting) {
+    if (syncingGroupFiles || autoAdoptingGroupFiles) {
       queuedGroupSync = get().syncGroupFiles;
       return;
     }
@@ -897,7 +1018,8 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
       if (!scanFiles && !pending.length && !retiredFolders.get(projectId)?.size) return;
       const projectDir = await getProjectDataDir(projectId);
       if (!projectDir || !fresh()) return;
-      if (!await relocateGroupedFiles(projectId, projectDir, guard, set, get, pending, scanFiles || pending.length > 0)) return;
+      const outcome = await relocateGroupedFiles(projectId, projectDir, guard, set, get, pending, scanFiles || pending.length > 0);
+      if (!outcome.finished) return;
       if (!isCanvasDerivationFresh(guard, get())) return;
       const completedSignature = groupFilesSignature(get());
       const inputsFresh = () => {
@@ -918,7 +1040,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
         }
         retiredFolders.get(projectId)?.delete(name);
       }
-      if (inputsFresh()) syncedSignature = { projectId, signature: completedSignature };
+      if (inputsFresh() && outcome.complete) syncedSignature = { projectId, signature: completedSignature };
     } catch {
       if (get().currentProjectId === projectId) get().showToast('节点文件保存或分组归档未完成，正文和原文件已保留，请重试', 'error');
     } finally {
@@ -930,6 +1052,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
       queuedGroupSync = null;
       if (queued) await queued();
       drainIdle();
+      notifyGroupSyncIdle();
     }
   },
   };

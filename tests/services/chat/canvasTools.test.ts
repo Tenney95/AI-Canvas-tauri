@@ -1096,4 +1096,73 @@ describe('canvas agent tools', () => {
     expect(result.status).toBe('error');
     expect(executeGeneration).not.toHaveBeenCalled();
   });
+
+  it('canvas_group_nodes supports direct naming, returns groupId, and prevents duplicate or grouped collisions', async () => {
+    const groupTool = getAgentTool('canvas_group_nodes')!;
+    const renameTool = getAgentTool('canvas_rename_group')!;
+    const ungroupTool = getAgentTool('canvas_ungroup_nodes')!;
+
+    const first = await groupTool.execute(context(), {
+      nodeIds: ['n1', 'n2'],
+      name: '① 角色定妆资产',
+    });
+    expect(first.status).toBe('success');
+    const firstPayload = JSON.parse(first.modelContent);
+    expect(firstPayload.name).toBe('① 角色定妆资产');
+    expect(typeof firstPayload.groupId).toBe('string');
+    expect(useAppStore.getState().groups).toHaveLength(1);
+    expect(useAppStore.getState().groups[0].name).toBe('① 角色定妆资产');
+
+    // Already-grouped nodes must be rejected rather than silently ungrouped
+    const groupedAgain = await groupTool.execute({
+      ...context(),
+      baseRevision: useAppStore.getState().getCurrentRevision(),
+    }, { nodeIds: ['n1', 'n2'], name: '新分组' });
+    expect(groupedAgain.status).toBe('error');
+    expect(useAppStore.getState().groups).toHaveLength(1);
+
+    // Add two more nodes and check sanitized folder name collision rejection
+    useAppStore.setState((state) => ({
+      nodes: [
+        ...state.nodes,
+        node('n3', { displayId: 3 }, { x: 800, y: 100 }),
+        node('n4', { displayId: 4 }, { x: 1100, y: 100 }),
+      ],
+    }));
+    const duplicateName = await groupTool.execute({
+      ...context(),
+      baseRevision: useAppStore.getState().getCurrentRevision(),
+    }, { nodeIds: ['n3', 'n4'], name: '① 角色定妆资产' });
+    expect(duplicateName.status).toBe('error');
+    expect(useAppStore.getState().groups).toHaveLength(1);
+
+    const second = await groupTool.execute({
+      ...context(),
+      baseRevision: useAppStore.getState().getCurrentRevision(),
+    }, { nodeIds: ['n3', 'n4'], name: '② 核心场景母图 (16:9)' });
+    expect(second.status).toBe('success');
+    const secondPayload = JSON.parse(second.modelContent);
+    expect(useAppStore.getState().groups).toHaveLength(2);
+
+    // Renaming to an existing sanitized folder name is rejected cleanly
+    const collidingRename = await renameTool.execute({
+      ...context(),
+      baseRevision: useAppStore.getState().getCurrentRevision(),
+    }, { groupId: secondPayload.groupId, name: '① 角色定妆资产' });
+    expect(collidingRename.status).toBe('error');
+
+    const renamed = await renameTool.execute({
+      ...context(),
+      baseRevision: useAppStore.getState().getCurrentRevision(),
+    }, { groupId: secondPayload.groupId, name: '② 核心场景母图' });
+    expect(renamed.status).toBe('success');
+    expect(useAppStore.getState().groups.find((g) => g.id === secondPayload.groupId)?.name).toBe('② 核心场景母图');
+
+    const ungrouped = await ungroupTool.execute({
+      ...context(),
+      baseRevision: useAppStore.getState().getCurrentRevision(),
+    }, { nodeIds: ['n3'] });
+    expect(ungrouped.status).toBe('success');
+    expect(useAppStore.getState().groups).toHaveLength(1);
+  });
 });

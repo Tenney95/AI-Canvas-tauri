@@ -31,7 +31,8 @@ import { isAgentTaskBudgetLimited } from '../agentBudgetService';
 import { isSafeMediaParameterText } from '../../ai/modelCapabilityValidation';
 import { findDramaAsset, listGlobalDramaAssets, preferDramaLibraryReferences } from '../../dramaAssetPrompt';
 import { AGENT_NODE_LAYOUT, AGENT_NODE_LAYOUT_GUIDANCE } from '../agentCanvasLayout';
-import { isTauriEnv } from '../../fileService';
+import { isTauriEnv, sanitizeFolderName } from '../../fileService';
+import { waitForGroupSyncIdle } from '../../../store/store.groups';
 import {
   AGENT_CREATABLE_NODE_TYPES,
   isSourceNodeType,
@@ -962,32 +963,67 @@ export function registerCanvasAgentTools(): Array<() => void> {
         };
       },
     }),
-    registerAgentTool<NodeTargetInput>({
+    registerAgentTool<NodeTargetInput & { name?: string }>({
       id: 'canvas_group_nodes',
       title: '组合画布节点',
-      description: '把两个或更多匹配节点放入一个画布分组。',
+      description: '把两个或更多匹配节点放入一个画布分组；建议直接传 name 一步命名并归档到对应分组文件夹，避免先建默认分组再改名。',
       inputSchema: {
         type: 'object',
-        properties: targetProperties,
+        properties: {
+          ...targetProperties,
+          name: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 120,
+            description: '可选分组名称（同时作为本地分组文件夹名）；省略时自动命名为「分组」。',
+          },
+        },
         additionalProperties: false,
       },
       effect: 'canvas_write',
       authorize: authorizeCurrentProject,
-      summarizeInput: (input) => `组合 ${resolveTargetIds(input).length} 个节点`,
+      summarizeInput: (input) => input.name?.trim()
+        ? `组合 ${resolveTargetIds(input).length} 个节点到「${input.name.trim()}」`
+        : `组合 ${resolveTargetIds(input).length} 个节点`,
       execute: async (context, input) => {
+        await waitForGroupSyncIdle(context.signal);
+        if (context.signal.aborted) throw new DOMException('请求已取消', 'AbortError');
         assertCanvasRevision(context);
+        if (!isCurrentProject(context.projectId)) throw new Error('目标项目当前未加载');
         const targetIds = resolveTargetIds(input);
         if (targetIds.length < 2) {
           return { status: 'error', summary: '分组至少需要两个节点', modelContent: '分组至少需要两个节点' };
         }
         const store = useAppStore.getState();
+        if (store.nodes.some((node) => targetIds.includes(node.id) && (node.parentId != null || node.type === 'group'))) {
+          const message = '目标节点包含分组或已在其他分组内，请先取消分组后再组合';
+          return { status: 'error', summary: message, modelContent: message };
+        }
+        const trimmedName = input.name === undefined ? undefined : input.name.trim();
+        if (input.name !== undefined && !trimmedName) {
+          return { status: 'error', summary: '分组名称不能为空', modelContent: '分组名称不能为空' };
+        }
+        if (trimmedName && store.groups.some((group) => sanitizeFolderName(group.name) === sanitizeFolderName(trimmedName))) {
+          return { status: 'error', summary: '分组名称已存在', modelContent: '分组名称已存在' };
+        }
         store.setSelectedNodeIds(targetIds);
-        store.groupSelectedNodes();
+        const groupId = store.groupSelectedNodes(trimmedName ? { name: trimmedName } : undefined);
+        if (!groupId) {
+          return { status: 'error', summary: '未能创建分组，请核对节点状态后重试', modelContent: '未能创建分组，请核对节点状态后重试' };
+        }
+        const groupName = useAppStore.getState().groups.find((item) => item.id === groupId)?.name ?? trimmedName ?? '分组';
         useAppStore.getState().incrementRevision();
+        if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1) {
+          await waitForGroupSyncIdle(context.signal);
+        } else if (isTauriEnv()) {
+          await useAppStore.getState().syncGroupFiles();
+        }
         return {
           status: 'success',
-          summary: `已组合 ${targetIds.length} 个节点`,
+          summary: `已创建分组「${groupName}」（${targetIds.length} 个节点）`,
           modelContent: JSON.stringify({
+            groupId,
+            name: groupName,
             affectedNodeIds: targetIds,
             revision: useAppStore.getState().getCurrentRevision(),
           }),
@@ -1007,7 +1043,10 @@ export function registerCanvasAgentTools(): Array<() => void> {
       authorize: authorizeCurrentProject,
       summarizeInput: (input) => `解散 ${resolveTargetIds(input).length} 个节点所在的分组`,
       execute: async (context, input) => {
+        await waitForGroupSyncIdle(context.signal);
+        if (context.signal.aborted) throw new DOMException('请求已取消', 'AbortError');
         assertCanvasRevision(context);
+        if (!isCurrentProject(context.projectId)) throw new Error('目标项目当前未加载');
         const targetIds = resolveTargetIds(input);
         if (targetIds.length === 0) {
           return { status: 'error', summary: '没有找到匹配节点', modelContent: '没有找到匹配节点' };
@@ -1025,6 +1064,11 @@ export function registerCanvasAgentTools(): Array<() => void> {
         store.setSelectedNodeIds(targetIds);
         store.ungroupSelectedNodes();
         useAppStore.getState().incrementRevision();
+        if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1) {
+          await waitForGroupSyncIdle(context.signal);
+        } else if (isTauriEnv()) {
+          await useAppStore.getState().syncGroupFiles();
+        }
         return {
           status: 'success',
           summary: `已解散 ${groupCount} 个分组`,
@@ -1350,9 +1394,33 @@ export function registerCanvasAgentTools(): Array<() => void> {
       execute: async (context, input) => { assertCanvasRevision(context); const result = useAppStore.getState().convertImageNodeKind(input.nodeId); if (!result || result === 'connected') return { status: 'error', summary: result === 'connected' ? '图片节点有连线，不能转换为画布笔记' : '节点不是可转换的图片节点', modelContent: result === 'connected' ? '图片节点有连线，不能转换为画布笔记' : '节点不是可转换的图片节点' }; useAppStore.getState().incrementRevision(); return { status: 'success', summary: `已${result === 'to-note' ? '转换为图片笔记' : '转换为图片节点'}`, modelContent: JSON.stringify({ nodeId: input.nodeId, result, revision: useAppStore.getState().getCurrentRevision() }) }; },
     }),
     registerAgentTool<{ groupId: string; name: string }>({
-      id: 'canvas_rename_group', title: '重命名画布分组', description: '重命名一个现有画布分组。', effect: 'canvas_write',
+      id: 'canvas_rename_group', title: '重命名画布分组', description: '重命名一个现有画布分组并同步分组文件夹。', effect: 'canvas_write',
       inputSchema: { type: 'object', required: ['groupId', 'name'], additionalProperties: false, properties: { groupId: { type: 'string', minLength: 1, maxLength: 160 }, name: { type: 'string', minLength: 1, maxLength: 120 } } }, authorize: authorizeCurrentProject,
-      execute: async (context, input) => { assertCanvasRevision(context); const group = useAppStore.getState().groups.find((item) => item.id === input.groupId); if (!group) return { status: 'error', summary: '画布分组不存在', modelContent: '画布分组不存在' }; useAppStore.getState().renameGroup(group.id, input.name.trim()); useAppStore.getState().incrementRevision(); return { status: 'success', summary: `已重命名分组为“${input.name.trim()}”`, modelContent: JSON.stringify({ groupId: group.id, name: input.name.trim(), revision: useAppStore.getState().getCurrentRevision() }) }; },
+      execute: async (context, input) => {
+        await waitForGroupSyncIdle(context.signal);
+        if (context.signal.aborted) throw new DOMException('请求已取消', 'AbortError');
+        assertCanvasRevision(context);
+        if (!isCurrentProject(context.projectId)) throw new Error('目标项目当前未加载');
+        const store = useAppStore.getState();
+        const group = store.groups.find((item) => item.id === input.groupId);
+        if (!group) return { status: 'error', summary: '画布分组不存在', modelContent: '画布分组不存在' };
+        const trimmedName = input.name.trim();
+        if (!trimmedName) return { status: 'error', summary: '分组名称不能为空', modelContent: '分组名称不能为空' };
+        if (group.name !== trimmedName && store.groups.some((item) => item.id !== group.id
+          && sanitizeFolderName(item.name) === sanitizeFolderName(trimmedName))) {
+          return { status: 'error', summary: '分组名称已存在', modelContent: '分组名称已存在' };
+        }
+        if (group.name !== trimmedName) {
+          store.renameGroup(group.id, trimmedName);
+          useAppStore.getState().incrementRevision();
+          await waitForGroupSyncIdle(context.signal);
+        }
+        return {
+          status: 'success',
+          summary: `已重命名分组为“${trimmedName}”`,
+          modelContent: JSON.stringify({ groupId: group.id, name: trimmedName, revision: useAppStore.getState().getCurrentRevision() }),
+        };
+      },
     }),
     registerAgentTool<{ storyboardId: string; cellIndex: number; sourceNodeId: string }>({
       id: 'canvas_fill_storyboard_cell', title: '填充分镜宫格', description: '把已提取的图片节点填入分镜宫格空位；源图片节点按既有语义从画布移除。', effect: 'canvas_write',

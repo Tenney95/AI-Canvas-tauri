@@ -363,15 +363,16 @@ async function saveNativeCurrentProject(get: ProjectSliceGet, state: AppState, r
   } finally { release(); }
 }
 
-/** The fenced draft contains only the new location of a proved owner node.
+/** The fenced draft contains only the new location of a proved owner node
+ * (and any synchronized same-canvas shotlist / project drama asset references).
  * Serialize using the active native project save queue; return its durable
  * revision so the caller can publish the same projection before unlock. */
 export async function saveNamedImageMoveProjection(get: ProjectSliceGet, permit: NativeImageMovePermit,
-  nodes: AppState['nodes'], assertCurrent: () => void): Promise<number> {
+  nodes: AppState['nodes'], assertCurrent: () => void, dramaAssets?: AppState['dramaAssets']): Promise<number> {
   const before = get(), runtime = nativeRuntime.get(get);
   if (!runtime || runtime.loaded.selection.project.id !== permit.projectId
     || runtime.activeId !== before.currentProjectId) throw new Error('生成图片所属画布已变化');
-  const draft = { ...before, nodes };
+  const draft = dramaAssets !== undefined ? { ...before, nodes, dramaAssets } : { ...before, nodes };
   const record = createCurrentProjectSaveRecord(draft);
   if (!record) throw new Error('生成图片所属画布不可保存');
   const saved = await saveNativeCurrentProject(get, draft, record, assertCurrent, undefined, undefined, permit);

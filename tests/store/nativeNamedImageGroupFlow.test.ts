@@ -15,6 +15,8 @@ const fixture = vi.hoisted(() => {
   return { projectId, canvasId, rootRef, operationId, proof: { sha256: 'a'.repeat(64), bytes: 50 },
     current: 'portrait.png', folder: 'Group', directory: 'D:/disposable', paths: [] as string[],
     nativeMove: vi.fn(), writeIntent: vi.fn(), publishProjection: vi.fn(), deleteFiles: vi.fn(async (..._args: unknown[]) => undefined), persisted: [] as Node<BaseNodeData>[],
+    content: {} as Record<string, unknown>, otherCanvases: [] as Array<{ id: string; storageRootRef: string; nodes: Node<BaseNodeData>[] }>,
+    publishedDramaAssets: undefined as unknown,
     taskStatus: 'delivered', clipboard: false, clearedFolders: [] as string[], sentinelFolders: new Set<string>(), hasSentinel: false,
     registeredIndexId: undefined as string | undefined, clipboardArtifact: '', clipboardOwner: '', clipboardSha: '', clipboardBytes: 0, registration: vi.fn(), fallbackCopy: vi.fn(), denyMove: false, lostMoveReply: false,
     physicalDirectory: undefined as string | undefined };
@@ -88,8 +90,8 @@ vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (original)
     canvas: { id: fixture.canvasId, storageRootRef: fixture.rootRef } }),
   readNativeProjectCapture: async () => ({ changeRevision: 2, exchange: null, aggregate: {
     project: { id: fixture.projectId, storageRootRef: fixture.rootRef },
-    canvases: [{ id: fixture.canvasId, storageRootRef: fixture.rootRef, nodes: fixture.persisted }],
-    content: {}, episodeContents: [],
+    canvases: [{ id: fixture.canvasId, storageRootRef: fixture.rootRef, nodes: fixture.persisted }, ...fixture.otherCanvases],
+    content: fixture.content, episodeContents: [],
   } }),
 }));
 vi.mock('../../src/services/indexedDb/nativeProject/projectRepository', async (original) => ({
@@ -130,9 +132,13 @@ vi.mock('../../src/services/ai/nativeMedia/nativeMediaDisplay', async (original)
 }));
 vi.mock('../../src/store/store.projects', async (original) => ({
   ...await original<typeof import('../../src/store/store.projects')>(),
-  saveNamedImageMoveProjection: async (_get: unknown, _permit: unknown, nodes: Node<BaseNodeData>[], check: () => void) => {
-    check(); fixture.publishProjection(nodes);
+  saveNamedImageMoveProjection: async (_get: unknown, _permit: unknown, nodes: Node<BaseNodeData>[], check: () => void, dramaAssets?: unknown) => {
+    check(); fixture.publishProjection(nodes, dramaAssets);
     fixture.persisted = nodes;
+    if (dramaAssets !== undefined) {
+      fixture.publishedDramaAssets = dramaAssets;
+      fixture.content = { ...fixture.content, dramaAssets };
+    }
     return 3;
   },
 }));
@@ -140,21 +146,26 @@ vi.mock('../../src/store/store.projects', async (original) => ({
 it('moves an ordinary indexed source while keeping the existing asset ID', async () => {
   const source = await setupOrdinaryLegacy();
   const assetId = '12345678-1234-4234-8234-123456789012';
-  const { putAssetIndexes } = await import('../../src/services/indexedDbService');
-  await putAssetIndexes([{ assetId, path: fixture.directory + '/portrait.png', rootPath: fixture.directory,
+  const { putAssetIndexes, deleteImportedAssetIndexes } = await import('../../src/services/indexedDbService');
+  const assetPath = fixture.directory + '/portrait.png';
+  await putAssetIndexes([{ assetId, path: assetPath, rootPath: fixture.directory,
     relativePath: 'portrait.png', projectId: fixture.canvasId, source: 'project', size: fixture.proof.bytes,
     fingerprint: '50:1', mtimeMs: 1, updatedAt: 1, status: 'online' }]);
-  const indexed = { ...source, data: { ...source.data, assetId } };
-  useAppStore.setState((state) => ({ nodes: state.nodes.map((node) => node.id === source.id ? indexed : node) }));
-  fixture.persisted = fixture.persisted.map((node) => node.id === source.id ? indexed : node);
-  useAppStore.getState().groupSelectedNodes();
-  const folder = useAppStore.getState().groups[0].name;
-  await vi.waitFor(() => expect(fixture.current).toBe(folder + '/portrait.png'));
-  expect(useAppStore.getState().nodes.find((node) => node.id === source.id)?.data.assetId).toBe(assetId);
-  useAppStore.getState().ungroupSelectedNodes();
-  await vi.waitFor(() => expect(fixture.current).toBe('portrait.png'));
-  expect(fixture.nativeMove).toHaveBeenCalledTimes(2);
-  expect(fixture.fallbackCopy).not.toHaveBeenCalled();
+  try {
+    const indexed = { ...source, data: { ...source.data, assetId } };
+    useAppStore.setState((state) => ({ nodes: state.nodes.map((node) => node.id === source.id ? indexed : node) }));
+    fixture.persisted = fixture.persisted.map((node) => node.id === source.id ? indexed : node);
+    useAppStore.getState().groupSelectedNodes();
+    const folder = useAppStore.getState().groups[0].name;
+    await vi.waitFor(() => expect(fixture.current).toBe(folder + '/portrait.png'));
+    expect(useAppStore.getState().nodes.find((node) => node.id === source.id)?.data.assetId).toBe(assetId);
+    useAppStore.getState().ungroupSelectedNodes();
+    await vi.waitFor(() => expect(fixture.current).toBe('portrait.png'));
+    expect(fixture.nativeMove).toHaveBeenCalledTimes(2);
+    expect(fixture.fallbackCopy).not.toHaveBeenCalled();
+  } finally {
+    await deleteImportedAssetIndexes([{ assetId, path: assetPath }]);
+  }
 });
 
 let old: ReturnType<typeof useAppStore.getState>;
@@ -171,6 +182,7 @@ beforeEach(() => {
   fixture.clipboard = false; fixture.physicalDirectory = undefined; fixture.directory = 'D:/disposable'; fixture.hasSentinel = false; fixture.clearedFolders = []; fixture.sentinelFolders.clear();
   fixture.nativeMove.mockReset(); fixture.registration.mockReset(); fixture.fallbackCopy.mockReset(); fixture.denyMove = false; fixture.lostMoveReply = false; fixture.writeIntent.mockReset(); fixture.publishProjection.mockReset(); fixture.deleteFiles.mockClear();
   fixture.persisted = [portrait()];
+  fixture.content = {}; fixture.otherCanvases = []; fixture.publishedDramaAssets = undefined;
   useAppStore.setState({ projectLoadStatus: 'ready', currentProjectId: fixture.canvasId, nodes: [portrait()], groups: [],
     history: [], projectExecutionContext: { kind: 'canvas', modelGeneration: 1, schemaVersion: 2,
       projectId: fixture.projectId, canvasId: fixture.canvasId, projectEpoch: 0, canvasEpoch: 0, episodeId: null,
@@ -497,4 +509,199 @@ it('moves one real synthetic PNG into and out of an ordinary group through the W
     fixture.physicalDirectory = undefined;
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it('moves a generated image bound to project dramaAssets and syncs live and persisted references', async () => {
+  const dramaAssets = {
+    version: 2 as const,
+    characters: [{
+      id: 'char-1', kind: 'character' as const, name: '田桂兰', key: '田桂兰', summary: '', visualNotes: '',
+      importance: 'main' as const, confirmed: true, createdAt: 1, updatedAt: 1, source: 'manual' as const,
+      identity: '', relativePath: 'portrait.png', imageUrl: 'http://asset.localhost/' + encodeURIComponent(fixture.directory + '/portrait.png'),
+      primaryReferenceImageId: 'ref-1',
+      referenceImages: [{
+        id: 'ref-1', kind: 'primary' as const, sourceNodeId: 'owner', prompt: '',
+        relativePath: 'portrait.png', filePath: fixture.directory + '/portrait.png',
+        imageUrl: 'http://asset.localhost/' + encodeURIComponent(fixture.directory + '/portrait.png'),
+        createdAt: 1, updatedAt: 1,
+      }],
+    }],
+    scenes: [],
+    props: [],
+  };
+  fixture.content = { dramaAssets };
+  useAppStore.setState({ dramaAssets });
+  fixture.folder = '角色定妆';
+  place(true);
+  await useAppStore.getState().syncGroupFiles();
+  expect(fixture.current).toBe('角色定妆/portrait.png');
+  expect(fixture.nativeMove.mock.calls).toEqual([['portrait.png', '角色定妆/portrait.png']]);
+  const updatedChar = useAppStore.getState().dramaAssets.characters[0];
+  expect(updatedChar.relativePath).toBe('角色定妆/portrait.png');
+  expect(updatedChar.referenceImages?.[0].relativePath).toBe('角色定妆/portrait.png');
+  expect(updatedChar.referenceImages?.[0].filePath).toBe(fixture.directory + '/角色定妆/portrait.png');
+  expect(fixture.publishedDramaAssets).toEqual(useAppStore.getState().dramaAssets);
+
+  // Move back to root on ungroup and verify references return cleanly
+  place(false);
+  await useAppStore.getState().syncGroupFiles();
+  expect(fixture.current).toBe('portrait.png');
+  expect(useAppStore.getState().dramaAssets.characters[0].relativePath).toBe('portrait.png');
+  expect(useAppStore.getState().dramaAssets.characters[0].referenceImages?.[0].relativePath).toBe('portrait.png');
+  expect(fixture.nativeMove).toHaveBeenCalledTimes(2);
+});
+
+it('blocks moving an image when dramaAssets holds an unowned reference to it', async () => {
+  const dramaAssets = {
+    version: 2 as const,
+    characters: [{
+      id: 'char-other', kind: 'character' as const, name: '其他角色', key: '其他角色', summary: '', visualNotes: '',
+      importance: 'main' as const, confirmed: true, createdAt: 1, updatedAt: 1, source: 'manual' as const,
+      identity: '', relativePath: 'portrait.png', imageUrl: 'portrait.png',
+      primaryReferenceImageId: 'ref-other',
+      referenceImages: [{
+        id: 'ref-other', kind: 'primary' as const, sourceNodeId: 'another-node', prompt: '',
+        relativePath: 'portrait.png', imageUrl: 'portrait.png', createdAt: 1, updatedAt: 1,
+      }],
+    }],
+    scenes: [],
+    props: [],
+  };
+  fixture.content = { dramaAssets };
+  useAppStore.setState({ dramaAssets });
+  place(true);
+  await useAppStore.getState().syncGroupFiles();
+  expect(fixture.nativeMove).not.toHaveBeenCalled();
+  expect(fixture.current).toBe('portrait.png');
+});
+
+it('moves a generated image bound to a same-canvas shotlist frame and syncs live nodes and history', async () => {
+  const shotlist: Node<BaseNodeData> = {
+    id: 'shotlist-1', type: 'ai-shotlist', position: { x: 400, y: 0 },
+    data: {
+      type: 'ai-shotlist', label: '第1集 分镜表', status: 'idle',
+      shotlistRows: [{
+        id: 'row-1', shotNo: '1', shotSize: '中景', camera: '固定', content: '镜头一',
+        dialogue: '', audio: '', transition: '切', duration: 3, note: '',
+        frame: {
+          nodeId: 'owner', kind: 'image',
+          url: 'http://asset.localhost/' + encodeURIComponent(fixture.directory + '/portrait.png'),
+          filePath: fixture.directory + '/portrait.png',
+          relativePath: 'portrait.png',
+        },
+      }],
+    },
+  };
+  fixture.persisted = [portrait(), shotlist];
+  useAppStore.setState({
+    nodes: [portrait(), shotlist],
+    history: [{ nodes: [portrait(), shotlist], edges: [], groups: [] }],
+  });
+  fixture.folder = '分镜首帧';
+  place(true);
+  await useAppStore.getState().syncGroupFiles();
+  expect(fixture.current).toBe('分镜首帧/portrait.png');
+  expect(fixture.nativeMove.mock.calls).toEqual([['portrait.png', '分镜首帧/portrait.png']]);
+  const liveFrame = useAppStore.getState().nodes.find((node) => node.id === 'shotlist-1')?.data.shotlistRows?.[0].frame;
+  expect(liveFrame?.relativePath).toBe('分镜首帧/portrait.png');
+  expect(liveFrame?.filePath).toBe(fixture.directory + '/分镜首帧/portrait.png');
+  const historyFrame = useAppStore.getState().history[0]?.nodes.find((node) => node.id === 'shotlist-1')?.data.shotlistRows?.[0].frame;
+  expect(historyFrame?.relativePath).toBe('分镜首帧/portrait.png');
+});
+
+it('blocks moving when referenced by another canvas or by a shotlist frame bound to another node', async () => {
+  const wrongShotlist: Node<BaseNodeData> = {
+    id: 'shotlist-wrong', type: 'ai-shotlist', position: { x: 400, y: 0 },
+    data: {
+      type: 'ai-shotlist', label: '分镜表', status: 'idle',
+      shotlistRows: [{
+        id: 'row-1', shotNo: '1', shotSize: '中景', camera: '固定', content: '镜头一',
+        dialogue: '', audio: '', transition: '切', duration: 3, note: '',
+        frame: { nodeId: 'different-node', kind: 'image', relativePath: 'portrait.png', filePath: fixture.directory + '/portrait.png' },
+      }],
+    },
+  };
+  fixture.persisted = [portrait(), wrongShotlist];
+  useAppStore.setState({ nodes: [portrait(), wrongShotlist] });
+  place(true);
+  await useAppStore.getState().syncGroupFiles();
+  expect(fixture.nativeMove).not.toHaveBeenCalled();
+
+  // Cross-canvas reference also remains blocked
+  fixture.persisted = [portrait()];
+  fixture.otherCanvases = [{ id: 'c2-99999999-9999-4999-8999-999999999999', storageRootRef: fixture.rootRef, nodes: [portrait('ep2-node')] }];
+  useAppStore.setState({ nodes: [portrait()] });
+  place(true);
+  await useAppStore.getState().syncGroupFiles();
+  expect(fixture.nativeMove).not.toHaveBeenCalled();
+});
+
+it('adopts and moves an MCP source-image bound to dramaAssets during sync and unsaved grouping', async () => {
+  fixture.clipboard = true; fixture.clipboardSha = fixture.proof.sha256; fixture.clipboardBytes = fixture.proof.bytes;
+  const assetId = '22222222-2222-4222-8222-222222222222';
+  const assetPath = fixture.directory + '/portrait.png';
+  const { putAssetIndexes, deleteImportedAssetIndexes } = await import('../../src/services/indexedDbService');
+  await putAssetIndexes([{ assetId, path: assetPath, rootPath: fixture.directory,
+    relativePath: 'portrait.png', projectId: fixture.canvasId, source: 'project', size: fixture.proof.bytes,
+    fingerprint: '50:1', mtimeMs: 1, updatedAt: 1, status: 'online' }]);
+  try {
+    const sourceImage: Node<BaseNodeData> = {
+      id: 'node-import-1', type: 'source-image', position: { x: 0, y: 0 }, parentId: 'group-role',
+      data: {
+        type: 'source-image', role: 'source', status: 'success', label: '角色参考',
+        fileName: 'portrait.png', filePath: assetPath, relativePath: 'portrait.png', assetId,
+        imageUrl: 'http://asset.localhost/' + encodeURIComponent(assetPath),
+      },
+    };
+    const dramaAssets = {
+      version: 2 as const,
+      characters: [{
+        id: 'char-mcp', kind: 'character' as const, name: '周行舟', key: '周行舟', summary: '', visualNotes: '',
+        importance: 'main' as const, confirmed: true, createdAt: 1, updatedAt: 1, source: 'manual' as const,
+        identity: '', assetId, relativePath: 'portrait.png',
+        imageUrl: 'http://asset.localhost/' + encodeURIComponent(assetPath),
+        primaryReferenceImageId: 'ref-mcp',
+        referenceImages: [{
+          id: 'ref-mcp', kind: 'primary' as const, sourceNodeId: 'node-import-1', prompt: '',
+          assetId, relativePath: 'portrait.png', filePath: assetPath,
+          imageUrl: 'http://asset.localhost/' + encodeURIComponent(assetPath),
+          createdAt: 1, updatedAt: 1,
+        }],
+      }],
+      scenes: [],
+      props: [],
+    };
+    // Simulate an already-grouped existing project (like opening a saved project)
+    fixture.persisted = [sourceImage];
+    fixture.content = { dramaAssets };
+    useAppStore.setState({
+      nodes: [sourceImage],
+      groups: [{ id: 'group-role', name: '角色资产', color: '#000000', createdAt: 0, nodeIds: ['node-import-1'] }],
+      dramaAssets,
+      saveCurrentProjectSilent: async () => fixture.canvasId,
+    });
+    await useAppStore.getState().syncGroupFiles();
+    await vi.waitFor(() => expect(fixture.current).toBe('角色资产/portrait.png'));
+    expect(useAppStore.getState().nodes[0].data.assetId).toBe(assetId);
+    expect(useAppStore.getState().dramaAssets.characters[0].relativePath).toBe('角色资产/portrait.png');
+    expect(fixture.fallbackCopy).not.toHaveBeenCalled();
+  } finally {
+    await deleteImportedAssetIndexes([{ assetId, path: assetPath }]);
+  }
+});
+
+it('removes an empty retired group folder on rename even when another image is blocked', async () => {
+  const blocked: Node<BaseNodeData> = portrait('owner');
+  useAppStore.setState({
+    nodes: [
+      { id: 'group-old', type: 'group', position: { x: 0, y: 0 }, data: { label: '分组', type: 'comment', groupId: 'group-old' } },
+      { ...blocked, parentId: 'group-old' },
+    ],
+    groups: [{ id: 'group-old', name: '分组', color: '#000000', createdAt: 0, nodeIds: ['owner'] }],
+    history: [{ nodes: [portrait('other-pinning-node')], edges: [], groups: [] }],
+    saveCurrentProjectSilent: async () => fixture.canvasId,
+  });
+  useAppStore.getState().renameGroup('group-old', '正式分组');
+  await vi.waitFor(() => expect(fixture.clearedFolders).toContain('分组'));
+  expect(fixture.nativeMove).not.toHaveBeenCalled();
 });
