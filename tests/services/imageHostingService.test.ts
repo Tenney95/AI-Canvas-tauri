@@ -439,4 +439,13 @@ describe('自定义图床合同', () => {
     expect(mocks.read).toHaveBeenCalledOnce();
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
+
+  it('原生网络传输报错保留脱敏后的失败原因，但不透出未知原始错误或密钥', async () => {
+    mocks.fetch.mockRejectedValueOnce(new Error('请求失败：网络请求超时。未收到有效 HTTP 响应'));
+    await expect(uploadCustomImage(blob, 'reference.png', base)).rejects.toThrow('自定义图床上传失败（请求失败：网络请求超时');
+    mocks.fetch.mockRejectedValueOnce(new Error('raw error with fixture-image-host-key and https://secret.example/x'));
+    const error = await uploadCustomImage(blob, 'reference.png', base).catch((caught: unknown) => caught) as Error;
+    expect(error.message).toBe('自定义图床上传失败，请检查地址、网络及鉴权配置');
+    expect(error.message).not.toContain('fixture-image-host-key');
+  });
 });

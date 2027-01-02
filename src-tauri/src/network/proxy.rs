@@ -238,6 +238,14 @@ fn build_proxy_http_client(
         .map_err(|error| format!("创建 HTTP 客户端失败: {error}"))
 }
 
+#[cfg(windows)]
+pub(crate) fn apply_windows_proxy(
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::ClientBuilder, String> {
+    let proxies = windows_proxy::Settings::read()?.proxies()?;
+    Ok(proxies.into_iter().fold(builder.no_proxy(), reqwest::ClientBuilder::proxy))
+}
+
 struct ProxyClients {
     client: reqwest::Client,
     download_client: reqwest::Client,

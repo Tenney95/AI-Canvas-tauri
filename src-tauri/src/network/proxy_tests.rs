@@ -359,6 +359,32 @@ async fn windows_proxy_reuses_pools_and_preserves_environment_precedence() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn windows_proxy_translates_ipv4_wildcards_and_local_token_to_cidr() {
+    let bypass = windows_proxy::normalize_windows_bypass("localhost;127.*;192.168.*;100.96.154.*;<local>;*.internal");
+    for expected in ["localhost", "127.0.0.0/8", "192.168.0.0/16", "100.96.154.0/24", "100.64.0.0/10", "internal"] {
+        assert!(bypass.split(',').any(|entry| entry == expected), "missing {expected} in {bypass}");
+    }
+    let state = ProxyHttpState::new().unwrap();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/uploads/images", origin.local_addr().unwrap());
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_addr = proxy.local_addr().unwrap().to_string();
+    proxy.set_nonblocking(true).unwrap();
+    let direct = serve_test_responses(origin, vec![proxy_reply("direct-ok"); 2]);
+    for override_rule in ["127.*", "localhost;192.168.*;<local>"] {
+        let req = test_request(url.clone(), "POST");
+        let response = WINDOWS_PROXY
+            .scope(Ok(Some((proxy_addr.clone(), override_rule.into()))), send_proxy_request(&state, req))
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "direct-ok");
+    }
+    assert_eq!(direct.join().unwrap().len(), 2);
+    assert_eq!(proxy.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn windows_proxy_rejects_failed_refresh_before_any_request_and_recovers() {
     let state = ProxyHttpState::new().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

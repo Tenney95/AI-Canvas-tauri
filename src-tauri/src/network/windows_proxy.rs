@@ -57,8 +57,7 @@ impl Settings {
                 settings.https = https.into();
             }
             if settings.bypass.is_empty() {
-                settings.bypass = exceptions.split(';').map(str::trim).collect::<Vec<_>>()
-                    .join(",").replace("*.", "");
+                settings.bypass = normalize_windows_bypass(&exceptions);
             }
         }
         let fallback = env("ALL_PROXY")?;
@@ -91,6 +90,58 @@ impl Settings {
         }
         Ok(proxies)
     }
+}
+
+const WINDOWS_LOCAL_BYPASS_ENTRIES: &[&str] = &[
+    "localhost",
+    "127.0.0.0/8",
+    "::1",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+    "fe80::/10",
+    "fc00::/7",
+];
+
+fn ipv4_wildcard_to_cidr(entry: &str) -> Option<String> {
+    let prefix = entry.strip_suffix(".*")?;
+    let octets: Vec<u8> = prefix
+        .split('.')
+        .map(|part| part.parse::<u8>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    match octets.as_slice() {
+        [a] => Some(format!("{a}.0.0.0/8")),
+        [a, b] => Some(format!("{a}.{b}.0.0/16")),
+        [a, b, c] => Some(format!("{a}.{b}.{c}.0/24")),
+        _ => None,
+    }
+}
+
+pub(super) fn normalize_windows_bypass(exceptions: &str) -> String {
+    let mut normalized = Vec::new();
+    let mut push_unique = |value: String| {
+        if !value.is_empty()
+            && !normalized
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&value))
+        {
+            normalized.push(value);
+        }
+    };
+    for raw in exceptions.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.eq_ignore_ascii_case("<local>") {
+            for local in WINDOWS_LOCAL_BYPASS_ENTRIES {
+                push_unique((*local).into());
+            }
+        } else if let Some(cidr) = ipv4_wildcard_to_cidr(raw) {
+            push_unique(cidr);
+        } else {
+            push_unique(raw.replace("*.", ""));
+        }
+    }
+    normalized.join(",")
 }
 
 // Windows 既可使用一个地址，也可按目标协议分别配置 http=...;https=...。

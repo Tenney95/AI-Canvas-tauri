@@ -482,9 +482,14 @@ where C: FnMut() -> Result<bool, String> {
         reqwest::header::HeaderMap::new()
     };
     tauri::async_runtime::block_on(async {
-        let client = reqwest::Client::builder().user_agent(if access.is_some() { "AI-Canvas/media-download" } else { "AI-Canvas/0.4" })
-            .referer(false).redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(15))
-            .build().map_err(|_| "创建媒体下载客户端失败")?;
+        let builder = reqwest::Client::builder()
+            .user_agent(if access.is_some() { "AI-Canvas/media-download" } else { "AI-Canvas/0.4" })
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15));
+        #[cfg(windows)]
+        let builder = crate::proxy_http::apply_windows_proxy(builder)?;
+        let client = builder.build().map_err(|_| "创建媒体下载客户端失败")?;
         let mut include_headers = access.is_some();
         for redirect_count in 0..=10 {
             let request = client.get(current.clone());

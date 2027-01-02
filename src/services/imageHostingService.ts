@@ -9,7 +9,15 @@ import { isRemoteMediaUrl } from '../utils/mediaUrl';
 import { startUploadDiagnostics, logUploadFailureResponse, logUploadNetworkFailure } from './uploadDiagnostics';
 
 const FIELD_NAME = /^[\w.[\]-]{1,128}$/;
+const SAFE_NATIVE_TRANSPORT_PREFIX = /^(?:请求失败：|系统代理|读取 Windows 系统代理失败|请求内容超过|结果下载不允许重定向|请求队列已关闭|原生 HTTP )/;
 type HostingConnection = Pick<ApiProviderConfig, 'apiKey' | 'baseUrl'>;
+
+function safeCustomUploadTransportDetail(cause: unknown): string | undefined {
+  const raw = cause instanceof Error ? cause.message.trim() : typeof cause === 'string' ? cause.trim() : '';
+  if (!raw || !SAFE_NATIVE_TRANSPORT_PREFIX.test(raw)) return undefined;
+  const cleaned = raw.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
+  return cleaned ? cleaned.slice(0, 160) : undefined;
+}
 
 function resolveUploadUrl(config: ImageHostingConfig, baseUrl?: string): string {
   const raw = config.uploadUrl.trim();
@@ -181,7 +189,10 @@ export async function uploadCustomImage(blob: Blob, filename: string, config: Im
   } catch (cause) {
     logUploadNetworkFailure(diagnostic, cause);
     signal?.throwIfAborted();
-    throw new Error('自定义图床上传失败，请检查地址、网络及鉴权配置', { cause });
+    const detail = safeCustomUploadTransportDetail(cause);
+    throw new Error(detail
+      ? `自定义图床上传失败（${detail}），请检查地址、网络及鉴权配置`
+      : '自定义图床上传失败，请检查地址、网络及鉴权配置', { cause });
   }
   signal?.throwIfAborted();
   if (!response.ok) {
