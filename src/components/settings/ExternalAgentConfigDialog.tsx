@@ -331,8 +331,10 @@ function GenericCliConfigBody({
           </button>
         </div>
         <p className="ui-hint">{t('请先在终端安装并登录该 CLI，再点击上方「自动检测」。')}</p>
+        {meta.loginHint && <p className="ui-hint">{t(meta.loginHint)}</p>}
         {meta.installCommand && <CommandCopyRow label={t('安装命令')} command={meta.installCommand} />}
         {meta.loginCommand && <CommandCopyRow label={t('登录命令')} command={meta.loginCommand} />}
+        {meta.altLoginCommand && <CommandCopyRow label={t('图片二维码登录（旧版终端乱码时使用）')} command={meta.altLoginCommand} />}
       </div>
 
       <p className="ui-hint">

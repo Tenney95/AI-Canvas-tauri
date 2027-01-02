@@ -347,6 +347,10 @@ pub fn search_path_dirs() -> Vec<PathBuf> {
                 PathBuf::from(&local_appdata).join("pnpm"),
                 PathBuf::from(&local_appdata).join("Programs").join("nodejs"),
                 PathBuf::from(&local_appdata).join("Volta").join("bin"),
+                PathBuf::from(&local_appdata)
+                    .join("doubao-cli")
+                    .join("app")
+                    .join("current"),
             ] {
                 if !dirs.contains(&candidate) {
                     dirs.push(candidate);
@@ -1020,7 +1024,11 @@ pub fn run_probe_command(
     max_bytes: usize,
 ) -> Result<String, String> {
     let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    let mut process = ExternalAgentProcess::spawn(target, &owned, cwd, true)?;
+    // Use the allowlisted CLI session env (same as ACP probe/execution) instead of
+    // overriding HOME/USERPROFILE/LOCALAPPDATA/XDG_DATA_HOME with the empty temp dir.
+    // Two-layer CLIs such as Doubao CLI 2.x resolve their downloaded runtime and app
+    // data dir via those user-directory variables even for `--version`.
+    let mut process = ExternalAgentProcess::spawn(target, &owned, cwd, false)?;
     process.close_stdin();
     let deadline = Instant::now() + timeout;
     let mut stdout = Vec::new();
@@ -1196,5 +1204,46 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "%dp0%\node_m
         assert!(verify_launch_target(&target).is_err());
         assert!(resolve_launch_target(&shim).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cli_session_env_preserves_user_dirs_and_strips_unrelated_vars() {
+        let cwd = Path::new(if cfg!(windows) {
+            r"C:\temp\probe-cwd"
+        } else {
+            "/tmp/probe-cwd"
+        });
+        let mut cmd = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        apply_cli_session_env(&mut cmd, cwd);
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|val| (k.to_os_string(), val.to_os_string())))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("TEMP")).map(PathBuf::from),
+            Some(cwd.to_path_buf())
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("NO_COLOR")),
+            Some(&std::ffi::OsString::from("1"))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("DISABLE_AUTOUPDATER")),
+            Some(&std::ffi::OsString::from("1"))
+        );
+        #[cfg(windows)]
+        for key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+            if let Some(expected) = std::env::var_os(key) {
+                assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&expected));
+            }
+        }
+        #[cfg(not(windows))]
+        for key in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+            if let Some(expected) = std::env::var_os(key) {
+                assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&expected));
+            }
+        }
+        assert!(!envs.contains_key(std::ffi::OsStr::new("OPENAI_API_KEY")));
+        assert!(!envs.contains_key(std::ffi::OsStr::new("ANTHROPIC_API_KEY")));
     }
 }

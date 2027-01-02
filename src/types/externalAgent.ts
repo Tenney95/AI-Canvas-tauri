@@ -42,6 +42,8 @@ export interface ExternalAgentMetadata {
   authKind: 'oauth-or-key' | 'cli';
   installCommand?: string;
   loginCommand?: string;
+  altLoginCommand?: string;
+  loginHint?: string;
   docsUrl: string;
   usageUrl?: string;
 }
@@ -175,6 +177,8 @@ export const EXTERNAL_AGENT_METADATA: readonly ExternalAgentMetadata[] = Object.
     authKind: 'cli',
     installCommand: 'npm i -g @bytedance/doubao-cli',
     loginCommand: 'doubao login',
+    altLoginCommand: 'doubao login --qr=png',
+    loginHint: 'Windows 10 自带终端（旧版 PowerShell / CMD）会错位渲染字符二维码导致无法扫码，请改用 Windows Terminal 或 VS Code 终端运行，或使用图片二维码命令。',
     docsUrl: 'https://www.doubao.com',
   },
 ]);

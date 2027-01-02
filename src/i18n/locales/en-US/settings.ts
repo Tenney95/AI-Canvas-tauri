@@ -263,6 +263,8 @@ const settings = {
   "请先在终端安装并登录该 CLI，再点击上方「自动检测」。": "Install and sign in to this CLI in your terminal first, then click Detect above.",
   "安装命令": "Install command",
   "登录命令": "Sign-in command",
+  "图片二维码登录（旧版终端乱码时使用）": "PNG QR sign-in (use if legacy terminal garbles QR)",
+  "Windows 10 自带终端（旧版 PowerShell / CMD）会错位渲染字符二维码导致无法扫码，请改用 Windows Terminal 或 VS Code 终端运行，或使用图片二维码命令。": "Legacy Windows 10 consoles (default PowerShell / CMD) garble block-character QR codes and fail to scan. Use Windows Terminal or the VS Code terminal, or run the PNG QR command below.",
   "安全边界：画布仅以只读纯文本模式调用外部 CLI，禁止其访问本地文件或执行系统命令；Windows 同时支持原生程序与 npm CLI（自动锁定 node.exe 与入口脚本双校验）。": "Security boundary: AI Canvas runs external CLIs in read-only text mode without local file or shell access. On Windows, both native binaries and npm CLIs are supported with dual SHA-256 locking of node.exe and the entry script.",
   "该执行器的原生运行时尚未启用，请完成原生运行时接入后再登记。": "The native runtime for this executor is not enabled yet. Complete native runtime integration before registering.",
   "请先登记本机已安装并登录的 CLI 程序": "Register a locally installed and signed-in CLI executable first",

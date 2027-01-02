@@ -121,6 +121,8 @@ describe('外部执行器设置', () => {
     await clickIn(card('豆包 CLI'), '配置');
     expect(text(container)).toContain('npm i -g @bytedance/doubao-cli');
     expect(text(container)).toContain('doubao login');
+    expect(text(container)).toContain('doubao login --qr=png');
+    expect(text(container)).toContain('Windows Terminal');
   });
 
   it('显式说明费用边界，启用仅发送布尔开关', async () => {
